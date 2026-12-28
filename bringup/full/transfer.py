@@ -190,7 +190,7 @@ def observe_direct(fd: int) -> bool:
         done = report["state"] != "pending"
         if done or (report.get("stage") == 7 and not sampled):
             print(
-                "display final" if done else "display hold",
+                "display final" if done else "display after-stage-7",
                 json.dumps(client.display(fd)),
                 flush=True,
             )

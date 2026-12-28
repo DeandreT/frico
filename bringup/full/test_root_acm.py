@@ -732,7 +732,8 @@ class RootAcmTests(RootAcmFixture):
 
     def direct_trial(self, result: bytes, malformed: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
-        hold = result.startswith((b"passed", b"timeout"))
+        saw_seven = result.startswith((b"passed", b"timeout"))
+        late = result.startswith(b"passed")
         args = self.command(
             "--direct", "--power", "--return-on-unavailable", "--reboot-bootloader"
         )
@@ -744,20 +745,22 @@ class RootAcmTests(RootAcmFixture):
                 + self.token(b"STATUS")
                 + b" pid1=systemd state=starting"
             )
-            for payload in (
-                b"pending 7 0 ? 90 1 1 1 1" if hold else b"pending",
-                result,
-            ):
+            reports = [b"pending 7 0 ? 90 1 1 1 1" if saw_seven else b"pending"]
+            if late:
+                # The helper starts black before the first DISPLAY read.
+                reports.append(b"pending 8 0 ? 90 1 1 1 1")
+            for payload in [*reports, result]:
                 self.reply(
                     b"FRICO_DIRECT2_V1 " + self.token(b"DIRECT2") + b" " + payload
                 )
                 if malformed and payload == result:
                     return
-                if payload == b"pending":
+                if payload == b"pending" or payload.startswith(b"pending 8 "):
                     continue
                 data = (
                     b"unknown/unknown/unknown/? " * 4
-                    + b"111?????? ? ? 123 456 77 2 "
+                    + (b"101" if late and payload != result else b"111")
+                    + b"?????? ? ? 123 456 77 2 "
                     + b"?/?/?/?/? " * 3
                     + b"boot-tail "
                     + b"?" * 38
@@ -787,7 +790,20 @@ class RootAcmTests(RootAcmFixture):
             )
             future.result()
             opened.assert_called_once()
-        self.assertEqual("display hold" in output.getvalue(), hold)
+        text = output.getvalue()
+        self.assertNotIn("display hold", text)
+        self.assertEqual(text.count("display after-stage-7 "), int(saw_seven))
+        self.assertEqual(text.count("display final "), int(not malformed))
+        if late:
+            first, black, complete, final = text.split("display after-stage-7 ")[
+                1
+            ].splitlines()[:4]
+            self.assertIs(json.loads(first)["dsi_enabled"], False)
+            self.assertIn('"stage": 8', black)
+            self.assertIn('"state": "passed"', complete)
+            self.assertIs(
+                json.loads(final.removeprefix("display final "))["dsi_enabled"], True
+            )
         if result.startswith(b"failed 6 9"):
             self.assertIn('"kms_result": "ambiguous"', output.getvalue())
             self.assertIn('"legacy_fb": true', output.getvalue())
@@ -806,7 +822,7 @@ class RootAcmTests(RootAcmFixture):
     def test_direct_timeout_return(self) -> None:
         self.direct_trial(b"timeout 7 0 ? 90 1 1 1 1")
 
-    def test_direct_passed_return(self) -> None:
+    def test_direct_late_stage_seven_then_black_and_passed_return(self) -> None:
         self.direct_trial(b"passed 10 1 ? 90 3 1 2 1")
 
     def test_direct_malformed_stops(self) -> None:

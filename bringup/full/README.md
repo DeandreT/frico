@@ -99,9 +99,12 @@ For the matching transfer add `--direct --power --return-on-unavailable
 --reboot-bootloader`. This replaces the login sequence. Use the same
 exclusive descriptor for status, `DIRECT2`, `DISPLAY`, power and a fresh
 challenged return. The host waits up to 120 seconds for a terminal result,
-plus in-flight queries. It samples display state during the hold if seen
-and after the result. A missed hold cannot establish panel state during
-presentation. A failed, unavailable or timed-out check still permits
+plus in-flight queries. After the first pending stage 7 report, the host
+requests one optional `display after-stage-7` sample. The helper may have
+started black or finished by the time DISPLAY reads the state. This sample
+cannot establish overlap with the pattern hold. A terminal report triggers
+a separate `display final` sample even if the host missed stage 7.
+A failed, unavailable or timed-out check still permits
 the requested return with a nonzero host exit. Malformed replies and
 transport failures stop the sequence.
 
