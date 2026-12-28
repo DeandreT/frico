@@ -301,8 +301,10 @@ and `WIRE_INIT` to the absolute receiver. This uses a generated 64 MiB
 state and dummy paired boot. The installed init is never executed here.
 
 For the integrated comparison, stage separate read-only copies of a fresh
-16 GiB guarded pair and root. Verify the copies against independently
-held hashes. Use the original specification pin from that handoff.
+16 or 106 GiB guarded pair and root. Verify the copies against independently
+held hashes. Use the original specification pin from that handoff. The
+`Capacity` controls use sparse files to check the larger GPT and final
+chunk without assembling a pair or launching a guest.
 
 ```sh
 python3 -B bringup/install/guarded_wire_guest.py --work "$WORK" \
@@ -319,9 +321,18 @@ return context. Payload bytes include only transmitted chunks, including
 the actual length of a partial final chunk. Guest elapsed time runs from
 launch through exit; the overall time also covers planning and comparisons.
 
+For 106 GiB, the final 4096-byte guard starts at userdata byte
+113,816,629,248. Chunk 27,135 must carry the digest of the final 4 MiB
+including that guard. No omitted chunks may follow it. The fixture reports
+the preceding zero run and the maximum writable wait both overall and
+during the last attempted state chunk. Buffering can hide part of the gap.
+The 180-second writable and 7,200-second receipt limits stay unchanged.
+
 The synthetic capture includes the full 96 MiB boot, recovery, dtbo and
 vbmeta. After each shutdown the host checks the entire staged prefix,
-guard, nonzero 1 MiB tail, companions, GPT and expected boot bytes. The
+guard, nonzero tail, companions, GPT and expected boot bytes. The tail is
+1 MiB for 16 GiB and 69,017,600 bytes for 106 GiB. Recovery starts at the
+exact end of userdata, including the fractional MiB of padding. The
 paired image must retain the original padding. Return restores the full
 synthetic boot. This exercises the guest NVMe and virtual console paths;
 it cannot establish physical storage, USB or Android startup behavior.

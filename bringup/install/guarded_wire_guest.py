@@ -2,6 +2,7 @@
 """One generated NVMe inventory, three authenticated ARM64 installer boots."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from full_wire_guest import MIB, START, archive, exchange, placement
+from full_wire_guest import MIB, SIZE, START, USERDATA, archive, exchange, placement
 from installed_guest import prefill, require
 from installer import BLOCK, HEADER, inspected_plan, sha
 from restore import LIMITS, restore_plan
@@ -17,6 +18,7 @@ from state_spec import GUARD
 
 BOOT = START - MIB
 COMPANION = 2 * MIB
+CAPACITY = {64 * MIB: 65 * MIB, **USERDATA}
 
 
 def capture(work: Path, size: int) -> str:
@@ -25,7 +27,7 @@ def capture(work: Path, size: int) -> str:
     disk = work / "disk.raw"
     lengths = {
         "boot": BOOT,
-        "userdata": size + MIB,
+        "userdata": CAPACITY[size],
         "recovery": COMPANION,
         "dtbo": COMPANION,
         "vbmeta": COMPANION,
@@ -52,15 +54,19 @@ def capture(work: Path, size: int) -> str:
     with disk.open("r+b") as f:
         f.seek(MIB)
         f.write(b"ANDROID!")
-        f.seek(START + size + MIB)
+        f.seek(START + CAPACITY[size])
         for tag in (b"R", b"D", b"V"):
             f.write(tag * COMPANION)
         f.seek(MIB)
         for role in LIMITS:
             if role == "recovery":
-                f.seek(START + size + MIB)
+                f.seek(START + CAPACITY[size])
             data = f.read(lengths[role])
             require(len(data) == lengths[role] and 0 not in data, "incomplete original")
+            if role != "boot":
+                require(
+                    data == role[0].upper().encode() * COMPANION, "misplaced companion"
+                )
             (images / f"{role}.img").write_bytes(data)
             records[role] = {"bytes": len(data), "sha256": sha(data).hex()}
     manifest = json.dumps(records, indent=2).encode()
@@ -70,13 +76,43 @@ def capture(work: Path, size: int) -> str:
 
 def surroundings(disk: Path, size: int) -> bytes:
     with disk.open("rb") as f:
-        primary = f.read(MIB)
+        digest = hashlib.sha256(f.read(MIB))
         f.seek(START + size)
-        tail = f.read(MIB)
-        require(len(tail) == MIB and 0 not in tail, "invalid userdata tail")
-        rest = f.read()
+        remaining = CAPACITY[size] - size
+        while remaining:
+            length = min(BLOCK, remaining)
+            tail = f.read(length)
+            require(len(tail) == length and 0 not in tail, "invalid userdata tail")
+            digest.update(tail)
+            remaining -= length
+        rest = f.read(3 * COMPANION + MIB + 1)
         require(len(rest) == 3 * COMPANION + MIB, "wrong disk extent")
-        return sha(primary + tail + rest)
+        digest.update(rest)
+        return digest.digest()
+
+
+def final_chunk(image: Path, raw: bytes) -> int:
+    """Verify the last planned state block independently of the spec suffix."""
+    size = image.stat().st_size
+    last = size // BLOCK - 1
+    pos = HEADER.size + last * 32
+    with image.open("rb") as f:
+        f.seek(size - BLOCK)
+        block = f.read(BLOCK)
+    digest = sha(block)
+    require(len(block) == BLOCK and block.endswith(GUARD), "missing final guard")
+    require(raw[pos : pos + 32] == digest and digest != bytes(32), "wrong final chunk")
+    if size == SIZE:
+        require(
+            digest == sha(bytes(BLOCK - len(GUARD)) + GUARD),
+            "unexpected 106 GiB final chunk",
+        )
+    previous = last - 1
+    while previous >= 0 and raw[pos - 32 : pos] == bytes(32):
+        previous -= 1
+        pos -= 32
+    require(previous >= 0, "missing preceding state data")
+    return last - previous - 1
 
 
 def compare(work: Path, media: Path, baseline: bytes, installed: bool) -> None:
@@ -128,6 +164,12 @@ def operation(
         if raw[HEADER.size + 32 * i : HEADER.size + 32 * (i + 1)] != bytes(32)
     )
     data, gap, count, trailing = placement(raw)
+    if not boot:
+        require(trailing == 0, "omitted final state chunk")
+        print(
+            f"Final data index={chunks - 1} preceding zero chunks={final_chunk(image, raw)}",
+            flush=True,
+        )
     print(
         f"{magic.decode()} role={role} length={length} data={data}/{chunks} payload={sent} "
         f"longest gap={gap} occurrences={count if gap else 0} trailing={trailing}",
@@ -152,7 +194,7 @@ def exercise(
     state, boot = media / "state.ext4", media / "boot.img"
     size = state.stat().st_size
     require(
-        size in (64 * MIB, 16 << 30) and 0 < boot.stat().st_size < BOOT,
+        size in CAPACITY and 0 < boot.stat().st_size < BOOT,
         "wrong fixture size",
     )
     require(b"FRICO_GUARDED_INSTALL_V2" in init.read_bytes(), "wrong receiver")

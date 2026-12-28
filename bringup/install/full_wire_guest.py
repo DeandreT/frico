@@ -101,8 +101,22 @@ class Waits:
 
     def __init__(self) -> None:
         self.longest = 0.0
+        self.last_block = 0.0
+        self.in_block = False
+        self.forward = installer.send
         self.receipt = 0.0
         self.started = time.monotonic()
+
+    def send(self, fd: int, data: bytes) -> None:
+        # The feeder submits one complete data chunk per call. Handshake
+        # and ACK writes must not reset the last chunk's observed maximum.
+        self.in_block = len(data) == installer.BLOCK
+        if self.in_block:
+            self.last_block = 0.0
+        try:
+            self.forward(fd, data)
+        finally:
+            self.in_block = False
 
     def select(
         self, reads: list[int], writes: list[int], errors: list[int], timeout: int
@@ -116,6 +130,8 @@ class Waits:
         elapsed = time.monotonic() - start
         if writes:
             self.longest = max(self.longest, elapsed)
+            if self.in_block:
+                self.last_block = max(self.last_block, elapsed)
         elif timeout == 7200:
             self.receipt += elapsed
         return ready
@@ -182,7 +198,10 @@ def exchange(
                     installer.read(slave, 6, 60) == b"READY\n", "receiver unavailable"
                 )
                 waits.started = time.monotonic()
-                with patch.object(installer, "select", waits):
+                with (
+                    patch.object(installer, "select", waits),
+                    patch.object(installer, "send", waits.send),
+                ):
                     installer.transfer(
                         Path(os.ttyname(slave)),
                         work,
@@ -215,6 +234,10 @@ def exchange(
     finally:
         os.close(master)
         os.close(slave)
+        if not boot and pin is not None:
+            print(
+                f"Last attempted state chunk max writable wait={waits.last_block:.3f}s"
+            )
         print(
             f"max writable wait={waits.longest:.3f}s receipt wait={waits.receipt:.3f}s elapsed={time.monotonic() - started:.1f}s",
             flush=True,
