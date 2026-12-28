@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Disposable Frame guest only. Never activate the graphical target."""
+"""Disposable Frame guest only. Run the session graph with inert launchers."""
 
 import io
 import os
@@ -18,6 +18,11 @@ EARLY = "frico-steam-pending.service"
 VR = "steamvr.service"
 STEAM = "steam.service"
 TARGET = "gamescope-session.target"
+GRAPHICAL = "graphical-session.target"
+GAMESCOPE = "gamescope-session.service"
+LOGIN = "frico-steam-login.service"
+UNITS = HOME / ".config/systemd/user"
+EVENT = RUN / "vr-event"
 PIPE = RUN / "test-archive"
 
 
@@ -32,6 +37,9 @@ def show(unit: str, prop: str) -> str:
 def graph() -> None:
     # Inspect the assembled graph before substituting any launch command.
     assert EARLY in show(TARGET, "Wants").split()
+    assert GAMESCOPE in show(TARGET, "BindsTo").split()
+    assert GAMESCOPE in show(VR, "Requires").split()
+    assert GRAPHICAL in show(LOGIN, "PartOf").split()
     deps = ctl("list-dependencies", "--plain", "--all", "--full", TARGET).split()
     print("ORDER target", EARLY in deps, VR in deps, STEAM in deps)
     assert VR in deps and STEAM in deps
@@ -57,6 +65,7 @@ def graph() -> None:
             "--recursive-errors=no",
             "verify",
             TARGET,
+            LOGIN,
             EARLY,
             STEAM,
             VR,
@@ -71,55 +80,85 @@ def graph() -> None:
     print("ORDER graph verified")
 
 
-def probe() -> None:
-    # Use the real Before= edge, but replace VR with a harmless timestamp.
-    units = HOME / ".config/systemd/user"
-    units.mkdir(parents=True, exist_ok=True)
-    # Vendor .wants links survive a replacement service file.
-    wants = units / (VR + ".wants")
-    wants.mkdir()
-    for name in show(VR, "Wants").split():
-        (wants / name).symlink_to("/dev/null")
-    (units / VR).write_text(
-        f"[Unit]\nWants={EARLY}\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
-        "ExecStart=/usr/bin/touch %t/vr-started\n"
-    )
+def probe() -> int:
+    # Preserve the packaged [Unit] sections and target. Mask peripheral
+    # wants and replace the three executables before starting anything.
+    UNITS.mkdir(parents=True, exist_ok=True)
+    pre = "graphical-session-pre.target"
+    keep = (GAMESCOPE, VR, STEAM, EARLY, GRAPHICAL, pre, "basic.target")
+    for unit in (TARGET, GAMESCOPE, VR, STEAM, GRAPHICAL, pre):
+        for name in show(unit, "Wants").split():
+            if name not in keep and not (UNITS / name).is_symlink():
+                (UNITS / name).symlink_to("/dev/null")
+    seed = UNITS / (GAMESCOPE + ".d/60-pico4-seed.conf")
+    seed.parent.mkdir()
+    seed.symlink_to("/dev/null")
+    for name in (GAMESCOPE, VR, STEAM):
+        vendor = (Path("/usr/lib/systemd/user") / name).read_text()
+        service = "[Service]\n"
+        if name != GAMESCOPE:
+            service += "Restart=always\nTimeoutStopSec=20\n"
+        if name == VR:
+            service += "ExecStartPre=/bin/sh -c 'echo V > %t/vr-event'\n"
+        if name == GAMESCOPE:
+            service += (
+                "ExecStartPre=/bin/sh -c 'if test -e %t/hold; then "
+                "echo G > %t/vr-event; exec sleep infinity; fi'\n"
+            )
+        (UNITS / name).write_text(
+            vendor.split("[Service]")[0]
+            + service
+            + "ExecStart=/usr/bin/sleep infinity\n"
+        )
     ctl("daemon-reload")
-    assert "/usr/bin/touch" in show(VR, "ExecStart")
-    assert not show(VR, "ExecStartPre")
-    assert not show(VR, "ExecStopPost")
-    assert show(VR, "Wants").split() == [EARLY]
-    assert EARLY in show(VR, "After").split()
+    for name in (GAMESCOPE, VR, STEAM):
+        assert "/usr/bin/sleep infinity" in show(name, "ExecStart")
+        assert "deckard" not in show(name, "ExecStartPre")
+        assert not show(name, "ExecStopPost")
+    # After reload the inactive oneshot can be unloaded. Query the
+    # declaring unit directly so its reverse edges exist in the manager.
+    assert VR in show(EARLY, "Before").split()
+    os.mkfifo(EVENT)
+    return os.open(EVENT, os.O_RDWR)
 
 
-def attempt(interrupt: bool) -> None:
-    ready = RUN / "vr-started"
-    ready.unlink(missing_ok=True)
-    sp.run([HEALTH, "--repair-now"], check=True)
-    start = sp.Popen(["systemctl", "--user", "start", VR])
+def archive() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in (
+            "steamrtarm64/steam",
+            "steamrtarm64/steamwebhelper",
+            "RUNSTEAM.sh",
+        ):
+            data = b"#!/bin/sh\nexit 99\n"
+            item = tarfile.TarInfo(name)
+            item.mode = 0o755
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def attempt(fd: int, interrupt: bool) -> None:
+    assert PENDING.exists()
+    print("ORDER pending login", interrupt)
+    PIPE.unlink()
+    os.mkfifo(PIPE)
+    start = sp.Popen(["systemctl", "--user", "start", TARGET])
     # The only reader is the helper's tar. Hold EOF until a concurrent
     # request returns. No elapsed-time assumption determines the ordering.
     with PIPE.open("wb", buffering=0) as stream:
         assert not COMPLETE.exists() and PENDING.exists()
-        assert not ready.exists()
+        assert show(VR, "ActiveState") == "inactive"
         sp.run([HEALTH, "--repair-now"], check=True)
-        assert not ready.exists()
+        assert show(VR, "ActiveState") == "inactive"
         if interrupt:
             ctl("kill", "--signal=KILL", EARLY)
         else:
-            with tarfile.open(fileobj=stream, mode="w|") as archive:
-                for name in (
-                    "steamrtarm64/steam",
-                    "steamrtarm64/steamwebhelper",
-                    "RUNSTEAM.sh",
-                ):
-                    data = b"#!/bin/sh\nexit 99\n"
-                    item = tarfile.TarInfo(name)
-                    item.mode = 0o755
-                    item.size = len(data)
-                    archive.addfile(item, io.BytesIO(data))
+            stream.write(archive())
     assert start.wait() == 0
-    assert ready.exists()
+    assert os.read(fd, 2) == b"V\n"
+    PIPE.unlink()
+    PIPE.write_bytes(archive())
     assert show(VR, "Result") == "success"
     if interrupt:
         assert show(EARLY, "ActiveState") == "failed"
@@ -129,7 +168,30 @@ def attempt(interrupt: bool) -> None:
     else:
         assert show(EARLY, "Result") == "success"
         assert not PENDING.exists() and COMPLETE.exists()
+
+
+def restart(fd: int, *, baseline: bool = False) -> None:
+    assert PENDING.exists()
+    names = (VR, GAMESCOPE, TARGET, GRAPHICAL, STEAM)
+    before = [show(u, "InvocationID") for u in names]
+    assert all(before)
+    ctl("kill", "--signal=KILL", VR)
+    assert os.read(fd, 2) == b"V\n"
+    after = [show(u, "InvocationID") for u in names]
+    assert all(after)
+    changed = [a != b for a, b in zip(before, after)]
+    print("ORDER restart", baseline, changed, PENDING.exists(), show(EARLY, "Result"))
+    assert changed == [True, True, True, False, False]
+    assert PENDING.exists() != baseline
+    if not baseline:
+        blocked()
+
+
+def logout() -> None:
     ctl("stop", VR)
+    ctl("stop", TARGET, GRAPHICAL)
+    assert show(GRAPHICAL, "ActiveState") == "inactive"
+    assert not (RUN / "frico-steam-login").exists()
 
 
 def blocked() -> None:
@@ -149,28 +211,67 @@ def main() -> None:
     )
     assert HOME.stat().st_dev == Path("/dev/vdb").stat().st_rdev
     assert Path("/usr/lib/steam/steam.tar.zst").readlink() == PIPE
-    signal.alarm(300)
+    signal.alarm(850)
     graph()
-    probe()
-    os.mkfifo(PIPE)
-    ctl("start", VR)
+    fd = probe()
+    PIPE.write_bytes(archive())
+    ctl("start", TARGET)
+    assert os.read(fd, 2) == b"V\n"
     assert show(EARLY, "ConditionResult") == "no"
     assert not PENDING.exists() and not COMPLETE.exists()
-    ctl("stop", VR)
+    logout()
     sp.run(["/usr/share/deckard/steamvr_first_init.sh"], check=True)
-    attempt(True)
+    sp.run([HEALTH, "--repair-now"], check=True)
+    attempt(fd, True)
+    restart(fd)
+    assert show(EARLY, "Result") == "signal"
+    logout()
     print("ORDER interruption visible")
-    attempt(False)
-    # Any second extraction would block on the empty FIFO.
+    attempt(fd, False)
+    sp.run([HEALTH, "--repair-now"], check=True)
+    restart(fd)
+    assert COMPLETE.exists()
     sp.run([HELPER, "prepare"], check=True)
-    ctl("start", VR)
+    assert COMPLETE.exists() and not PENDING.exists()
+    logout()
+    print("ORDER mandatory recovery")
+    ctl("start", TARGET)
+    assert os.read(fd, 2) == b"V\n"
     assert show(EARLY, "ConditionResult") == "no"
     assert COMPLETE.exists() and not PENDING.exists()
-    ctl("stop", VR)
     sp.run([HEALTH, "--repair-now"], check=True)
-    assert COMPLETE.exists() and PENDING.exists()
-    blocked()
-    attempt(False)
+    restart(fd)
+    (RUN / "hold").touch()
+    ctl("kill", "--signal=KILL", VR)
+    assert os.read(fd, 2) == b"G\n"
+    assert show(EARLY, "Job")
+    logout()
+    (RUN / "hold").unlink()
+    assert PENDING.exists() and COMPLETE.exists()
+    print("ORDER healthy skip and teardown")
+    attempt(fd, False)
+    logout()
+    print("ORDER renewed login")
+
+    # Negative control: restore the original pending-only condition, retaining
+    # the same target link, helper, ordering and inert client units.
+    (UNITS / EARLY).write_text(
+        "[Unit]\nAfter=gamescope-session.service\nBefore=steamvr.service steam.service\n"
+        "ConditionPathExists=%h/.local/share/.frico-steam-repair/pending\n"
+        f"[Service]\nType=oneshot\nExecStart={HELPER} prepare\n"
+        "TimeoutStartSec=90s\nTimeoutStopSec=20s\n"
+    )
+    ctl("daemon-reload")
+    ctl("start", TARGET)
+    assert os.read(fd, 2) == b"V\n"
+    assert show(EARLY, "ConditionResult") == "no"
+    for _ in range(2):
+        sp.run([HEALTH, "--repair-now"], check=True)
+        restart(fd, baseline=True)
+        assert COMPLETE.exists()
+    logout()
+    os.close(fd)
+    print("ORDER baseline repeated after skip and success")
     print("ORDER done")
 
 

@@ -18,10 +18,18 @@ in place. Do not mix the layer with another Frame revision.
 
 Pass `--early-pending` to `stage.py` only for the isolated ordering
 experiment. The default overlay is unchanged. `gamescope-session.target`
-wants a oneshot after Gamescope and before SteamVR and Steam. It checks
-for pending intent at activation. A blank or healthy home skips it, and
-the helper still honors the selected sideload. A SteamVR restart alone
-does not pull in the oneshot.
+wants a oneshot after Gamescope and before SteamVR and Steam. A SteamVR
+restart can restart Gamescope through `PartOf=` and bring its bound
+session target back in, including the oneshot.
+
+`frico-steam-login.service` checks pending intent on the first activation
+and stays active with `graphical-session.target`, even when the home was
+healthy. If pending, it creates a file in its runtime directory. The
+early job removes that file before it starts preparation. Re-entering
+the target cannot grant another attempt while the login service remains
+active, including after an interrupted extraction. Stopping the graphical
+session removes the directory. The next session checks pending again.
+The helper still honors the selected sideload.
 
 Ordering waits for the job to finish. A failure remains visible on
 `frico-steam-pending.service`; the weak dependency lets normal health

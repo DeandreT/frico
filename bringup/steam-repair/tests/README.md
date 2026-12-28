@@ -67,13 +67,15 @@ python3 -IB "$REPLAY/stage.py" --early-pending --base-root "$FRAME_ROOT" --outpu
 python3 -IB "$TESTS/run.py" --overlay "$REPAIR" "$ARCHIVE" ordering
 ```
 
-The guest inspects the effective login transaction and checks it for
-ordering cycles before replacing SteamVR with an inert probe. It never
-starts the graphical target. The probe pulls in the same oneshot for
-each controlled transaction. A FIFO supplies a small generated archive
-to the real extractor, so a health request can finish while extraction
-is blocked. Check the failed unit separately from the probe, then check
-recovery, healthy startup and a new request after commit. This measures
+The guest checks the assembled transaction for ordering cycles. It then
+masks peripheral services and substitutes inert Gamescope, SteamVR and
+Steam commands before starting the packaged user target. It retains the
+unit dependencies and automatic retries. A FIFO holds the real extractor
+while a second health request runs. The test checks interrupted and
+successful preparation, fresh intent, mandatory replay, healthy startup,
+stop during restart and a new graphical session in the same user manager.
+The final control restores the pending-only condition and checks for
+repeat extraction after both a skip and a success. This fixture measures
 ordering and admission only; it cannot establish full-client timing.
 
 ## Check the staged replay

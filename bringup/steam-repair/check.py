@@ -285,8 +285,14 @@ class Controls(unittest.TestCase):
         units = Path(stage.UNIT).parent
         name = "frico-steam-pending.service"
         self.assertFalse((output / units / name).exists())
+        login = "frico-steam-login.service"
+        self.assertFalse((output / units / login).exists())
         ordered = self.home / "ordered"
         stage.stage(BASE, ordered, early_pending=True)
+        self.assertEqual(
+            (ordered / units / login).read_bytes(),
+            Path(stage.__file__).with_name(login).read_bytes(),
+        )
         link = ordered / units / "gamescope-session.target.wants" / name
         self.assertEqual(link.readlink(), Path("..") / name)
         self.assertEqual(

@@ -113,12 +113,14 @@ def stage(root: Path, output: Path, *, early_pending: bool = False) -> None:
         )
         if early_pending:
             units = (tree / UNIT).parent
-            unit = units / "frico-steam-pending.service"
-            unit.write_bytes(Path(__file__).with_name(unit.name).read_bytes())
-            unit.chmod(0o644)
+            for role in ("login", "pending"):
+                unit = units / f"frico-steam-{role}.service"
+                unit.write_bytes(Path(__file__).with_name(unit.name).read_bytes())
+                unit.chmod(0o644)
             wants = units / "gamescope-session.target.wants"
             wants.mkdir()
-            (wants / unit.name).symlink_to("../" + unit.name)
+            name = "frico-steam-pending.service"
+            (wants / name).symlink_to("../" + name)
         tree.rename(output)
 
 
