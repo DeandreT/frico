@@ -1,0 +1,60 @@
+--- a/driver_callbacks.cpp
++++ b/driver_callbacks.cpp
+@@ -21 +21,2 @@
+-extern "C" void pair_callback(unsigned, long, bool, bool, int);
++#include <initializer_list>
++#include "frame_callbacks.h"
+@@ -48,0 +50,4 @@
++#include "frame_export.inc"
++#ifdef CALLBACK_CONTROLS
++static int64_t control_time;
++#endif
+@@ -49,0 +55,3 @@
++#ifdef CALLBACK_CONTROLS
++    return control_time;
++#endif
+@@ -62 +69,0 @@
+-    pair_callback(expected_role[index], time, pose.deviceIsConnected, pose.poseIsValid, pose.result);
+@@ -64 +71,2 @@
+-    if (__atomic_load_n(&s.closed, __ATOMIC_ACQUIRE))
++    bool late = __atomic_load_n(&s.closed, __ATOMIC_ACQUIRE);
++    if (late)
+@@ -68,0 +77,8 @@
++    if (index) {
++        auto &c = callbacks[index][n];
++        c.entry=time; c.index=index; c.role=expected_role[index]; c.ordinal=n;
++        c.late=late; c.result=pose.result;
++        c.state=pose.deviceIsConnected | (pose.poseIsValid<<1) |
++                (pose.willDriftInYaw<<2) | (pose.shouldApplyHeadModel<<3);
++        pair_callback(&c);
++    }
+--- a/driver_unload.cpp
++++ b/driver_unload.cpp
+@@ -162,0 +163 @@
++        export_callbacks(stdout);
+--- a/observe.cpp
++++ b/observe.cpp
+@@ -52,0 +53,2 @@
++#include "frame_callbacks.h"
++#include "frame_pair.inc"
+@@ -256,0 +259,5 @@
++    if (ok) {
++        auto v=out->linear_velocity, w=out->angular_velocity;
++        returned_linear[0]=v.x; returned_linear[1]=v.y; returned_linear[2]=v.z;
++        returned_angular[0]=w.x; returned_angular[1]=w.y; returned_angular[2]=w.z;
++    }
+@@ -273,14 +280,0 @@
+-static unsigned matched;
+-extern "C" void pair_callback(unsigned role, long ns, bool connected, bool valid, int result) {
+-    if (!pending) return; // disconnected or provider callback without a hand query
+-    assert(role == unsigned(pending));
+-    assert(awaiting && !awaiting->callback);
+-    awaiting->callback = role;
+-    awaiting->callback_ns = ns;
+-    awaiting->connected = connected;
+-    awaiting->pose_valid = valid;
+-    awaiting->result = result;
+-    awaiting = nullptr;
+-    pending = 0;
+-    __atomic_fetch_add(&matched, 1, __ATOMIC_RELAXED);
+-}
