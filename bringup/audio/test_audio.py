@@ -29,7 +29,8 @@ class AudioTests(unittest.TestCase):
         directory = self.root / "run/ladspa"
         for name in ("audiofilter.so", "libphonon.so", "vraudiocompositor.so"):
             self.assertEqual(
-                (directory / name).readlink(), Path("/opt/steamvr/bin/linuxarm64") / name
+                (directory / name).readlink(),
+                Path("/opt/steamvr/bin/linuxarm64") / name,
             )
         selected = directory / "vraudiocompositor.so"
         selected.unlink()
