@@ -11,6 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 BASE = "d5b927d3bd17f7f23dd16a12e9d9d799bc2627a2ba0cbc6a3d1abec8406ab14a"
 ORIGINAL = "269c8964ba33e4fb12eac8d47c2d325935bdb2f0e23b6cfa91e4d35a38461696"
+WRAPPER = "fce88ee0ccff5003e652ba5ee659c6ae989829ac2b07870f784ba11f54f23f78"
 
 
 def caller(source: bytes) -> bytes:
@@ -19,52 +20,34 @@ def caller(source: bytes) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "welcome_observer.py"
         path.write_bytes(source)
-        subprocess.run(
-            ["patch", "--batch", "--fuzz=0", str(path), str(HERE / "welcome.patch")],
-            cwd=tmp,
-            check=True,
-            timeout=5,
-        )
-        old = path.read_bytes()
-    if sha256(old).hexdigest() != ORIGINAL:
-        raise ValueError("unexpected original caller")
-    text = old.decode()
-    for before, after in (
-        ("status=sp.run(", "masked_rc = sp.run("),
-        ('log("masked-stop",status)', 'log("masked-stop", masked_rc)'),
-        (
-            "            bridge.masked(USER,pids)\n            return",
-            '            bridge.masked(USER,pids)\n            check(masked_rc == 0, "masked-stop")\n            return',
-        ),
-        (
-            "            not rc\n            and empty",
-            '            not rc\n            and exit_status == "0"\n            and empty',
-        ),
-        (
-            '        rc = proc.wait(5)\n        u = unit("steam")',
-            """        try:
-            rc = proc.wait(5)
-        except sp.TimeoutExpired:
-            proc.kill()
-            proc.wait(5)
-            raise
-        u = unit("steam")""",
-        ),
-        (
-            "                try:bridge.notify('after','done')\n                except OSError:log('station-after-failure')",
-            "                try:\n                    if not bridge.notify('after','done'):\n                        result = 1\n                except OSError:\n                    log('station-after-failure')\n                    result = 1",
-        ),
-        ("    bridge.report()", "    if not bridge.report():\n        result = 1"),
-    ):
-        if text.count(before) != 1:
-            raise ValueError("unexpected stop anchor")
-        text = text.replace(before, after)
-    return text.encode()
+        for delta in ("welcome.patch", "handoff.patch"):
+            subprocess.run(
+                ["patch", "--batch", "--fuzz=0", str(path), str(HERE / delta)],
+                cwd=tmp,
+                check=True,
+                timeout=5,
+            )
+            if (
+                delta == "welcome.patch"
+                and sha256(path.read_bytes()).hexdigest() != ORIGINAL
+            ):
+                raise ValueError("unexpected original caller")
+        return path.read_bytes()
+
+
+def wrapper(source: bytes) -> bytes:
+    if sha256(source).hexdigest() != WRAPPER:
+        raise ValueError("unexpected welcome wrapper")
+    settled = source.replace(b"welcome_observer.py", b"seat_settled.py")
+    return settled.replace(b"timeout -k 5 2050 ", b"timeout -k 5 2360 ")
 
 
 def prepare(source: Path, dest: Path) -> None:
     files = {
         "welcome_observer.py": caller(source.read_bytes()),
+        "observe-welcome.sh": wrapper(
+            source.with_name("observe-welcome.sh").read_bytes()
+        ),
         "bridge.py": (HERE / "bridge.py").read_bytes(),
         "radio": (HERE / "radio").read_bytes(),
         "station-timeline": (HERE.parent / "station-timeline").read_bytes(),

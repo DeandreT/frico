@@ -42,10 +42,15 @@ take(){
     station sample "$deadline"
     ((station_open)) || exit 1
 }
+read_event(){
+    local left=$((deadline-SECONDS-1))
+    (( left > 0 )) || return 1
+    IFS= read -t "$(( left < $1 ? left : $1 ))" -r event <&8
+}
 take initial
 systemd-notify --ready 9>&- 8>&- || exit 1
 while (( SECONDS+1 < deadline )); do
-    if ! IFS= read -t 20 -r event <&8; then event=periodic; fi
+    if ! read_event 20; then event=periodic; fi
     case "$event" in
         periodic|ready|helper|paint|visual) take "$event";;
         stop)
@@ -53,7 +58,7 @@ while (( SECONDS+1 < deadline )); do
             station teardown "$deadline"
             ((station_open)) || exit 1
             touch station.mark 9>&- 8>&- || exit 1
-            IFS= read -t 115 -r event <&8 && [[ $event = after ]] || exit 1
+            read_event 115 && [[ $event = after ]] || exit 1
             take after
             trap - EXIT
             finish
