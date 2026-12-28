@@ -22,14 +22,21 @@ RUNTIME_READY 1
 FRICO_STATE_BINDS
 FRICO_STATE_LOOP
 PLACEMENT_START
+PLACED SteamLinuxRuntime_4-arm64
+PLACED sw
+PLACED discover
+PLACED displayless.py
+PLACED seat.py
+PLACED evidence.py
+PLACED pixels.py
 QUALIFIED_PLACEMENT 7252
-FULL 2.0 isolated
-FULL 3.0 verifier
-FULL 4.0 entry
-FULL 722.0 outer-exit 0 seconds 720.000000
-FULL 782.0 drain 0 60.000000
-FULL 782.1 DISCOVERY frame map=exact owner=exact address=1 policy=exact listed=1
-FULL 783.0 isolated-after 1
+FULL 2.000000 isolated
+FULL 3.000000 verifier
+FULL 4.000000 entry-request
+FULL 722.000000 outer-exit 0 seconds 720.000000
+FULL 782.000000 drain 0 60.000000
+FULL 782.100000 DISCOVERY frame map=exact owner=exact address=1 policy=exact listed=1
+FULL 783.000000 isolated-after 1
 CONTROL_JOB success
 CONTROL_UNIT dbus.socket active
 CONTROL_UNIT dbus.service active
@@ -44,6 +51,47 @@ CONTROL_END 790.0
 
 
 class Full(unittest.TestCase):
+    def test_request_only(self) -> None:
+        args = b"timeout -k 5 480 ./_v2-entry-point --verb=waitforexitandrun --".split()
+        self.assertTrue(observer.entry_request(args))
+        self.assertFalse(observer.entry_request(args[4:]))
+        self.assertFalse(observer.entry_request([b"other", *args]))
+        self.assertEqual(observer.seconds(3), "0.000003")
+
+    def test_producer_boundaries(self) -> None:
+        lines = GOOD.splitlines()
+        vendor = b"systemd[1]: Starting FULL service\n[ OK ] Reached target Shutdown.\n"
+        self.assertFalse(full_evidence.serial_errors(vendor + GOOD, 7252))
+        for i, line in enumerate(lines):
+            for bad in (
+                [line, line],
+                [b"journal: " + line],
+                [b"FULL 1.000000 " + line],
+            ):
+                with self.subTest(line=line, bad=bad):
+                    self.assertTrue(
+                        full_evidence.serial_errors(
+                            b"\n".join(lines[:i] + bad + lines[i + 1 :]), 7252
+                        )
+                    )
+            if not line.endswith((b" verifier", b" entry-request")):
+                self.assertTrue(
+                    full_evidence.serial_errors(
+                        b"\n".join(lines[:i] + lines[i + 1 :]), 7252
+                    )
+                )
+        for extra in (
+            b"STOP entry unproven",
+            b"DISCOVERY frame map=exact",
+            b"prefix: STOP map-loader predicate map=01",
+            b"FULL 2.000000 CONTROL_JOB success",
+            b"FULL 3.000000 drain",
+            b"CONTROL_RESERVE",
+            b"CONTROL_ERROR",
+            b"PROOF_ERROR",
+        ):
+            self.assertTrue(full_evidence.serial_errors(GOOD + extra + b"\n", 7252))
+
     def test_relay(self) -> None:
         pattern = full_evidence.refusal_pattern()
         self.assertEqual(observer.SUCCESS, (displayless.SUCCESS + "1\n").encode())
@@ -77,6 +125,22 @@ class Full(unittest.TestCase):
             (b"CONTROL_READY", b"CONTROL_READY\nCONTROL_RESERVE"),
             (b"FRICO_STATE_LOOP", b""),
             (b"PLACEMENT_START", b"PLACEMENT_FAILED"),
+            (b"outer-exit 0 seconds 720.000000", b"outer-exit"),
+            (b"drain 0 60.000000", b"drain"),
+            (b"drain 0 60.000000", b"drain 0 60"),
+            (b"outer-exit 0 seconds 720.000000", b"outer-exit 0 seconds 719.000000"),
+            (b"FULL 4.000000 entry-request", b"FULL 4.000000 entry"),
+            (b"FULL 4.000000", b"FULL 2.999999"),
+            (b"FULL 2.000000", b"FULL 0.000000"),
+            (b"FULL 3.000000 verifier", b"FULL 3.000000 client"),
+            (b"FULL 3.000000 verifier", b"FULL 3.000000 CONTROL_READY"),
+            (b"FULL 782.100000", b"FULL 781.999999"),
+            (b"CONTROL_END 790.0", b"CONTROL_END 782.9"),
+            (b"CONTROL_END 790.0", b"CONTROL_END 975.0"),
+            (
+                b"FULL 782.000000 drain",
+                b"FULL 782.000000 isolated-after 1\nFULL 782.000000 drain",
+            ),
             (b"outer-exit 0", b"outer-exit 1"),
             (b"720.000000", b"720.000001"),
             (b"drain 0", b"drain 1"),
@@ -104,5 +168,5 @@ class Full(unittest.TestCase):
         self.assertLess(180 + 480 + 5, 716)
         self.assertLess(716 + 3, 720)
         self.assertLess(300 + 720 + 60 + 2 * 3, 1130)
-        self.assertLess(1190 + 7 * 3, 1220)
+        self.assertEqual(1220 - (1190 + 8 * 3), 6)
         self.assertLess(1220 + 10, 1240)

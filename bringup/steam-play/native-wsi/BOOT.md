@@ -56,12 +56,18 @@ before TERM for the other diagnostic work. The 1130-second service
 timeout also covers the 1086-second execution allowance after prerequisites.
 
 The controller waits up to 1220 seconds, including the job and seven
-status queries of at most 3 seconds each. This leaves 9 seconds for
+unit queries and a final workload check on success (eight queries at
+most 3 seconds each). This leaves 6 seconds for
 controller overhead. The stop timestamp has 10 seconds, leaving another
 10 before PID 1's 1240-second job cap. Compare `CONTROL_END` in guest
 boot seconds with the kernel reboot timestamp (180 seconds maximum).
 Preserve a missed deadline even when shutdown succeeds.
 
+The observer uses guest `CLOCK_BOOTTIME` for the record timestamps and
+elapsed intervals. Check those against each other and the controller end
+time. The reboot bound compares the kernel timestamp on this non-suspending
+guest; host receipt time is independent. `entry-request` samples the UID
+1000 timeout command only. It cannot prove that the entry or client ran.
 The observer reports only bounded labels, times and a validated result.
 Process samples can miss short-lived children. Use the pinned diagnostic's
 held child, symbol, mapping, policy and exit checks for qualification.

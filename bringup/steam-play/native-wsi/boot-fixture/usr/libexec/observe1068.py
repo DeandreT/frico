@@ -13,8 +13,16 @@ PROC = Path("/proc")
 SUCCESS = b"DISCOVERY frame map=exact owner=exact address=1 policy=exact listed=1\n"
 
 
-def emit(*fields: object) -> None:
-    print("FULL", round(time.monotonic(), 6), *fields, flush=True)
+def clock() -> int:
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1000
+
+
+def seconds(micros: int) -> str:
+    return f"{micros // 1_000_000}.{micros % 1_000_000:06d}"
+
+
+def emit(*fields: object, at: int | None = None) -> None:
+    print("FULL", seconds(clock() if at is None else at), *fields, flush=True)
 
 
 def isolated() -> bool:
@@ -67,6 +75,18 @@ def members(group: Path) -> set[int]:
     return set(map(int, (group / "cgroup.procs").read_text().split())) - {os.getpid()}
 
 
+def entry_request(args: list[bytes]) -> bool:
+    return args[:7] == [
+        b"timeout",
+        b"-k",
+        b"5",
+        b"480",
+        b"./_v2-entry-point",
+        b"--verb=waitforexitandrun",
+        b"--",
+    ]
+
+
 def sample(pid: int) -> set[str]:
     p = PROC / str(pid)
     if p.stat().st_uid != 1000:
@@ -75,8 +95,8 @@ def sample(pid: int) -> set[str]:
     marks = set()
     if args and args[0].endswith(b"/pv-verify"):
         marks.add("verifier")
-    if b"./_v2-entry-point" in args and b"--verb=waitforexitandrun" in args:
-        marks.add("entry")
+    if entry_request(args):
+        marks.add("entry-request")
     if (
         len(args) == 6
         and args[:3] == [b"/usr/bin/python3", b"-Bu", b"/home/steamos/displayless.py"]
@@ -145,9 +165,9 @@ def run() -> bool:
         "/home/steamos/displayless.py",
     ]
     seen = set()
-    emit("isolated")
     with tempfile.TemporaryFile(dir="/run") as stream:
-        start = time.monotonic()
+        start = clock()
+        emit("isolated", at=start)
         with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=stream, stderr=sp.DEVNULL) as child:
             while child.poll() is None:
                 for pid in members(group):
@@ -159,13 +179,20 @@ def run() -> bool:
                         emit(tag)
                     seen.update(new)
                 time.sleep(0.15)
-        finish = time.monotonic()
-        emit("outer-exit", child.returncode, "seconds", f"{finish - start:.6f}")
-        while members(group) and time.monotonic() - finish < 59.5:
+        finish = clock()
+        emit(
+            "outer-exit",
+            child.returncode,
+            "seconds",
+            seconds(finish - start),
+            at=finish,
+        )
+        while members(group) and clock() - finish < 59_500_000:
             time.sleep(0.2)
         remaining = len(members(group))
-        duration = time.monotonic() - finish
-        emit("drain", remaining, f"{duration:.6f}")
+        drained = clock()
+        duration = drained - finish
+        emit("drain", remaining, seconds(duration), at=drained)
         data = os.pread(stream.fileno(), 161, 0)
         emit(receipt(data, pattern))
     clean = isolated()
@@ -173,8 +200,8 @@ def run() -> bool:
     return (
         clean
         and not remaining
-        and duration <= 60
-        and finish - start <= 720
+        and duration <= 60_000_000
+        and finish - start <= 720_000_000
         and data == SUCCESS
         and child.returncode == 0
     )
