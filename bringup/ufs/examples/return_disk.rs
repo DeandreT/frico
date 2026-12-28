@@ -33,7 +33,7 @@ include!("lun/shared.rs");
 mod target;
 use final_boot::Target as _;
 use phoenix_ram_cooling::{Worker, consume_reports};
-use plan::{Hash, Plan, hash};
+use plan::{Hash, Plan};
 use std::cell::Cell;
 use std::io::Write;
 use std::sync::mpsc;
