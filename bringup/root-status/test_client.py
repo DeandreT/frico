@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MIT
+import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import termios
@@ -27,6 +30,12 @@ def exercise_pty(trial: bool) -> None:
     assert termios.tcgetattr(0) == original
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
+    os.write(0, b"FRICO_OS_PANEL 1234567890abcdef extra\n")
+    assert client.panel(0)["journal"] == "tail"
+    with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+        assert client.status(0, 3) == "degraded"
+    assert client.panel(0)["dsi_enabled"] is False
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     login = client.login(0, 3)
     assert login["can_graphical"] is False
     assert login["graphical_session"] is False
@@ -143,6 +152,9 @@ def exercise_trial(fd: int) -> None:
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
     arm(a)
+    assert client.panel(fd)["dsi_enabled"] is False
+    os.write(fd, request)
+    arm(a)
     assert client.power(fd)["fan_rpm"] == 5120
     os.write(fd, request)
     arm(a)
@@ -166,6 +178,149 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_panel_cli_drains_delayed_status(self) -> None:
+        for extra in ([], ["--login"]):
+            with self.subTest(extra=extra):
+                master, slave = os.openpty()
+                self.addCleanup(os.close, master)
+                self.addCleanup(os.close, slave)
+                original = termios.tcgetattr(slave)
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-B",
+                        client.__file__,
+                        os.ttyname(slave),
+                        "--timeout",
+                        "6",
+                        "--sharp-panel",
+                        *extra,
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                pending = b""
+
+                def request(op: bytes, fd: int = master) -> bytes:
+                    nonlocal pending
+                    while pending.count(b"\n") < 2:
+                        self.assertTrue(select.select([fd], [], [], 4)[0], op)
+                        pending += os.read(fd, 512)
+                    empty, line, pending = pending.split(b"\n", 2)
+                    self.assertEqual(empty, b"")
+                    self.assertRegex(line, rb"^FRICO_OS_" + op + rb" [0-9a-f]{16}$")
+                    return line[-16:]
+
+                try:
+                    # Wait through the real discovery retry before replying to either ID.
+                    first, second = request(b"STATUS"), request(b"STATUS")
+                    self.assertNotEqual(first, second)
+                    os.write(
+                        master,
+                        b"".join(
+                            b"FRICO_OS_V1 " + token + b" pid1=systemd state=running\n"
+                            for token in (first, second)
+                        ),
+                    )
+                    if extra:
+                        token = request(b"LOGIN")
+                        os.write(
+                            master,
+                            b"FRICO_LOGIN_V1 "
+                            + token
+                            + b" "
+                            + b"active/running/success/? " * 4
+                            + b"111111\n",
+                        )
+                    token = request(b"PANEL")
+                    os.write(
+                        master, b"FRICO_PANEL_V1 " + token + b" 20 21 0 empty ? ? ? ?\n"
+                    )
+                    out, err = proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 0, err)
+                    self.assertEqual(len(out.splitlines()), 2 + len(extra))
+                    self.assertIs(
+                        json.loads(out.splitlines()[-1])["dsi_enabled"], False
+                    )
+                    self.assertEqual(termios.tcgetattr(slave), original)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+
+    def test_panel_strict_framing(self) -> None:
+        host, guest = socket.socketpair()
+        with (
+            host,
+            guest,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+        ):
+            guest.sendall(b"FRICO_PANEL_V1 bbbbbbbbbbbbbbbb 10 11 0 empty ? ? ? ?\n")
+            with self.assertRaises(ValueError):
+                client.panel(host.fileno())
+            self.assertEqual(guest.recv(512), b"\nFRICO_OS_PANEL aaaaaaaaaaaaaaaa\n")
+            self.assertTrue(os.get_blocking(host.fileno()))
+
+    def test_panel_interval(self) -> None:
+        def read(line: str) -> client.PanelSample:
+            with patch.object(client, "_query", return_value=line):
+                return client.panel(7)
+
+        a = read("80 100 0 empty ? ? ? ?")
+        b = read("200 205 0 tail 100/160/read 140/170/error 150/180/read ?")
+        self.assertIsNone(client.intervening_prepare(a, b))
+        self.assertEqual(
+            client.intervening_prepare(a, b, same_boot_clock_error_us=1), (1,)
+        )
+        self.assertIsNone(client.intervening_prepare(a, b, same_boot_clock_error_us=40))
+        self.assertIsNone(client.intervening_prepare(b, a, same_boot_clock_error_us=0))
+        for line in (
+            "200 205 0 tail 90/140/read ? 150/180/read ?",
+            "200 205 0 tail ? 200/200/read ? ?",
+            "200 205 ? tail 140/150/read ? ? ?",
+            "200 205 0 unavailable ? ? ? ?",
+        ):
+            self.assertIsNone(
+                client.intervening_prepare(a, read(line), same_boot_clock_error_us=0)
+            )
+
+    def test_panel(self) -> None:
+        data = "200 201 0 tail 110/140/read 112/141/error ? 150/160/short"
+        with patch.object(client, "_query", return_value=data) as query:
+            sample = client.panel(7)
+            query.assert_called_once_with(7, 4.5, False, b"PANEL", strict=True)
+            self.assertEqual(
+                sample["latest"]["prepare1"],
+                {
+                    "source_us": 112,
+                    "received_us": 141,
+                    "result": "error",
+                },
+            )
+            self.assertIsNone(sample["latest"]["wake0"])
+        with patch.object(
+            client, "_query", return_value="200 201 1 unavailable ? ? ? ?"
+        ):
+            self.assertTrue(client.panel(7)["dsi_enabled"])
+        for bad in (
+            "?",
+            data + " x",
+            data.replace("tail", "empty"),
+            data.replace("read", "short"),
+            data.replace("110", "145"),
+            data.replace("160", "202"),
+            data.replace("201", "199"),
+            data.replace("201", "?"),
+            data.replace("201", str(2**64)),
+            data.replace("error", "secret"),
+        ):
+            with (
+                self.subTest(bad=bad),
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaises(ValueError),
+            ):
+                client.panel(7)
+
     def test_tracking_clock_and_closed_vocabulary(self) -> None:
         with patch.object(
             client,

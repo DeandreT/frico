@@ -4,6 +4,7 @@
 mod direct;
 mod display;
 mod login;
+mod panel;
 mod power;
 mod probes;
 mod startup;
@@ -175,6 +176,7 @@ fn serve(
     display: fn() -> String,
     early: fn() -> String,
     tracking: fn() -> String,
+    panel: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -207,6 +209,10 @@ fn serve(
                     "FRICO_OS_DIRECT" => {
                         pending = None;
                         writeln!(tty, "FRICO_DIRECT_V1 {id} {}", direct::snapshot())?;
+                    }
+                    "FRICO_OS_PANEL" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PANEL_V1 {id} {}", panel())?;
                     }
                     "FRICO_OS_TRACKING" => {
                         pending = None;
@@ -333,6 +339,7 @@ fn main() -> io::Result<()> {
         display::snapshot,
         startup::snapshot,
         startup::tracking::snapshot,
+        panel::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");
