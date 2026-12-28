@@ -68,18 +68,51 @@ class Boot(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             with patch.object(
-                control, "query", side_effect=["t 1024", "t 128"]
+                sp, "check_output", side_effect=["v t 1024\n", "v t 128\n"]
             ) as query:
                 self.assertTrue(control.properties())
-                self.assertEqual(
-                    [call.args[-1] for call in query.call_args_list],
-                    ["RuntimeDirectorySize", "RuntimeDirectoryInodesMax"],
-                )
-                self.assertTrue(
-                    all("--auto-start=no" in call.args for call in query.call_args_list)
-                )
-            with patch.object(control, "query", side_effect=["t 1024", "s wrong"]):
-                self.assertFalse(control.properties())
+                for call, name in zip(
+                    query.call_args_list,
+                    ("RuntimeDirectorySize", "RuntimeDirectoryInodesMax"),
+                    strict=True,
+                ):
+                    self.assertEqual(
+                        call.args[0],
+                        (
+                            "busctl",
+                            "--system",
+                            "--auto-start=no",
+                            "--timeout=2",
+                            "call",
+                            "org.freedesktop.login1",
+                            "/org/freedesktop/login1",
+                            "org.freedesktop.DBus.Properties",
+                            "Get",
+                            "ss",
+                            "org.freedesktop.login1.Manager",
+                            name,
+                        ),
+                    )
+                    self.assertEqual(call.kwargs["timeout"], 3)
+            for invalid in (
+                "t 1",
+                "v u 1",
+                "v t 0",
+                "v t -1",
+                "v t 1 extra",
+                "v t 18446744073709551616",
+            ):
+                with patch.object(control, "query", side_effect=["v t 1024", invalid]):
+                    self.assertFalse(control.properties())
+            for failure in (
+                sp.CalledProcessError(1, "busctl"),
+                sp.TimeoutExpired("busctl", 3),
+            ):
+                with (
+                    patch.object(sp, "check_output", side_effect=failure),
+                    self.assertRaises(type(failure)),
+                ):
+                    control.properties()
         with (
             patch.object(control, "state", return_value="inactive"),
             redirect_stdout(io.StringIO()),

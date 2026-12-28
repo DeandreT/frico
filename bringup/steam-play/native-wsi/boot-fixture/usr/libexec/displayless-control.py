@@ -40,13 +40,16 @@ def properties() -> bool:
             "--system",
             "--auto-start=no",
             "--timeout=2",
-            "get-property",
+            "call",
             "org.freedesktop.login1",
             "/org/freedesktop/login1",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            "ss",
             "org.freedesktop.login1.Manager",
             name,
         )
-        if not re.fullmatch(r"t [1-9][0-9]*", value):
+        if not re.fullmatch(r"v t [1-9][0-9]{0,19}", value) or int(value[4:]) >= 2**64:
             return False
     print("BUS_READY")
     return True
