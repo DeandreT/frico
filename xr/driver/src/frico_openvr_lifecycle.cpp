@@ -60,6 +60,9 @@ public:
         return frico_lifecycle_registered(state, serial, kind, device);
     }
     void TrackedDevicePoseUpdated(uint32_t index, const vr::DriverPose_t &pose, uint32_t size) override {
+#ifdef FRICO_CALLBACK_TEST
+        record_callback(index, pose, size);
+#endif
         if (size != sizeof(pose)) {
             frico_lifecycle_pose(state, index, nullptr);
             return;
@@ -112,6 +115,9 @@ public:
             ? vr::TrackedProp_Success : vr::TrackedProp_InvalidDevice;
         for (uint32_t i = 0; i < count; ++i) {
             batch[i].eError = error;
+#ifdef FRICO_CALLBACK_TEST
+            record_role(container, batch[i]);
+#endif
 #ifdef FRICO_HEADSET_KEYS_TEST
             if (error == vr::TrackedProp_Success) headset_property(container, batch[i]);
 #endif
