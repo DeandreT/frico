@@ -103,6 +103,9 @@ fn captured(plan: &Plan, file: &mut File) -> io::Result<()> {
     plan.verify(file)
 }
 
+#[path = "../src/final_boot.rs"]
+mod final_boot;
+mod final_transition;
 mod prefix;
 mod restart;
 

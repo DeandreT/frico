@@ -1,5 +1,9 @@
 # Restore the installed Android boot partition after Frico
 
+The [generated final boot check](tests/FINAL-BOOT.md) covers a separate
+transition after complete userdata return. It has no device dispatch and
+does not change this procedure's eligibility.
+
 This procedure covers one completed [paired installation](README.md) on
 the same standard PICO 4. It returns the whole unsuffixed `boot` partition
 to its captured bytes, including padding. It leaves Linux `userdata` in
