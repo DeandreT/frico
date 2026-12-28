@@ -31,9 +31,11 @@ and test peer. Set `SEAT_CAPTURE_CLIENT` to the matching native build
 to exercise both callers against the generated peer.
 
 Both callers use `capture(Path("/run/user/1000"), timeout=22, report=records.append)`. The shared
-client owns request type, path, bounded PNG framing and completion. Decode
-only the two approved regions at 1280×800. Keep historical CLI base-plane
-observations separate. A requester timeout cannot cancel a compositor paint.
+client owns request type, path, bounded PNG framing and completion. Both
+callers decode the full 1280×800 image privately in memory, then extract
+and score only the two approved green-channel regions. Keep historical
+CLI base-plane observations separate. A requester timeout cannot cancel
+a compositor paint.
 After a launch without matched completion, issue no further requests in
 this observer. Use only one observer per boot.
 
