@@ -31,11 +31,30 @@ def journal(events: Rows, footer: Rows) -> tuple[Frames, Picks]:
     """Replay mutex order, independent of query reservation or callback order."""
     generation = 0
     commits, picks, frames = {}, {}, []
+    tracked = [0, 0]
+    resets = [0, 0]
     pending = False
     for i, row in enumerate(events):
         serial, gen, frame, q, h, sample, stamp, state, *stats = row
-        require(serial == i and h in (0, 1) and len(stats) == 9, "lock record")
+        require(serial == i and h in (0, 1) and len(stats) == 10, "lock record")
+        live = stats.pop()
         if q == -1:
+            require(live in (0, 1), "fusion state")
+            # A frame batch can itself process IMUs before process_frame.
+            before = stats[1] if frame else live
+            require(
+                before <= tracked[h] and (not frame or stats[2] == live),
+                "unexplained tracking or mismatched frame",
+            )
+            if tracked[h] and (not before or not live):
+                resets[h] = gen
+                print(
+                    "fusion loss hand/generation/phase",
+                    h,
+                    gen,
+                    "optical" if before else "batch IMU" if frame else "IMU",
+                )
+            tracked[h] = live
             require(h == int(pending) and gen == generation + 1, "commit order")
             pending = not pending
             commits[gen, h] = (sample, stamp, state)
@@ -43,7 +62,14 @@ def journal(events: Rows, footer: Rows) -> tuple[Frames, Picks]:
                 generation = gen
                 require(frame == events[i - 1][2], "split commit")
                 if frame:
-                    frames.append((gen, frame, [events[i - 1][8:], stats]))
+                    frames.append(
+                        (
+                            gen,
+                            frame,
+                            [events[i - 1][8:-1] + [resets[0]], stats + [resets[1]]],
+                        )
+                    )
+                    resets = [0, 0]
         else:
             require(
                 not pending
@@ -67,7 +93,7 @@ def journal(events: Rows, footer: Rows) -> tuple[Frames, Picks]:
 def transitions(
     frames: Frames, solves: Rows, work: Rows, h: int, failures: set[str]
 ) -> tuple[int, int, int]:
-    before_expected = confirmations = 0
+    confirmations = 0
     seen = Counter()
     miss = loss = lock = accept = 0
     times = {}
@@ -75,7 +101,9 @@ def transitions(
     for i, ((gen, frame, hands), solve, timing) in enumerate(
         zip(frames, solves, work, strict=True)
     ):
-        body, before, after, init, method, camera, locked, bodies, accepted = hands[h]
+        body, before, after, init, method, camera, locked, bodies, accepted, reset = (
+            hands[h]
+        )
         require(
             frame == solve[0] == timing[0]
             and [accepted, after, init] == [solve[2 + h], solve[4 + h], solve[6 + h]],
@@ -88,10 +116,26 @@ def transitions(
             and 0 <= bodies <= 3,
             "solver state",
         )
-        if before != before_expected or not body or init != (body and not before):
+        if not body or init != (body and not before):
             failures.add("dispatch")
-        before_expected = after
         hidden = not h and 25 <= i < 101
+        if reset:
+            confirmations = 0
+            seen["reset"] += 1
+            between = not h and miss and reset < gen and i == 101
+            if (hidden or between) and not loss:
+                loss = reset
+            else:
+                failures.add("unexpected reset")
+        if i < 8:
+            if init:
+                times.setdefault("initial dispatch", frame)
+            if init and method >= 0:
+                times.setdefault("initial discovery", frame)
+            if after:
+                times.setdefault("initial tracking", frame)
+            if accepted:
+                times.setdefault("initial acceptance", frame)
         if hidden and (method >= 0 or locked or accepted or (not before and after)):
             failures.add("dark identification")
         if not h and i >= 101:
@@ -129,10 +173,6 @@ def transitions(
                 not accepted or (after and locked and method >= 0),
                 "ordinary acceptance",
             )
-            if not after:
-                seen["reset"] += 1
-                if hidden and not loss:
-                    loss = gen
             if method < 0:
                 seen["negative"] += 1
             elif not accepted:
@@ -145,6 +185,14 @@ def transitions(
                     accept, accepted_at = gen, frame
         if i >= 8:
             seen["pre" if i < 25 else "middle" if i < 101 else "return"] += accepted
+    print(
+        "hand",
+        h,
+        "initial exposure ns",
+        {k: v for k, v in times.items() if k.startswith("initial")},
+    )
+    if "initial tracking" not in times:
+        failures.add("acquisition")
     if seen["pre"] < 16 or (h and seen["middle"] < 69):
         failures.add("lit acceptance")
     if seen["return"] < 16:
@@ -165,7 +213,11 @@ def transitions(
     if not h:
         print(
             "exposure deltas from first restored exposure ns",
-            {key: t - frames[101][1] for key, t in times.items()},
+            {
+                key: t - frames[101][1]
+                for key, t in times.items()
+                if not key.startswith("initial")
+            },
         )
     return miss, accept, accepted_at
 
@@ -182,17 +234,6 @@ def gaps(times: list[int], lo: int, hi: int) -> int:
 
 
 def score(path: str, models: str) -> bool:
-    text, zero, lookup, queries, unload, lifecycle, cadence, sync, transport = (
-        parent.score(path, models)
-    )
-    print(
-        "strict unload/lifecycle/literal cadence/skew and arrival/transport",
-        unload,
-        lifecycle,
-        cadence,
-        sync,
-        transport,
-    )
     mapped = (
         subprocess.run(
             [
@@ -206,6 +247,17 @@ def score(path: str, models: str) -> bool:
         == 0
     )
     print("independent exact calibration", mapped)
+    text, zero, lookup, queries, unload, lifecycle, cadence, sync, transport = (
+        parent.score(path, models)
+    )
+    print(
+        "strict unload/lifecycle/literal cadence/skew and arrival/transport",
+        unload,
+        lifecycle,
+        cadence,
+        sync,
+        transport,
+    )
     frames, picks = journal(rows(text, "LOCK"), rows(text, "LOCKEND"))
     require(
         len(frames) == 118 and set(picks) == set(range(len(queries))),
@@ -215,8 +267,14 @@ def score(path: str, models: str) -> bool:
         [f[1] for f in frames] == [r[1] for r in rows(text, "LED")], "exposure sequence"
     )
     fail, raw, replay = evaluate(text, zero, lookup, queries, frames, picks)
-    raw.extend(parent.callback_records(text))
-    for mode, payload in (("callbacks", raw), ("0", replay)):
+    for mode, payload in (("0", replay), ("callbacks", raw)):
+        if mode == "callbacks":
+            try:
+                payload.extend(parent.callback_records(text))
+            except ValueError as error:
+                print("SDK inventory", error)
+                fail.add("SDK")
+                continue
         if subprocess.run(
             ["./native", models, mode], input=payload, check=False
         ).returncode:
@@ -247,13 +305,31 @@ def evaluate(
     presence = [[], []]
     requests = [[], []]
     counts = [Counter(), Counter()]
+    chronology = [{}, {}]
+    recovery_query = -1
     recovery = 0
     for i, line in enumerate(queries):
         data = bytes.fromhex(line)
+        fields = WIRE.unpack(data)
+        q, s = fields[:2]
+        h = fields[7]
+        unknown = bool(
+            s
+            and (
+                s not in lookup
+                or lookup[s][0] != h
+                or lookup[s][3] > fields[3]
+                or fields[2] < s
+            )
+        )
+        if unknown:
+            require(h in (0, 1), "unknown hand")
+            counts[h]["unknown"] += 1
+            fail.add("unknown source")
+        # Preserve the wire and SDK joins even when source attribution fails.
         h, q, s, flags, optical, status, cb, on, valid, result, *_ = parent.decode(
             data, lookup, previous, i
         )
-        fields = WIRE.unpack(data)
         state = (
             fields[9] | fields[10] << 1 | fields[11] << 2 | optical << 3 | status << 5
         )
@@ -263,20 +339,57 @@ def evaluate(
             "selected query",
         )
         last_gen[h] = gen
-        counter = lookup[s][1] if s else -1
+        counter = lookup[s][1] if s and not unknown else -1
         raw.extend(data + struct.pack("<q", counter))
         c = counts[h]
         if not s:
-            require(not last_source[h] and not flags, "unstamped regression")
-            c["initial"] += 1
+            if last_source[h] or flags or fields[9]:
+                fail.add("unstamped regression")
+            else:
+                c["initial"] += 1
         else:
+            if not c["initial"]:
+                fail.add("acquisition")
+            c["stamped"] += 1
             if s < last_source[h]:
                 fail.add("source regression")
             last_source[h] = s
         t = cb - zero
+        ok = (on, valid, result) == (1, 1, 200)
+        firsts = chronology[h]
+        for label, condition in (
+            ("unstamped", not s),
+            ("stamped", s and not unknown),
+            ("placed", flags),
+            ("position", flags & 32),
+            ("selected_101", counter == h * 1000 + 100),
+            ("selected_101_or_later", counter >= h * 1000 + 100),
+        ):
+            if condition:
+                firsts.setdefault(label, q - zero)
+        if ok:
+            firsts.setdefault("callback200", t)
+        age = cb - s
+        if START <= t < END or START <= q - zero < END:
+            if not s:
+                c["moving unstamped"] += 1
+                fail.add("unstamped")
+            else:
+                c["max age ns"] = max(c["max age ns"], age)
+                if s > q or age > 25 * MS:
+                    fail.add("source age")
         if parent.following(h, counter):
-            require(q - zero >= END and t >= END, "early tail")
+            if q - zero < END or t < END:
+                fail.add("early tail")
             continue
+        # Predictor evidence depends on the selected input, independently
+        # of what the provider later reports at SDK entry.
+        if (
+            not unknown
+            and START <= q - zero < END
+            and parent.eligible(q - s, flags, optical, status)
+        ):
+            replay.extend(data)
         if not 0 <= t < END:
             continue
         if counter == 1000 * h + 100:
@@ -284,14 +397,15 @@ def evaluate(
         if t < START:
             continue
         presence[h].append(t)
-        ok = (on, valid, result) == (1, 1, 200)
         grant = ok or bool(flags & 32)
-        age = cb - s
-        fresh = ok and s <= q and parent.eligible(age, flags, optical, status)
-        if s:
-            c["max age ns"] = max(c["max age ns"], age)
-        if grant and (not s or s > q or age > 25 * MS):
-            fail.add("source age")
+        fresh = (
+            not unknown
+            and ok
+            and s <= q
+            and parent.eligible(age, flags, optical, status)
+        )
+        c["position tracked"] += bool(flags & 32)
+        c["valid Running_OK"] += ok
         if not h and DARK <= t < RETURN and grant:
             c["physical"] += 1
             fail.add("physical")
@@ -309,14 +423,19 @@ def evaluate(
                     c["post-miss grants"] += 1
                     fail.add("causal")
                 phase = "dark" if t < RETURN else "waiting"
-                c[phase + " held"] += flags == 31
+                c[phase + " held"] += bool(flags) and not parent.eligible(
+                    0, flags, optical, status
+                )
                 c[phase + " inferred"] += flags == 0
                 c[phase + " invalid"] += not valid
+                c[phase + " position tracked"] += bool(flags & 32)
+                c[phase + " valid Running_OK"] += ok
                 if t >= RETURN and grant:
                     fail.add("premature")
                 continue
             if not recovery:
                 recovery = t
+                recovery_query = i
                 print(
                     "restore to fresh SDK ns",
                     t - RETURN,
@@ -331,11 +450,10 @@ def evaluate(
         if s not in sources[h]:
             sources[h].add(s)
             first[h].append(t)
-        if START <= q - zero < END:
-            replay.extend(data)
     if not recovery or recovery - RETURN > 100 * MS:
         fail.add("return delay")
     for h in (0, 1):
+        print("hand", h, "first ns", chronology[h])
         if not counts[h]["initial"] or not sources[h]:
             fail.add("acquisition")
         if gaps(presence[h], START, END) > 100 * MS:
@@ -357,6 +475,7 @@ def evaluate(
             print("gaps ns", h, lo, hi, span)
             if max(span) > 100 * MS:
                 fail.add("coverage")
+    raw.extend(struct.pack("<q", recovery_query))
     return fail, raw, replay
 
 

@@ -14,6 +14,8 @@ def example(fault: str = "") -> set[str]:
     events, queries, ledger, log = [], [], {}, []
     zero = 10_000 * MS
     gen = 0
+    tracked = [0, 0]
+    loss = 0
 
     def add(
         frame: int,
@@ -24,12 +26,27 @@ def example(fault: str = "") -> set[str]:
         state: int,
         stats: list[int],
     ) -> None:
-        events.append([len(events), gen, frame, q, h, source, stamp, state, *stats])
+        nonlocal loss
+        if frame:
+            tracked[h] = stats[2]
+        if fault == "IMU reset" and not frame and q == -1 and not h and n == 555:
+            tracked[h] = 0
+            loss = gen
+        live = tracked[h] if q == -1 else -1
+        if fault == "split state" and frame and not h and n == 40:
+            live = 0
+        events.append(
+            [len(events), gen, frame, q, h, source, stamp, state, *stats, live]
+        )
 
     def query(h: int, n: int, source: int, stamp: int, state: int) -> None:
         seq = len(queries)
         request = zero + (4 * n + 2) * MS + h * 250000
+        enter = request + 1
+        if fault == "future" and not h and n == 500:
+            request = source - 1
         six = bool(state & 1)
+        valid = six and not (fault == "SDK invalid" and h and n == 750)
         role = h + 1
         add(0, seq, h, source, stamp, state, [0] * 9)
         if fault == "role" and not h and n == 1051:
@@ -40,8 +57,8 @@ def example(fault: str = "") -> set[str]:
                 request,
                 source,
                 stamp,
-                request + 1,
-                request + 2,
+                enter,
+                enter + 1,
                 0,
                 h + 1,
                 h,
@@ -57,17 +74,18 @@ def example(fault: str = "") -> set[str]:
                 0.0,
                 0,
                 role,
-                request + 3,
+                enter + 2,
                 1,
-                int(six),
-                200 if six else 201,
+                int(valid),
+                200 if valid else 201,
                 seq,
                 *pose,
             ).hex()
         )
 
     for h in range(2):
-        query(h, -1, 0, 0, 0)
+        if h or fault != "missing initial":
+            query(h, -1, 0, 0, 0)
     for n in range(1180):
         for h in range(2):
             source = zero + 4 * n * MS + h * 250000
@@ -84,6 +102,8 @@ def example(fault: str = "") -> set[str]:
                 method = (3 if before else 1) if fit else -1
                 accepted = int(before and fit)
                 bodies = min(i + 1, 3) if h or i <= 55 else max(0, min(i - 100, 3))
+                if fault == "IMU reset" and not h and i == 55:
+                    before = bodies = 0
                 record = list(
                     map(
                         int,
@@ -119,6 +139,12 @@ def example(fault: str = "") -> set[str]:
             if fault == "peer" and h and n == 750:
                 six = False
             sample = zero + n * 4 * MS + h * 250000
+            if fault == "stale" and not h and 500 < n <= 507:
+                sample = zero + 2000 * MS
+            if fault == "unknown" and not h and n == 500:
+                sample += 1
+            if fault == "unstamped" and not h and n == 500:
+                sample = 0
             if fault == "regression" and not h and n == 1051:
                 sample -= 8 * MS
             add(0, -1, h, sample, sample + 41 * MS, 43 if six else 0, [0] * 9)
@@ -135,6 +161,8 @@ def example(fault: str = "") -> set[str]:
         add(frame, -1, h, sample, sample + 41 * MS, 43, [1, 1, 1, 0, 3, -1, 1, 3, 1])
     log += [f"WORK {frame}", f"SOLVE {frame} 0 1 1 1 1 0 0"]
     frames, picks = journal(events, [[len(events), gen]])
+    if fault == "IMU reset":
+        assert frames[55][2][0][-1] == loss < frames[55][0]
     if fault == "regression":
         # Even with the bad point excluded, post-recovery source coverage passes.
         remaining = [
@@ -143,7 +171,17 @@ def example(fault: str = "") -> set[str]:
             if not h and s >= zero + 4200 * MS
         ]
         assert gaps(remaining, 4200 * MS, 4720 * MS) <= 100 * MS
-    return evaluate("\n".join(log), zero, ledger, queries, frames, picks)[0]
+    failures, raw, replay = evaluate(
+        "\n".join(log), zero, ledger, queries, frames, picks
+    )
+    recovery = int.from_bytes(raw[-8:], "little", signed=True)
+    assert picks[recovery][1:3] == (0, zero + 4200 * MS) and len(replay) > 8
+    if fault == "SDK invalid":
+        assert any(
+            r[7] == 1 and r[1] == zero + 3000 * MS + 250000
+            for r in WIRE.iter_unpack(replay[8:])
+        )
+    return failures
 
 
 if __name__ == "__main__":
@@ -152,8 +190,15 @@ if __name__ == "__main__":
     with contextlib.redirect_stdout(io.StringIO()):
         assert example("regression") == expected | {"source regression"}
         assert example("peer") == expected | {"peer freshness"}
+        assert example("SDK invalid") == expected | {"peer freshness"}
+        assert example("IMU reset") == expected
+        for fault in ("stale", "future"):
+            assert example(fault) == expected | {"source age"}
+        assert example("unknown") == expected | {"unknown source"}
+        assert example("unstamped") == expected | {"unstamped", "unstamped regression"}
+        assert example("missing initial") == expected | {"acquisition"}
         assert example("dark discovery") == expected | {"dark identification"}
-        for fault in ("role", "overlap"):
+        for fault in ("role", "overlap", "split state"):
             try:
                 example(fault)
             except ValueError:

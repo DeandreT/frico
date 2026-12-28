@@ -45,7 +45,7 @@ private:
                 "Runner::Runner(",
                 """\
 extern "C" __attribute__((weak)) void fixture_commit(const void *, long, const OutputPose *,
-                                                     const HandFrameStats *, int, int, int, int);
+                                                     const HandFrameStats *, int, int, int, int, int, int);
 extern "C" __attribute__((weak)) void fixture_select(const void *, int, long, const OutputPose *);
 Runner::Runner(""",
             ),
@@ -61,7 +61,8 @@ Runner::Runner(""",
 \t\t}
         if (!fixture_commit) __builtin_trap();
         fixture_commit(this, frame_t_ns, out_, s, tracker_.fixture_lock(0), tracker_.fixture_lock(1),
-                       tracker_.fixture_window(0), tracker_.fixture_window(1));""",
+                       tracker_.fixture_window(0), tracker_.fixture_window(1),
+                       tracker_.tracked(kLeft), tracker_.tracked(kRight));""",
             ),
         ],
     )
@@ -156,11 +157,31 @@ python3 -B "$here/frame_runner_score.py" --controls locked
         ],
     )
     score = out / "frame_optical_score.py"
+    # The caller records attribution failures and continues independent joins.
+    adapt(
+        score,
+        [
+            (
+                """    if valid or s:
+        require(
+            s in lookup and lookup[s][0] == h and lookup[s][3] <= enter and p >= s,
+            "wrong decoded source",
+        )
+""",
+                "",
+            ),
+            ("Sets 0..24 solved", "Sets 0..117 solved"),
+        ],
+    )
     # Keep the inherited lifecycle, counter, transport and timeline checks.
     prefix = score.read_text().split('    print("Max ns skew/IMU/LED"')[0]
     score.write_text(
         prefix
         + """
+    print("Max ns skew/IMU/LED", skew, imu, led)
+    for h in (0,1):
+        print("Hand", h, "init/tracked/accepted sets", acquisition[h], tracked[h], accepted[h])
+        print("Sample 101 source/ingress ns", [v-origin for v in records[200+h][5:7]])
     return (text, origin, lookup, queries, strict, lifecycle, not errors,
             skew <= 2*MS and imu <= 25*MS and led <= 40*MS,
             len(seen) == 118 and not (missing or dropped or timeout))
@@ -210,6 +231,11 @@ verify(Path("../observed.so"), (int(size), sha, build_id))
             ("r.request - zero < 1000000000", "r.request - zero < 4720000000L"),
             ('argv[2], "25"', 'argv[2], "118"'),
             ("    images(rig, models);", ""),
+            (
+                "Delivery hands[2];",
+                """Delivery hands[2];
+        assert(fread(&hands[0].recovery, 8, 1, stdin) == 1);""",
+            ),
         ],
     )
     # Coverage comes from the phase-specific reader. Keep all native SDK
@@ -220,6 +246,81 @@ verify(Path("../observed.so"), (int(size), sha, build_id))
             ("1000 * h + 250", "1000 * h + 1180"),
             ("effective >= 1000000000", "effective >= 4720000000L"),
             ("ok &= coverage(d, role - 1, report);", "ok &= d.truth.count > 0;"),
+            (
+                "struct Delivery {",
+                """struct Delivery {
+    long recovery = -1, previous = 0;
+    Pose prior;
+    unsigned invalid = 0;""",
+            ),
+            (
+                "    if (!r.flags) {",
+                """    const bool held = r.flags && (r.flags != 63 || r.three || r.optical != 1 ||
+                                  (r.status != 0 && r.status != 1));
+    d.held += held;
+    d.invalid += !r.pose_valid;
+    if (!r.flags) {""",
+            ),
+            (
+                "    const double identity[]",
+                """    if (!r.pose_valid)
+        return true;
+    const double identity[]""",
+            ),
+            ("c.state != 3 || c.result != 200 ||", "c.state != 3 ||"),
+            (
+                "    d.conversion.add(got, expected, true);",
+                """    d.conversion.add(got, expected, true);
+    if (!h && c.query == d.recovery) {
+        auto x = reference(h, c.entry - zero);
+        auto target = aim_truth(Pose(Quat(x.R), x.position), xyz[h]);
+        target.t += height;
+        printf("first residual %.6f mm %.6f deg\\n", (got.t-target.t).norm()*1000,
+               got.q.angularDistance(target.q)*180/pi);
+        if (d.previous)
+            printf("previous valid interval %ld ns, change %.6f mm %.6f deg\\n",
+                   c.entry-d.previous, (got.t-d.prior.t).norm()*1000,
+                   got.q.angularDistance(d.prior.q)*180/pi);
+        else
+            puts("previous valid pose unavailable");
+    }
+    d.previous = c.entry;
+    d.prior = got;""",
+            ),
+            (
+                """    if (r.flags != 63 || r.three || r.optical != 1 || (r.status != 0 && r.status != 1)) {
+        ++d.held;
+        return true;
+    }""",
+                """    if (held || c.result != 200)
+        return true;""",
+            ),
+            (
+                'd.conversion.report(role - 1, "callback conversion");',
+                'printf("role=%d invalid=%u\\n", role, d.invalid);\n            d.conversion.report(role - 1, "callback conversion");',
+            ),
+        ],
+    )
+    adapt(
+        out / "frame_return.cpp",
+        [
+            (
+                "    auto actual = score(clean, diag, true);",
+                """
+    Delivery stream;
+    stream.recovery = clean.calls[0][970].cb.query;
+    for (const auto &event : clean.calls[0])
+        assert(check_callback(event.cb, event.selected, origin, arms, stream));
+    assert(stream.invalid == 790 && stream.held == 310 && stream.inferred == 480);
+    assert(stream.truth.count == 310 && !stream.truth.misses && !stream.conversion.misses);
+    auto held = clean.calls[0][180];
+    held.cb.state = 3;
+    held.selected.row.pose_valid = 1;
+    held.cb.pose[0] += .001;
+    assert(check_callback(held.cb, held.selected, origin, arms, stream));
+    assert(stream.conversion.misses == 1 && stream.truth.count == 310);
+    auto actual = score(clean, diag, true);""",
+            )
         ],
     )
     adapt(

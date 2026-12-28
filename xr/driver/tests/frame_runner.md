@@ -35,7 +35,12 @@ from the provider child. The capture is `result.118`.
 ## Ordering and gates
 
 Each publication appends two records under `Runner::lock_` after both
-output copies, including IMU-only work. Each `pose_at` selection appends
+output copies, including IMU-only work. Record each hand's live fusion
+tracking bit independently of the last frame report. A strike can clear
+tracking in an IMU-only commit or in the batch preceding optical dispatch.
+Attribute the loss to the commit that first shows it. Reconcile the
+frame's before/after states with the previous and current publications.
+Each `pose_at` selection appends
 one record immediately after copying the hand under the same mutex.
 Serial order resolves equal timestamps. Query numbers identify the
 thread-local provider call; their allocation order across roles is
@@ -57,6 +62,20 @@ SDK entry and causal grants by selected generation. Fresh recovery needs
 a subsequent publication and a source after the accepted exposure.
 Never substitute the processing clock for a mapped source stamp. Check
 every subsequent callback for regression, including repeated publications.
+Check every stamped moving selection against the request and the SDK
+entry clock, even for held, inferred and invalid output. Separate missing
+stamps from unknown or mistimed input identities. Neither earns freshness.
+Report initial dispatch, discovery, tracking, acceptance and first request
+times for placement, position tracking and selection of sample 101 or later.
+Count position tracking and valid Running_OK separately in both loss phases.
+
+The offline callback input ends its selection array with the first fresh
+left query ID (`-1` if absent). Match that ID against the actual SDK stream.
+Report residual at callback entry and elapsed time and pose change from
+the preceding valid placed callback. A valid held pose still needs conversion
+and velocity checks. Invalid poses need no usable transform. Run signed
+replay independently of callback inventory and conversion failures.
+
 Retain the 25 ms age, 100 ms return and edge gaps, 16/17 acceptance and
 all peer criteria. Report available ordinary updates separately. Preserve
 raw and decoded spacing, independent calibration, arrival, replacement,
