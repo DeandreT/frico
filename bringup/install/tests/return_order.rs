@@ -89,8 +89,18 @@ fn captured(plan: &Plan, file: &mut File) -> io::Result<()> {
     plan.verify(file)
 }
 
-#[test]
-fn paired_return_order() -> io::Result<()> {
+mod restart;
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    rows: Vec<Partition>,
+    originals: Vec<Vec<u8>>,
+    installed: Vec<u8>,
+    staged: Vec<u8>,
+    linux: Vec<u8>,
+}
+
+fn installed_fixture() -> io::Result<Fixture> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().canonicalize()?;
     let images = dir.join("images");
@@ -182,7 +192,36 @@ fn paired_return_order() -> io::Result<()> {
     let mut staged = original.clone();
     staged[..PREFIX].copy_from_slice(&linux);
     assert!(fs::read(dir.join("userdata"))? == staged);
+    Ok(Fixture {
+        tmp,
+        rows,
+        originals,
+        installed,
+        staged,
+        linux,
+    })
+}
 
+#[test]
+fn paired_return_order() -> io::Result<()> {
+    let Fixture {
+        tmp,
+        rows,
+        originals,
+        installed,
+        mut staged,
+        linux,
+    } = installed_fixture()?;
+    let dir = tmp.path().canonicalize()?;
+    let original = &originals[4];
+    let load = |name: &str| Plan::parse(&fs::read(dir.join(format!("{name}.plan")))?);
+    let (prefix, full, stage) = (load("prefix")?, load("full")?, load("linux")?);
+    let source = File::open(dir.join("prefix"))?;
+    let mut state = File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join("userdata"))?;
+    let boot = File::open(dir.join("boot"))?;
     let raw = fs::read(dir.join("return.plan"))?;
     let restore = Plan::parse(&raw)?;
     let preflight = |state: &File, boot: &File| {
