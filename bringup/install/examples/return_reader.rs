@@ -2,7 +2,7 @@
 //! QEMU-only measurement. No plan, expected digests, installer or mount path.
 #[allow(dead_code)]
 #[path = "../../ufs/src/inventory.rs"]
-mod inventory;
+pub(crate) mod inventory;
 
 use inventory::{Partition, open_checked};
 use sha2::{Digest, Sha256};
@@ -26,7 +26,7 @@ fn require(ok: bool, why: &'static str) -> io::Result<()> {
 }
 
 // Disk letters can change across boots. Report geometry in concrete LUN order.
-fn scan(host: &Path) -> io::Result<Vec<Partition>> {
+pub(crate) fn scan(host: &Path) -> io::Result<Vec<Partition>> {
     let mut rows = inventory::partitions(Path::new("/sys"), host)?;
     require(rows.len() == 6, "six partitions")?;
     for row in &mut rows {
@@ -60,7 +60,7 @@ fn scan(host: &Path) -> io::Result<Vec<Partition>> {
     Ok(rows)
 }
 
-fn read_only(file: &File, initial: bool) -> io::Result<()> {
+pub(crate) fn read_only(file: &File, initial: bool) -> io::Result<()> {
     let fd = file.as_raw_fd();
     let mut ro: libc::c_int = 0;
     // SAFETY: live descriptor; Linux BLKROGET/SET take a pointer to an int.
@@ -83,7 +83,7 @@ fn read_only(file: &File, initial: bool) -> io::Result<()> {
     }
 }
 
-fn main() -> io::Result<()> {
+pub(crate) fn discover() -> io::Result<(std::path::PathBuf, Vec<Partition>)> {
     let pci = Path::new("/sys/bus/pci/devices/0000:00:01.0");
     require(
         fs::read("/sys/firmware/devicetree/base/compatible")?.starts_with(b"linux,dummy-virt\0")
@@ -102,6 +102,11 @@ fn main() -> io::Result<()> {
             Err(e) => return Err(e),
         }
     };
+    Ok((host, rows))
+}
+
+fn main() -> io::Result<()> {
+    let (host, rows) = discover()?;
     let files = rows
         .iter()
         .map(|r| open_checked(r, File::options().read(true)))

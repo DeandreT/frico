@@ -88,7 +88,7 @@ def capture(geometry: bytes, original: bytes) -> None:
     )
 
 
-def setup() -> None:
+def prepare_pair() -> bytes:
     geometry = "".join(
         f"sd{chr(97 + i)} 1 2048 {(TOTAL if not i else 2 * MIB) // 512} {role}\n"
         for i, role in enumerate(NAMES)
@@ -100,6 +100,13 @@ def setup() -> None:
     spec = StateSpec(identity, verity_digest(FRAME), SIZE).encode()
     Path("state.spec").write_bytes(spec)
     wrap_fixture(Path.cwd(), spec)
+    return spec
+
+
+def setup() -> None:
+    spec = prepare_pair()
+    geometry = (IMAGES / "geometry.txt").read_bytes()
+    identity = parse(spec).identity
     final = inspected_plan(
         Path.cwd(), FRAME, IMAGES / "geometry.txt", True, state_spec_sha256=digest(spec)
     )
@@ -192,7 +199,7 @@ def generate(case: str) -> None:
         path.chmod(0o400)
 
 
-def classify(observed: dict[str, str]) -> str:
+def evidence(observed: dict[str, str]) -> dict[str, str]:
     op = load("operation")
     require(
         digest(Path("operation").read_bytes()) == Path("retained.pin").read_text(),
@@ -218,13 +225,18 @@ def classify(observed: dict[str, str]) -> str:
         state_spec_sha256=install["spec"],
         root=FRAME,
     )
-    require(not Path("data.receipt").exists(), "unexpected receipt")
     target = load("target")
     require(observed["geometry"] == pins["geometry"] == target["geometry"], "layout")
     require(observed["other"] == target["other"], "target witness")
     require(observed["boot"] == digest(paired()), "paired boot")
     for role in ("recovery", "dtbo", "vbmeta"):
         require(observed[role] == digest((IMAGES / f"{role}.img").read_bytes()), role)
+    return op
+
+
+def classify(observed: dict[str, str]) -> str:
+    op = evidence(observed)
+    require(not Path("data.receipt").exists(), "unexpected receipt")
     original = DATA.read_bytes()
     identity = parse(Path("state.spec").read_bytes()).identity
     require(
