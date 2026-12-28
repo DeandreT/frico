@@ -5,5 +5,5 @@ edition = "2024"
 license = "MIT AND Unlicense"
 publish = false
 
-[dev-dependencies]
+[dependencies]
 libc = "=0.2.191"

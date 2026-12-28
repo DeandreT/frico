@@ -4,13 +4,14 @@
 use std::io;
 use std::time::Duration;
 
-/// Simulation boundary. Begin a fresh exchange, then poll without blocking.
-/// `wait` advances the monotonic clock. No device adapter is supplied.
+/// Begin a fresh exchange, then poll without blocking. `wait` advances the
+/// monotonic clock. `finish` releases resources after each successful begin.
 pub trait Link {
     fn begin(&mut self, request: [u8; 6]) -> io::Result<()>;
     fn receive(&mut self, buf: &mut [u8; 64]) -> io::Result<usize>;
     fn elapsed(&self) -> Duration;
     fn wait(&mut self, duration: Duration);
+    fn finish(&mut self) {}
 }
 
 pub(super) struct Fan<'a, L>(pub &'a mut L);
@@ -31,6 +32,12 @@ impl<L: Link> Fan<'_, L> {
         self.0
             .begin([0xa0, cmd, 0, value, 0, 0xa0 ^ cmd ^ value])
             .map_err(|_| Error::Io)?;
+        let result = self.reply(cmd);
+        self.0.finish();
+        result
+    }
+
+    fn reply(&mut self, cmd: u8) -> Result<u16, Error> {
         let start = self.0.elapsed();
         let mut window = [0; 4];
         let mut only_f1 = true;
@@ -71,8 +78,8 @@ impl<L: Link> Fan<'_, L> {
     fn send(&mut self, cmd: u8, value: u8) -> Option<u16> {
         match self.transaction(cmd, value) {
             Err(Error::Asleep) => {
-                // F1-only is distinct from silence. This models upstream's
-                // fixed brightness wake in simulation, never a lens command.
+                // F1-only is distinct from silence. The pinned wake writes
+                // brightness, even when the initial request was for RPM.
                 for _ in 0..50 {
                     match self.transaction(WAKE, 63) {
                         Ok(_) => return self.transaction(cmd, value).ok(),
