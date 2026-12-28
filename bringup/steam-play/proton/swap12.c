@@ -7,6 +7,14 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
+#ifdef FRICO_INSTALLED_SEAT
+enum { width = 800, height = 600, attempts = 3000 };
+static const D3D12_RECT patch[] = {{100,150,300,450}, {500,150,700,450}};
+#else
+enum { width = 320, height = 240, attempts = 1200 };
+static const D3D12_RECT patch[] = {{40,60,120,180}, {200,60,280,180}};
+#endif
+
 static void fail(const char *what, HRESULT hr) {
     char message[512];
     DWORD n;
@@ -28,7 +36,7 @@ static void capture(const WCHAR *ready, const WCHAR *ack) {
     HANDLE file = CreateFileW(ready, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     if (file == INVALID_HANDLE_VALUE) ExitProcess(21);
     CloseHandle(file);
-    for (int i = 0; i < 1200; ++i) {
+    for (int i = 0; i < attempts; ++i) {
         pump();
         if (GetFileAttributesW(ack) != INVALID_FILE_ATTRIBUTES) return;
         Sleep(50);
@@ -45,7 +53,7 @@ void WINAPI swap_entry(void) {
                     .lpszClassName = L"FricoSwap"};
     if (!RegisterClassW(&wc)) ExitProcess(11);
     HWND window = CreateWindowExW(0, wc.lpszClassName, L"FricoSwap", WS_POPUP | WS_VISIBLE,
-                                  0, 0, 320, 240, NULL, NULL, wc.hInstance, NULL);
+                                  0, 0, width, height, NULL, NULL, wc.hInstance, NULL);
     if (!window) ExitProcess(12);
     pump();
     ID3D12Device *dev;
@@ -67,7 +75,7 @@ void WINAPI swap_entry(void) {
     IDXGIFactory2 *factory;
     IDXGISwapChain1 *base;
     IDXGISwapChain3 *chain;
-    DXGI_SWAP_CHAIN_DESC1 desc = {.Width = 320, .Height = 240, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SWAP_CHAIN_DESC1 desc = {.Width = width, .Height = height, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
         .SampleDesc.Count = 1, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
         .BufferCount = 2, .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD};
     CHECK(CreateDXGIFactory1(&IID_IDXGIFactory2, (void **)&factory));
@@ -78,7 +86,18 @@ void WINAPI swap_entry(void) {
     HANDLE done = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!done) ExitProcess(13);
     const float red[] = {1,0,0,1}, cyan[] = {0,1,1,1};
-    const D3D12_RECT patch[] = {{40,60,120,180}, {200,60,280,180}};
+#ifdef FRICO_INSTALLED_SEAT
+    // Copy before flip-discard; examine only after the post-Present fence.
+    enum { pitch = (width * 4 + 255) & ~255 };
+    D3D12_HEAP_PROPERTIES hp = {.Type = D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC buf = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+        .Width = pitch * height, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
+        .SampleDesc.Count = 1, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    ID3D12Resource *copy;
+    CHECK(ID3D12Device_CreateCommittedResource(dev, &hp, D3D12_HEAP_FLAG_NONE, &buf,
+          D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void **)&copy));
+    BOOL failed = FALSE;
+#endif
     for (UINT i = 0; i < 2; ++i) {
         pump();
         if (i) {
@@ -96,6 +115,15 @@ void WINAPI swap_entry(void) {
         ID3D12GraphicsCommandList_ClearRenderTargetView(list, rtv, red, 0, NULL);
         ID3D12GraphicsCommandList_ClearRenderTargetView(list, rtv, cyan, 1, &patch[i]);
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+#ifdef FRICO_INSTALLED_SEAT
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION src = {.pResource = back, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        D3D12_TEXTURE_COPY_LOCATION dst = {.pResource = copy, .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, width, height, 1, pitch}};
+        ID3D12GraphicsCommandList_CopyTextureRegion(list, &dst, 0, 0, 0, &src, NULL);
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+#endif
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
         ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
         CHECK(ID3D12GraphicsCommandList_Close(list));
@@ -108,11 +136,33 @@ void WINAPI swap_entry(void) {
             ID3D12Fence_GetCompletedValue(fence) != i + 1) ExitProcess(14);
         CHECK(ID3D12Device_GetDeviceRemovedReason(dev));
         ID3D12Resource_Release(back);
+#ifdef FRICO_INSTALLED_SEAT
+        BYTE *data;
+        CHECK(ID3D12Resource_Map(copy, 0, NULL, (void **)&data));
+        UINT wrong = 0;
+        for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+                const BYTE *p = data + y * pitch + x * 4;
+                BOOL inside = y >= 150 && y < 450 && x / 100 >= 1 + 4*i && x / 100 < 3 + 4*i;
+                BYTE c = inside ? 255 : 0;
+                wrong += p[0] != 255 - c || p[1] != c || p[2] != c || p[3] != 255;
+            }
+        }
+        ID3D12Resource_Unmap(copy, 0, NULL);
+        failed |= wrong != 0;
+        char report[128];
+        DWORD written;
+        int len = wsprintfA(report, "PRESENT fence=%u wrong=%u\n", i + 1, wrong);
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), report, len, &written, NULL);
+#endif
         if (!i) capture(L"C:\\first", L"C:\\seen");
         else capture(L"C:\\second", L"C:\\checked");
     }
     CHECK(ID3D12Device_GetDeviceRemovedReason(dev));
     CloseHandle(done);
+#ifdef FRICO_INSTALLED_SEAT
+    ID3D12Resource_Release(copy);
+#endif
     IDXGISwapChain3_Release(chain);
     IDXGIFactory2_Release(factory);
     ID3D12GraphicsCommandList_Release(list);
@@ -122,5 +172,8 @@ void WINAPI swap_entry(void) {
     ID3D12CommandQueue_Release(queue);
     ID3D12Device_Release(dev);
     DestroyWindow(window);
+#ifdef FRICO_INSTALLED_SEAT
+    if (failed) ExitProcess(23);
+#endif
     ExitProcess(0);
 }
