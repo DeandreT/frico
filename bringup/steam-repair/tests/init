@@ -1,0 +1,30 @@
+#!/busybox sh
+# SPDX-License-Identifier: MIT
+set -eu
+[ "$$" = 1 ]
+/busybox mkdir /bin
+/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1 </dev/null
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+while read -r path; do insmod "$path"; done </order
+mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 /dev/vda /base
+mkdir /run/upper /run/work
+mount -t overlay -o lowerdir=/base,upperdir=/run/upper,workdir=/run/work overlay /root
+mount -t ext4 -o nodev,nosuid /dev/vdb /root/home
+mkdir -p /root/home/steamos
+chown 1000:1000 /root/home/steamos
+chmod 700 /root/home/steamos
+cp /guest.py /manifest /run/
+chmod 644 /run/guest.py /run/manifest
+mkdir -p /run/systemd/system
+for unit in etc.mount esp.mount efi.mount steamos-offload.target var-log.mount var-tmp.mount usb-gadget.target; do
+    ln -s /dev/null "/run/systemd/system/$unit"
+done
+cp /repair-test.service /run/systemd/system/
+ip link set lo up
+for d in dev sys proc run; do mount -o move /$d /root/$d; done
+exec switch_root /root /usr/lib/systemd/systemd

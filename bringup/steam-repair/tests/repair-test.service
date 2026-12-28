@@ -1,0 +1,15 @@
+[Unit]
+Wants=systemd-logind.service systemd-user-sessions.service
+After=systemd-logind.service systemd-user-sessions.service systemd-tmpfiles-setup.service
+SuccessAction=reboot
+FailureAction=reboot
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1200
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+ExecStartPre=/usr/bin/systemctl start user@1000.service
+ExecStopPost=/usr/bin/journalctl -b -u user-runtime-dir@1000.service -u user@1000.service --no-pager -n 12
+ExecStart=/usr/bin/setpriv --reuid=1000 --regid=1000 --init-groups /usr/bin/env HOME=/home/steamos XDG_RUNTIME_DIR=/run/user/1000 /usr/bin/systemd-run --user --quiet --pipe --wait --service-type=exec /usr/bin/python3 -IBu /run/guest.py
