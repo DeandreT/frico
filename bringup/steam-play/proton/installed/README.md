@@ -107,7 +107,9 @@ single-thread TCG, shift 1, sleep off and no NIC. No immediate post-spawn
 argument-count heuristic or retry.
 
 Placement after stock home creation and before sessions has 300 guest
-seconds. Require an active automatic login, notified Gamescope within 540,
+seconds. After the serial gate, allow an empty seat or local SDDM greeter
+while waiting for automatic login. Share the 540-second Gamescope deadline
+with that wait and retain the same foreground session. Require notified Gamescope,
 Steam startup within 760 (score 420 independently), one genuine repair
 unpack/completion, all nine ordered arguments, both helper switches,
 PerAppId and both 800×600 displays. Require fresh FirstPaint and the same
@@ -130,7 +132,10 @@ exact independent window, pixmap and composition A/B scores: 60,000 cyan,
 420,000 red, 120,000 changed and 360,000 preserved per surface.
 
 Keep every stage status, Wine exits, pidfd, SteamVR, observer and application
-results separate. Stop Steam once with packaged 20-second timeout, command
+results separate. On invocation timeout kill the process group, close the
+reader and allow five seconds to reap the leader, even if a writer survives.
+Require one matching observer summary, timestamped `APP_EXIT` receipt and
+shell result in order. Stop Steam once with packaged 20-second timeout, command
 35 and drain 30. Require main, direct helper, stop-post and cgroup evidence.
 The host allows 14,400 seconds including 900 reserved for serial handback.
 Require both home unmounts, final loop release, normal guest reset and

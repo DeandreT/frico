@@ -60,11 +60,47 @@ def serial(vm, path, observe, finish, reserve, marks):
             marks.append("requested")
 
 
+class Outcome:
+    """Consume the observer summary, seat_identity receipt and shell exit in order."""
+    def __init__(self):
+        self.pair = self.combined = self.shell = None
+        self.invalid = False
+
+    def read(self, line):
+        row = line.rstrip(b"\r\n")
+        if not any(tag in row for tag in (b"application-status", b"observer-status",
+                                          b"APP_EXIT", b"OBSERVER_EXIT", b"OBSERVE_RC", b"SWAP_RESULT")):
+            return
+        code = rb"(?:0|-?[1-9]\d{0,2})"
+        summary = re.fullmatch(rb"OBS \d+\.\d{3} application-status (None|" + code +
+                               rb") observer-status ([01])", row)
+        receipt = re.fullmatch(rb"\d+\.\d{1,3} APP_EXIT (None|" + code +
+                               rb") OBSERVER_EXIT ([01]) OBSERVE_RC (" + code + rb")", row)
+        shell = re.fullmatch(rb"SWAP_RESULT (0|[1-9]\d{0,2})", row)
+        if summary and self.pair is None:
+            self.pair = summary.groups()
+        elif receipt and self.pair == receipt.groups()[:2] and self.combined is None:
+            app, observer = self.pair
+            self.combined = int(receipt[3])
+            self.invalid |= self.combined != ((1 if app == b"None" else int(app)) or int(observer))
+            print(row.decode("ascii"), flush=True)
+        elif shell and self.combined is not None and self.shell is None:
+            self.shell = int(shell[1])
+            self.invalid |= self.shell != self.combined % 256
+        else:
+            self.invalid = True
+
+    def passed(self):
+        return (not self.invalid and self.pair == (b"0", b"0")
+                and self.combined == self.shell == 0)
+
+
 def boot(identity):
     cpu = os.sched_getaffinity(0)
     executable = shutil.which("qemu-system-aarch64")
     image = os.stat(executable)
-    marks, events, adapters, codes = [], [], [], []
+    marks, events, adapters = [], [], []
+    outcome = Outcome()
     observe, finish = threading.Event(), threading.Event()
     first = ready = None
     start = monotonic()
@@ -109,11 +145,10 @@ def boot(identity):
                 if b"SEAT_FINISH" in line:
                     marks.append("finish")
                     finish.set()
-                if re.fullmatch(rb"SWAP_RESULT \d+", line.strip()):
-                    codes.append(int(line.split()[1]))
+                outcome.read(line)
                 if re.fullmatch(rb"SWAP_ADAPTER (llvmpipe|lavapipe)", line.strip()):
                     adapters.append(line.split()[1].decode())
-                if line.startswith((b"OBS ", b"APP_EXIT ")):
+                if line.startswith(b"OBS "):
                     print(line.strip().decode(errors="replace"), flush=True)
             finish.set()
             observe.set()
@@ -143,14 +178,14 @@ def boot(identity):
     errors = witness.boundary_errors(first, ready) + witness.handback_errors(marks, events, status)
     if not profile:
         errors.append("qmp")
-    if codes != [0] or len(adapters) != 1 or "serial-failed" in marks:
+    if not outcome.passed() or len(adapters) != 1 or "serial-failed" in marks:
         errors.append("observer")
     for key in ("tree", "measure", "login", "gate", "finish", "final-login", "requested"):
         if marks.count(key) != 1:
             errors.append(key)
     if marks.count("binds") != 2 or marks.count("loop") != 2:
         errors.append("state-references")
-    print("guest", codes, status, errors, flush=True)
+    print("guest", outcome.pair, outcome.combined, outcome.shell, status, errors, flush=True)
     return errors, adapters
 
 

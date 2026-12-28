@@ -33,8 +33,40 @@ def active(u):
     return u["ActiveState"] == "active" and u["SubState"] == "running"
 
 
-def startup(name, allowance):
-    end = clock() + allowance
+def automatic_login(deadline):
+    """Only an empty seat or the local SDDM greeter may precede the user."""
+    class Pending(Exception):
+        pass
+
+    def query(*args):
+        nonlocal first
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise TimeoutError("automatic login")
+        text = sp.check_output(["loginctl", *args], text=True, stderr=sp.DEVNULL,
+                               timeout=min(12, remaining))
+        if first and not text.strip():
+            raise Pending
+        first = False
+        if args[0] == "show-session" and "Class=greeter" in text.splitlines():
+            require({"Name=sddm", "Remote=no", "Seat=seat0"} <= set(text.splitlines()),
+                    "unexpected greeter")
+            raise Pending
+        return text
+
+    while clock() < deadline:
+        first = True
+        try:
+            current = base.foreground(None, query)
+            require(clock() <= deadline, "late login")
+            return current
+        except Pending:
+            sleep(min(2, max(0, deadline - clock())))
+    raise TimeoutError("automatic login")
+
+
+def startup(name, allowance, *, deadline=None):
+    end = deadline if deadline is not None else clock() + allowance
     generation = None
     while clock() < end:
         u = unit(name)
@@ -43,14 +75,15 @@ def startup(name, allowance):
         if origin:
             require(generation in (None, origin), "startup generation changed")
             generation = origin
-            end = origin + allowance
+            end = origin + allowance if deadline is None else min(deadline, origin + allowance)
         if active(u):
             entered = int(u["ActiveEnterTimestampMonotonic"]) / 1e6
             elapsed = entered - origin
             log(name, "startup", elapsed, "within-420", elapsed <= 420)
-            require(0 < origin <= entered <= end, "startup bound")
+            require(0 < origin <= entered <= end and (deadline is None or clock() <= deadline),
+                    "startup bound")
             return u, entered
-        sleep(5)
+        sleep(min(5, max(0, end - clock())))
     raise TimeoutError(name)
 
 
@@ -96,8 +129,10 @@ def check_provision(steam):
 
 
 def ready():
-    session = base.owner(None)
-    g, _ = startup("gamescope-session", 540)
+    deadline = clock() + 540
+    session = automatic_login(deadline)
+    g, _ = startup("gamescope-session", 540, deadline=deadline)
+    base.owner(session)
     game = int(g["MainPID"])
     require(g["Type"] == "notify", "notification")
     graphics(game)
@@ -110,6 +145,7 @@ def ready():
     state = Stable(entered)
     helper = None
     while clock() <= state.end:
+        base.owner(session)
         current, compositor = unit("steam"), unit("gamescope-session")
         for old, new in ((g, compositor), (u, current)):
             require(active(new) and new["NRestarts"] == "0" and len(old["InvocationID"]) == 32
@@ -175,6 +211,24 @@ def stop(group, helper):
             drained(rc, u, helper_status=wait, remaining=count, cgroup_empty=empty), "drain")
 
 
+def collect(app, timeout=1800):
+    # Popen.__exit__ waits without a bound. Own the pipe and reap directly.
+    try:
+        output, _ = app.communicate(timeout=timeout)
+        return output, False
+    except sp.TimeoutExpired as exc:
+        try:
+            os.killpg(app.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        # A different process group can retain a writer after the leader exits.
+        app.stdout.close()
+        app.wait(timeout=5)
+        return exc.output or b"", True
+    finally:
+        app.stdout.close()
+
+
 def run():
     app_rc = None
     observer = 1
@@ -188,15 +242,13 @@ def run():
         for key in ("ENABLE_GAMESCOPE_WSI", "DISABLE_GAMESCOPE_WSI"):
             log("manager", key, re.findall(rf"^{key}=([01])$", env, re.M))
         GUEST_MARKER.touch(exist_ok=False)
-        with sp.Popen([*USER, "DISPLAY=:1", socket, "bash", str(HOME / "seat_swap.sh")],
-                      stdout=sp.PIPE, stderr=sp.STDOUT, start_new_session=True) as app:
-            try:
-                output, _ = app.communicate(timeout=1800)
-                app_rc = app.returncode
-            except sp.TimeoutExpired:
-                os.killpg(app.pid, signal.SIGKILL)
-                app.communicate()
-                raise
+        app = sp.Popen([*USER, "DISPLAY=:1", socket, "bash", str(HOME / "seat_swap.sh")],
+                       stdout=sp.PIPE, stderr=sp.STDOUT, start_new_session=True)
+        try:
+            output, expired = collect(app)
+        finally:
+            app_rc = app.returncode
+        log("invocation-timeout", expired)
         text = output.decode(errors="replace")
         result = outcomes(text)
         log("stages", result)
@@ -222,7 +274,7 @@ def run():
         base.verify_helper(helper, main, group)
         adapter = reported(text)
         receipts(HOME / "compat/pfx/drive_c", adapter)
-        require(accepted(app_rc, result, wine), "application evidence")
+        require(not expired and accepted(app_rc, result, wine), "application evidence")
         print("SWAP_ADAPTER", adapter, flush=True)
         observer = 0
     except (Exception, SystemExit) as exc:

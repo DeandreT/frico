@@ -184,7 +184,8 @@ def prepare(work):
     stage.stage(root, work / "repair")
     launcher = (root / "usr/share/deckard/RUNSTEAM.sh").read_text()
     require("STEAM_EXTRA_ARGS" in launcher, "launcher expansion")
-    require(digest(root / env.PACKAGED_MESAVARS_VPATH) == env.PACKAGED_MESAVARS_PIN.sha256,
+    pin = env.PACKAGED_MESAVARS_PIN
+    require(digest(root / pin.vpath) == pin.sha256,
             "packaged environment")
     overlay(work / "comparison", deps, work / "seat-capture", fingerprint(original))
     identity = uuid4()

@@ -8,6 +8,7 @@ import subprocess as sp
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -68,6 +69,47 @@ class Comparison(unittest.TestCase):
                 assemble.controls(unit, {**fragments, "zzz.conf": "[Service]\n" + extra})
         with self.assertRaises(ValueError):
             assemble.controls(unit, {**fragments, "disable_bootstrapper.conf": "[Service]\n"})
+
+    def test_prepare_interface(self):
+        deps = Path(assemble.stage.__file__).parent
+        (self.tmp / "deps").symlink_to(deps)
+        payload = self.tmp / "payload"
+        for name in placement.SCRIPTS:
+            assemble.put(payload, name, (deps / name).read_bytes())
+        for name in ("swap12.exe", "sw/libvulkan_lvp.so", placement.TOOL + "/proton"):
+            assemble.put(payload, name, "generated")
+        (payload / placement.RUNTIME).mkdir()
+        for name in ("pe", "lavapipe"):
+            assemble.put(self.tmp, name + ".sha256", placement.digest(payload / "swap12.exe"))
+        assemble.put(self.tmp, "seat-capture", b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00")
+        base = self.tmp / "base"
+        assemble.put(base, "usr/share/deckard/RUNSTEAM.sh", "$STEAM_EXTRA_ARGS")
+        pin = assemble.env.PACKAGED_MESAVARS_PIN
+        mesa = base / pin.vpath
+        assemble.put(base, pin.vpath, "generated")
+        calls = []
+
+        def digest(path):
+            if path == payload / placement.TOOL / "proton":
+                return "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e"
+            if path == mesa:
+                calls.append(path)
+                if path.read_bytes() == b"generated":
+                    return pin.sha256
+            return placement.digest(path)
+
+        # Stop at the first absent Frame input, after real comparison layer assembly.
+        with (patch.object(assemble.stage, "stage"), patch.object(assemble, "digest", digest),
+              patch.object(assemble, "COUNT", len(placement.inventory(payload))),
+              patch.object(os, "getuid", return_value=1000)):
+            with self.assertRaises(FileNotFoundError) as missing:
+                assemble.prepare(self.tmp)
+            self.assertEqual(missing.exception.filename, str(self.tmp / "frame.btrfs"))
+            self.assertEqual(calls, [mesa])
+            self.assertTrue((self.tmp / "comparison/usr/libexec/swap.inventory").is_file())
+            mesa.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "packaged environment"):
+                assemble.prepare(self.tmp)
 
     def test_actual_pack_imports(self):
         deps = Path(assemble.stage.__file__).parent
@@ -211,9 +253,7 @@ class Comparison(unittest.TestCase):
     def test_nonzero_invocation_survives_handback(self):
         process = Mock(returncode=23)
         process.communicate.return_value = (b"1.0 APPLICATION-DRAIN-RETURN 0\n", None)
-        launch = Mock()
-        launch.return_value.__enter__ = Mock(return_value=process)
-        launch.return_value.__exit__ = Mock(return_value=False)
+        launch = Mock(return_value=process)
         with (patch.object(observer, "HOME", self.tmp),
               patch.object(observer, "GUEST_MARKER", self.tmp / "guest"),
               patch.object(observer.state_refs, "main"),
@@ -232,6 +272,67 @@ class Comparison(unittest.TestCase):
             stop.assert_called_once_with("/cg", (5, "6"))
             self.assertIn("APP_EXIT 23", output.getvalue())
             self.assertIn("APPLICATION-DRAIN-RETURN': 0", output.getvalue())
+            result = host.Outcome()
+            for row in output.getvalue().encode().splitlines():
+                result.read(row)
+            result.read(b"SWAP_RESULT 23")
+            self.assertFalse(result.invalid)
+            self.assertEqual(result.combined, 23)
+            self.assertFalse(result.passed())
+
+    def test_pipe_outlives_group(self):
+        # Hold the same pipe in a second session, as an escaped descendant can.
+        read, write = os.pipe()
+        with os.fdopen(write, "wb") as writer, os.fdopen(read, "rb") as reader:
+            holder = sp.Popen([sys.executable, "-c", "import time; time.sleep(8)"],
+                              stdout=writer, start_new_session=True)
+            try:
+                app = sp.Popen([sys.executable, "-c", "raise SystemExit(23)"],
+                               stdout=writer, start_new_session=True)
+                app.stdout = reader
+                writer.close()
+                start = time.monotonic()
+                _, expired = observer.collect(app, timeout=.5)
+                self.assertTrue(expired)
+                self.assertLess(time.monotonic() - start, 4)
+                self.assertEqual(app.returncode, 23)
+                self.assertTrue(reader.closed)
+                self.assertIsNone(holder.poll())
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(app.pid, os.WNOHANG)
+            finally:
+                holder.kill()
+                holder.wait(timeout=3)
+        app = sp.Popen([sys.executable, "-c", "import time; time.sleep(8)"],
+                       start_new_session=True, stdout=sp.PIPE)
+        self.assertTrue(observer.collect(app, timeout=.2)[1])
+        self.assertEqual(app.returncode, -9)
+
+    def test_producer_to_console(self):
+        def consume(lines):
+            status = host.Outcome()
+            for row in lines:
+                status.read(row)
+            return status
+
+        for app, obs in ((0, 0), (0, 1), (23, 0), (-9, 1), (None, 1)):
+            with redirect_stdout(io.StringIO()) as output:
+                observer.log("application-status", app, "observer-status", obs)
+                rc = seat_identity.observation_status(app, obs)
+                print("SWAP_RESULT", rc % 256)
+            lines = output.getvalue().encode().splitlines()
+            status = consume(lines)
+            self.assertFalse(status.invalid)
+            self.assertEqual(status.combined, rc)
+            self.assertEqual(status.passed(), app == obs == 0)
+            if rc == 0:
+                a, b, c = lines
+                for bad in ([a, c], [a, b, b, c], [a, b, c, b"APP_EXIT 0"],
+                            [a, b.split(b" ", 1)[1], c], [a, b, b"SWAP_RESULT 1"],
+                            [a, b.replace(b"OBSERVE_RC 0", b"OBSERVE_RC 1"), c],
+                            [a.replace(b"observer-status 0", b"observer-status 1"), b, c],
+                            [a, b.replace(b"APP_EXIT 0", b"APP_EXIT None"), c]):
+                    self.assertFalse(consume(bad).passed())
 
     def test_serial_reserve_without_login(self):
         marks = []
@@ -250,6 +351,32 @@ class Comparison(unittest.TestCase):
             unit["ActiveEnterTimestampMonotonic"] = "761000001"
             with self.assertRaisesRegex(ValueError, "startup bound"):
                 observer.startup("steam", 760)
+
+    def test_automatic_login_before_unit(self):
+        user = "User=1000\nName=steamos\nSeat=seat0\nActive=yes\nRemote=no\nClass=user"
+        greeter = "Name=sddm\nSeat=seat0\nRemote=no\nClass=greeter"
+        now = [100.0]
+        def advance(seconds):
+            now[0] += seconds
+        with (patch.object(observer, "clock", lambda: now[0]), patch.object(observer, "sleep", advance),
+              patch.object(observer.sp, "check_output") as query, redirect_stdout(io.StringIO())):
+            query.side_effect = ["", "c1", greeter, "c2", user, "c2"]
+            self.assertEqual(observer.automatic_login(106), "c2")
+            self.assertEqual(now[0], 104)
+            pending = dict(ActiveState="activating", SubState="start", NRestarts="0",
+                           InactiveExitTimestampMonotonic="104000000")
+            with patch.object(observer, "unit", return_value=pending), self.assertRaises(TimeoutError):
+                observer.startup("gamescope-session", 540, deadline=106)
+            self.assertEqual(now[0], 106)
+            for replies in (["c2", user.replace("1000", "1001"), "c2"],
+                            ["c2", user, "c3"], ["c1", greeter.replace("sddm", "other")]):
+                query.side_effect = replies
+                with self.assertRaises(ValueError):
+                    observer.automatic_login(110)
+            query.side_effect = ["", ""]
+            with self.assertRaises(TimeoutError):
+                observer.automatic_login(109)
+            self.assertEqual(now[0], 109)
 
     def test_receipt_before_ack(self):
         rows = []
