@@ -20,6 +20,23 @@ Keep paths, output, keys and all artifacts private. Use separate stable,
 owner-only physical directories outside the checkout. The saved images and
 private key are **unencrypted at rest**. Use protected local storage.
 
+## What the five images cover
+
+The [installed capture](README.md) saves `boot`, `recovery`, `dtbo` and
+`vbmeta`. The dedicated backup adds all 113,885,650,944 bytes of `userdata`,
+including the 69,017,600-byte tail beyond a 106 GiB installation prefix.
+Keep [shared-storage exports](../../docs/pico4-backup.md) separately.
+
+On PICO OS 5.13.8 b10102, `/vendor/etc/fstab.qcom` and the active mounts
+show F2FS at `/data` and a separate ext4 filesystem at `/metadata`.
+The `/data` row has no explicit `/metadata` reference. That does not
+establish that Android can recover or decrypt `userdata` independently.
+
+The five images exclude `metadata`, `persist`, `super` and all other
+partitions. Preserve those partitions, the original hardware state and
+the original captures. [Offline verification](../install/RESTORE.md#verify-the-combined-backup-offline)
+checks the saved bytes. It cannot prove Android recovery or decryption.
+
 ## Inputs and preparation
 
 Both actions require:
