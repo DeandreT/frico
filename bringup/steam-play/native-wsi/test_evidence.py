@@ -59,11 +59,12 @@ class Evidence(unittest.TestCase):
             trace = start(["PROBE xid 42", "PROBE loader " + identity(link)])
             with patch("seat.LOADER_PINS", pins):
                 self.assertEqual(
-                    loader_provider({frame, base / "libvulkan_lvp.so"}, trace.loader),
+                    loader_provider({frame, base / "libvulkan_lvp.so"}, trace),
                     "frame",
                 )
                 self.assertEqual(
-                    loader_provider({runtime}, identity(runtime)), "steamrt4"
+                    loader_provider({runtime}, Trace(300, loader=identity(runtime))),
+                    "steamrt4",
                 )
                 for paths in (
                     set(),
@@ -72,10 +73,10 @@ class Evidence(unittest.TestCase):
                     {base / "libvulkan.so.1fake"},
                 ):
                     with self.assertRaises(ValueError):
-                        loader_provider(paths, trace.loader)
+                        loader_provider(paths, trace)
                 frame.write_bytes(b"wrong")
                 with self.assertRaises(ValueError):
-                    loader_provider({frame}, trace.loader)
+                    loader_provider({frame}, trace)
         self.assertTrue(matched((True, "frame"), (True, "frame")))
         with self.assertRaises(ValueError):
             matched((True, "frame"), (True, "steamrt4"))

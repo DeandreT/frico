@@ -13,13 +13,14 @@ import subprocess as sp
 import sys
 import time
 
-from evidence import LIB, NAME, Pair, Trace, require
+from evidence import LIB, NAME, Pair, Rejected, Trace, require
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 RUNTIME = HOME / "SteamLinuxRuntime_4-arm64"
 SW = HOME / "sw"
 ICD = SW / "libvulkan_lvp.so"
+HOST = Path("/run/host")
 MANIFEST = Path(
     "usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json"
 )
@@ -63,15 +64,18 @@ LOADER_PINS = {
 
 def inventory(trace: Trace) -> Path | None:
     # Pressure-vessel may rewrite the absolute library path or rename the JSON.
-    original = Path("/run/host") / MANIFEST
+    trace.phase = "host-json"
+    original = HOST / MANIFEST
     require(digest(original) == JSON_PIN, "host manifest")
     source = json.loads(original.read_bytes())["layer"]
+    trace.phase = "host-library"
     require(
-        source["name"] == NAME and digest(Path("/run/host/usr/lib") / LIB) == SO_PIN,
+        source["name"] == NAME and digest(HOST / "usr/lib" / LIB) == SO_PIN,
         "host library",
     )
     found = []
-    for path in trace.manifests:
+    for path in sorted(trace.manifests):
+        trace.phase = "runtime-json"
         manifest = Path(path)
         if manifest.parent.name != "implicit_layer.d":
             continue
@@ -79,44 +83,64 @@ def inventory(trace: Trace) -> Path | None:
         if layer.get("name") != NAME:
             continue
         # pressure-vessel can add this field while rewriting an absolute path.
+        trace.phase = "architecture"
         require(layer.pop("library_arch", "64") == "64", "layer architecture")
+        trace.phase = "policy"
         require(
             {**layer, "library_path": source["library_path"]} == source, "layer policy"
         )
+        trace.phase = "runtime-library"
         lib = Path(layer["library_path"])
         require(lib.is_absolute() and digest(lib) == SO_PIN, "runtime library")
         found.append(lib)
+    trace.phase = "unique-manifest"
     require(len(found) <= 1, "ambiguous manifest")
+    trace.manifest_ok = bool(found)
     return found[0] if found else None
 
 
-def loader_provider(paths: set[Path], symbol: str) -> str:
+def loader_provider(paths: set[Path], trace: Trace) -> str:
+    trace.phase = "loader-count"
     loaders = [p for p in paths if p.name.startswith("libvulkan.so")]
     require(len(loaders) == 1, "missing or ambiguous loader")
     path = loaders[0]
+    trace.phase = "loader-name"
     require(path.name == "libvulkan.so.1.4.309", "unexpected loader")
+    trace.phase = "symbol-owner"
     with path.open("rb") as stream:
         st = os.fstat(stream.fileno())
-        require(f"{st.st_dev}:{st.st_ino}" == symbol, "loader symbol owner")
+        require(f"{st.st_dev}:{st.st_ino}" == trace.loader, "loader symbol owner")
+        trace.owner_ok = True
+        trace.phase = "loader-pin"
         pin = hashlib.file_digest(stream, "sha256").hexdigest()
     require(pin in LOADER_PINS, "unapproved loader bytes")
-    return LOADER_PINS[pin]
+    trace.provider = LOADER_PINS[pin]
+    return trace.provider
 
 
 def mapped(pid: int, trace: Trace, library: Path | None) -> str:
     proc = Path("/proc") / str(pid)
-    require(
-        (proc / "exe").samefile(HERE / "present")
-        and (proc / "ns/mnt").samefile("/proc/self/ns/mnt"),
-        "renderer identity",
-    )
+    trace.phase = "executable"
+    require((proc / "exe").samefile(HERE / "present"), "renderer identity")
+    trace.phase = "namespace"
+    require((proc / "ns/mnt").samefile("/proc/self/ns/mnt"), "renderer namespace")
     paths = set()
+    trace.phase = "maps"
     for line in (proc / "maps").read_text().splitlines():
         fields = line.split(None, 5)
         if len(fields) != 6 or "x" not in fields[1]:
             continue
         path = Path(fields[5])
         if "libvulkan" in path.name or "gamescope_wsi" in path.name:
+            trace.phase = (
+                "map-layer"
+                if "gamescope_wsi" in path.name
+                else (
+                    "map-loader"
+                    if path.name.startswith("libvulkan.so")
+                    else "map-driver"
+                )
+            )
             major, minor = fields[3].split(":")
             require(
                 identity(path)
@@ -124,17 +148,84 @@ def mapped(pid: int, trace: Trace, library: Path | None) -> str:
                 "changed mapping",
             )
             paths.add(path)
+    trace.phase = "icd"
     require(any(p.samefile(ICD) for p in paths), "ICD")
+    trace.icd_ok = True
+    trace.phase = "layer"
     layers = [p for p in paths if "gamescope_wsi" in p.name]
     require(
         len(layers) == int(trace.inserted)
         and (not layers or (library and layers[0].samefile(library))),
         "layer mapping",
     )
-    return loader_provider(paths, trace.loader)
+    trace.layer_ok = True
+    return loader_provider(paths, trace)
+
+
+PHASES = (
+    "runtime|socket|choice|driver|dependencies|config|spawn|events|host-json|"
+    "host-library|runtime-json|architecture|policy|runtime-library|unique-manifest|"
+    "executable|namespace|maps|map-layer|map-loader|map-driver|icd|layer|"
+    "loader-count|loader-name|symbol-owner|loader-pin|ack|exit|route"
+)
+REASONS = {
+    Rejected: "predicate",
+    FileNotFoundError: "missing",
+    PermissionError: "denied",
+    OSError: "io",
+    json.JSONDecodeError: "json",
+    KeyError: "key",
+    AttributeError: "attribute",
+    sp.TimeoutExpired: "timeout",
+    ValueError: "invalid",
+}
+
+
+def stop_record(tag: int, line: str) -> bool:
+    reasons = "|".join(REASONS.values())
+    return bool(
+        re.fullmatch(
+            rf"STOP {tag} [0-9]{{1,10}} [01] [01] (true|false|unknown) [01] [01] [012] "
+            rf"({PHASES}) ({reasons}|other) [01]{{7}} (none|frame|steamrt4) [012]\n",
+            line,
+        )
+    )
 
 
 def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> None:
+    trace = Trace(tag)
+    try:
+        render(trace, mode, namespace, socket_id, driver)
+    except Exception as error:  # noqa: BLE001 - only fixed codes cross the pipe
+        reason = next(
+            (code for kind, code in REASONS.items() if isinstance(error, kind)), "other"
+        )
+        flags = "".join(
+            str(int(bool(value)))
+            for value in (
+                trace.loader,
+                trace.manifests,
+                trace.manifest_ok,
+                trace.icd_ok,
+                trace.layer_ok,
+                trace.owner_ok,
+                trace.refresh,
+            )
+        )
+        line = (
+            f"STOP {tag} {trace.xid} {int(trace.inserted)} {int(trace.surface)} "
+            f"{trace.flip} {int(trace.created)} {int(trace.chain)} {trace.frames} "
+            f"{trace.phase} {reason} {flags} {trace.provider} {trace.acknowledged}\n"
+        )
+        if stop_record(tag, line):
+            print(line, end="", flush=True)
+        raise SystemExit(1) from None
+
+
+def render(
+    trace: Trace, mode: str, namespace: str, socket_id: str, driver: str
+) -> None:
+    tag = trace.tag
     info = platform.freedesktop_os_release()
     require(
         info["ID"] == "steamrt"
@@ -145,6 +236,7 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
         and os.readlink("/proc/self/ns/mnt") != namespace,
         "runtime",
     )
+    trace.phase = "socket"
     socket = Path(os.environ[SOCKET])
     require(
         str(socket) == "/run/pressure-vessel/gamescope-socket"
@@ -152,6 +244,7 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
         and identity(socket) == socket_id,
         "socket",
     )
+    trace.phase = "choice"
     require(
         os.getenv(ENABLE) == ("1" if mode == "inherited" else None)
         and DISABLE not in os.environ
@@ -171,7 +264,9 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
         ),
         "unexpected override",
     )
+    trace.phase = "driver"
     require(digest(ICD) == driver, "ICD pin")
+    trace.phase = "dependencies"
     for dep in ("libedit.so.0", "libSPIRV-Tools.so", "libxcb-keysyms.so.1"):
         target = Path("/run/host/usr/lib") / dep
         link = SW / dep
@@ -179,6 +274,7 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
             if not link.is_symlink():
                 link.symlink_to(target)
             require(link.readlink() == target, "dependency")
+    trace.phase = "config"
     manifest = (
         (SW / "lvp_icd.aarch64.json")
         .read_text()
@@ -199,7 +295,12 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
             filter(None, [str(SW), os.getenv("LD_LIBRARY_PATH")])
         ),
     )
-    trace = Trace(tag)
+    observe(trace, env)
+
+
+def observe(trace: Trace, env: dict[str, str]) -> None:
+    tag = trace.tag
+    trace.phase = "spawn"
     with sp.Popen(
         [HERE / "present", str(tag)],
         stdin=sp.PIPE,
@@ -210,14 +311,20 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
         assert child.stdout and child.stdin
         try:
             for _ in range(8192):
+                trace.phase = "events"
                 line = child.stdout.readline(4097)
                 if not line:
                     break
                 require(len(line) <= 4096, "oversized event")
                 if not trace.feed(line.decode(errors="replace").rstrip()):
                     continue
+                trace.manifest_ok = trace.icd_ok = trace.layer_ok = trace.owner_ok = (
+                    False
+                )
+                trace.provider = "none"
                 lib = inventory(trace)
                 provider = mapped(child.pid, trace, lib)
+                trace.phase = "ack"
                 print(
                     "FRAME",
                     tag,
@@ -237,7 +344,9 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
                 child.stdin.flush()
             else:
                 raise ValueError("event limit")
+            trace.phase = "exit"
             require(child.wait(timeout=10) == 0, "renderer exit")
+            trace.phase = "route"
             print(
                 "END",
                 tag,
@@ -247,21 +356,6 @@ def inner(tag: int, mode: str, namespace: str, socket_id: str, driver: str) -> N
                 int(trace.refresh),
                 flush=True,
             )
-        except Exception:
-            # Report progress even if the ICD or layer rejected creation.
-            print(
-                "STOP",
-                tag,
-                trace.xid,
-                int(trace.inserted),
-                int(trace.surface),
-                trace.flip,
-                int(trace.created),
-                int(trace.chain),
-                trace.frames,
-                flush=True,
-            )
-            raise
         finally:
             if child.poll() is None:
                 child.kill()
@@ -325,19 +419,23 @@ def launch(
         text=True,
     ) as wrapper:
         assert wrapper.stdout and wrapper.stdin
+
+        def record() -> str:
+            assert wrapper.stdout
+            line = wrapper.stdout.readline(160)
+            if stop_record(tag, line):
+                print(mode, line.strip(), flush=True)
+                raise ValueError("renderer stopped")
+            return line
+
         try:
             for phase in range(2):
-                line = wrapper.stdout.readline(160)
+                line = record()
                 event = re.fullmatch(
                     rf"FRAME {tag} {phase + 1} ([1-9]\d*) ([1-9]\d*) ([01]) ([01]) (true|false|unknown) (frame|steamrt4)\n",
                     line,
                 )
                 if not event:
-                    if re.fullmatch(
-                        rf"STOP {tag} \d+ [01] [01] (true|false|unknown) [01] [01] [012]\n",
-                        line,
-                    ):
-                        print(mode, line.strip(), flush=True)
                     raise ValueError("missing renderer evidence")
                 require(target is None or target == event.groups(), "renderer changed")
                 target = event.groups()
@@ -352,7 +450,7 @@ def launch(
                 print(mode, line.strip(), "fenced=exact", result, flush=True)
                 wrapper.stdin.write(f"{tag}:{phase + 1}\n")
                 wrapper.stdin.flush()
-            end = wrapper.stdout.readline(160)
+            end = record()
             final = re.fullmatch(
                 rf"END {tag} (xcb|fallback|override-requested|override-confirmed) ([01]) ([012]) ([01])\n",
                 end,
@@ -441,6 +539,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except Exception as error:  # noqa: BLE001 - suppress private paths and application output
-        print("diagnostic failed", type(error).__name__, flush=True)
+    except Exception:  # noqa: BLE001 - suppress private paths and application output
+        print("diagnostic failed", flush=True)
         raise SystemExit(1) from None
