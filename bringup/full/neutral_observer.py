@@ -183,9 +183,11 @@ class Hotplug(seat.Trial):
         check(not adapters() and not joysticks(), "initial-inventory")
         log("no-adapters-or-joysticks")
         super().observe()
-        check(self.visual is not None, "missing-visual")
-        self.visual.stdin.close()
-        check(self.visual.wait(5) == 0, "visual-exit")
+        visual = self.visual
+        if visual is None or visual.stdin is None:
+            raise RuntimeError("missing-visual")
+        visual.stdin.close()
+        check(visual.wait(5) == 0, "visual-exit")
         self.visual = None
         self.stable()
         check(not adapters() and not joysticks(), "pre-attach-inventory")
@@ -193,7 +195,10 @@ class Hotplug(seat.Trial):
             signal.getitimer(signal.ITIMER_REAL)[0] >= 540,
             "insufficient-hotplug-budget",
         )
-        pid = self.main[0][0]
+        if self.main is None:
+            raise RuntimeError("missing-main")
+        generation = self.main[0]
+        pid = generation[0]
         logs = seat.STEAM / "logs"
         check(logs.resolve(strict=True) == logs, "log-directory")
         counter = Counter(logs / "controller.txt")
@@ -220,7 +225,8 @@ class Hotplug(seat.Trial):
                 ready = re.fullmatch(
                     rb"NEUTRAL (event[0-9]+)\n", child.stdout.readline(64)
                 )
-                check(ready is not None, "peer-not-ready")
+                if ready is None:
+                    raise RuntimeError("peer-not-ready")
                 node = Path("/dev/input") / ready[1].decode()
                 check(joysticks() == {node.name}, "ambiguous-joystick")
                 original = node.lstat()
@@ -231,7 +237,7 @@ class Hotplug(seat.Trial):
                 end = seat.clock() + 30
                 while seat.clock() < end:
                     check(child.poll() is None, "lost-peer")
-                    check(seat.identity(pid) == self.main[0], "main-changed")
+                    check(seat.identity(pid) == generation, "main-changed")
                     check(os.path.samestat(original, node.lstat()), "node-changed")
                     opened |= held(pid, original)
                     counter.sample(pid, node)

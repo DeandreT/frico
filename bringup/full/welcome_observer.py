@@ -78,7 +78,11 @@ def home() -> str:
     fd = os.open("/home", os.O_DIRECTORY)
     try:
         info = Path(f"/proc/self/fdinfo/{fd}").read_text()
-        mid = re.search(r"mnt_id:\s*(\d+)", info)[1]
+        mount = re.search(r"mnt_id:\s*(\d+)", info)
+        if not mount:
+            raise RuntimeError("home-mount-id")
+        mid = mount.group(1)
+        assert isinstance(mid, str)
         rows = [
             r
             for r in Path("/proc/self/mountinfo").read_text().splitlines()
@@ -184,7 +188,11 @@ def screens() -> None:
         log("screen", display, "1280x800")
 
 
-def seat(prior: tuple | None = None) -> tuple:
+Process = tuple[int, str]
+Seat = tuple[str, str, Process, Process, str, tuple[Process, ...]]
+
+
+def seat(prior: Seat | None = None) -> Seat:
     session = owner(prior[1] if prior else None)
     g = unit("gamescope-session")
     pid = int(g["MainPID"])
@@ -444,7 +452,8 @@ class Trial:
         display = re.search(
             r"^GAMESCOPE_WAYLAND_DISPLAY=[a-zA-Z0-9_.-]+$", env, re.MULTILINE
         )
-        check(display, "wayland")
+        if not display:
+            raise RuntimeError("wayland")
         self.visual = sp.Popen(
             [*USER, display[0], "python3", "-Bu", "/usr/libexec/seat_welcome.py"],
             stdin=sp.PIPE,
@@ -452,6 +461,7 @@ class Trial:
             stderr=sp.DEVNULL,
             text=True,
         )
+        assert self.visual.stdin is not None and self.visual.stdout is not None
         deadline = min(clock() + 760, 2100)
         while clock() < deadline:
             check(self.live(), "pre-capture")
@@ -484,6 +494,7 @@ class Trial:
     def stop(self) -> None:
         if self.visual:
             try:
+                assert self.visual.stdin is not None
                 self.visual.stdin.close()
                 self.visual.wait(5)
             except (BrokenPipeError, sp.TimeoutExpired):
@@ -581,12 +592,13 @@ def run(trial: Trial, marker: str) -> int:
         try:
             fn()
         except Exception as e:  # noqa: BLE001 - always attempt packaged stop
+            frame = e.__traceback__
             log(
                 fn.__name__,
                 "failure",
                 type(e).__name__,
                 str(e) if type(e) in (RuntimeError, TimeoutError) else "",
-                e.__traceback__.tb_next.tb_lineno,
+                frame.tb_next.tb_lineno if frame and frame.tb_next else 0,
             )
             result = 1
     signal.alarm(0)
