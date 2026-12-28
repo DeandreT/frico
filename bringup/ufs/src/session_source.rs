@@ -61,7 +61,10 @@ pub(crate) fn scan(sys: &Path, host: &Path) -> io::Result<Inventory> {
     Ok(Inventory { rows, links })
 }
 
-fn select<'a>(live: &'a Inventory, expected: &Evidence) -> io::Result<Vec<&'a Partition>> {
+pub(crate) fn select<'a>(
+    live: &'a Inventory,
+    expected: &Evidence,
+) -> io::Result<Vec<&'a Partition>> {
     let rows = &live.rows;
     let user = source::select(rows, &expected.geometry)?;
     let disks: BTreeSet<_> = rows.iter().map(|p| &p.disk).collect();
@@ -183,7 +186,11 @@ mod tests {
                 disk,
                 index: 1,
                 start: 2048,
-                sectors: 4096,
+                sectors: if role == "userdata" {
+                    super::super::SECTORS
+                } else {
+                    4096
+                },
                 dev: format!("8:{}", 16 * i + 1),
                 role: role.into(),
             });
@@ -201,7 +208,7 @@ mod tests {
             geometry: geometry(&rows).unwrap(),
             links: links.clone(),
             references,
-            userdata_bytes: 2 << 20,
+            userdata_bytes: super::super::SECTORS * 512,
         };
         (Inventory { rows, links }, expected)
     }

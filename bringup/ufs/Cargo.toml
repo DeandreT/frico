@@ -5,8 +5,18 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+default-run = "ufs-export"
+
+[features]
+backup-target = ["dep:phoenix-ram-cooling"]
+
+[[bin]]
+name = "backup-init"
+path = "src/bin/backup.rs"
+required-features = ["backup-target"]
 
 [dependencies]
+phoenix-ram-cooling = { path = "../power/ram", optional = true }
 aes-gcm = "=0.10.3"
 libc = "=0.2.191"
 rand = "=0.8.7"

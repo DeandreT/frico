@@ -66,6 +66,8 @@ FULL = len(b"FRICO_UFS_V1\n") + 384 + sum(n + 4 + 16 for n in RECORDS)
 
 
 def full_size(case: str) -> int:
+    if case.startswith("capture-"):
+        return FULL + 226 + 20
     return FULL + (observation.SIZE + 20 if case.startswith("observe-") else 0)
 
 
@@ -123,10 +125,12 @@ def relay(
 ) -> tuple[int, int]:
     """Forward fragments, checking the byte boundary of each reverse credit."""
     delivered = credits = 0
-    withheld = case in ("blocked", "cut")
+    withheld = case in ("blocked", "cut", "capture-blocked")
     end = time.monotonic() + 75
     full = full_size(case)
     greeting = observation.START if case.startswith("observe-") else transport.START
+    if case.startswith("capture-"):
+        greeting = b"FRICO_CAPTURE_V1\n"
     for byte in greeting:
         check(peer.recv(1) == bytes([byte]), "greeting")
     wire.sendall(greeting)
@@ -147,7 +151,7 @@ def relay(
                 waits.append(time.monotonic())
             if not withheld:
                 wire.sendall(b"\x06")
-            elif case == "blocked":
+            elif case in ("blocked", "capture-blocked"):
                 stimulus(guest, b"fan\n")
                 check(retry.wait(4), "missing F1 retries")
                 waits.append(time.monotonic())
@@ -167,6 +171,83 @@ def relay(
     return delivered, credits
 
 
+def capture_case(
+    root: Path, host: socket.socket, case: str, layout: bytes, plan: bytes
+) -> None:
+    links = bytes(
+        ROLES.index(row.split()[-1]) for row in layout.decode("ascii").splitlines()
+    )
+    expected = (
+        b"CAP1"
+        + plan[:16]
+        + hashlib.sha256(layout).digest()
+        + links
+        + plan[16:]
+        + len(PAYLOAD).to_bytes(8, "little")
+    )
+    if case == "capture-interop":
+        # Present only when the independently qualified host is on PYTHONPATH.
+        from importlib import import_module
+
+        backup_receive = import_module("backup_receive")
+
+        @contextmanager
+        def acquire() -> Generator[int, None, None]:
+            with host:
+                yield host.fileno()
+
+        with patch.object(preserve, "CAPACITY", len(PAYLOAD)):
+            result = backup_receive.capture(root, layout, plan, acquire)
+        check(
+            host.fileno() == -1
+            and result.receipt_queued
+            and result.observation == expected,
+            "host receipt or observation",
+        )
+        dest = root / "preserved"
+        check(
+            hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
+            == result.manifest_pin
+            and (dest / "userdata.img").read_bytes() == PAYLOAD
+            and (dest / "geometry.txt").read_bytes() == layout,
+            "host publication",
+        )
+        print("capture: host verified manifest, geometry, payload and CAP1", flush=True)
+        return
+    # Target component oracle only. No persistence or alternative host command.
+    with host:
+        host.sendall(b"FRICO_CAPTURE_V1\n")
+        host.setblocking(False)
+        position = 0
+        try:
+            record = receive._records(
+                host.fileno(),
+                receive.load_recipient(root),
+                time.monotonic() + 60,
+                paced=True,
+                idle=30,
+            )
+            for part in (
+                layout,
+                b"userdata",
+                PAYLOAD[:MIB],
+                PAYLOAD[MIB:],
+                hashlib.sha256(PAYLOAD).digest(),
+                expected,
+                b"complete",
+            ):
+                check(record() == part, "unexpected protected capture record")
+                position += 1
+        except EOFError:
+            check(
+                (case, position) in (("capture-wrong", 0), ("capture-blocked", 2)),
+                "premature capture end",
+            )
+            return
+        check(case == "capture-success", "unexpected completion")
+        host.sendall(b".")
+
+
 def receive_case(
     root: Path,
     host: socket.socket,
@@ -175,6 +256,10 @@ def receive_case(
     layout: bytes,
     trial: observation.Trial | None,
 ) -> tuple[str, bool] | None:
+    if case.startswith("capture-"):
+        assert trial
+        capture_case(root, host, case, layout, trial.plan)
+        return None
     expected = case in (
         "success",
         "late",
@@ -272,12 +357,13 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
     receive.prepare(root)
     public = (root / "overlay/usr/lib/frico/ufs-recipient.der").read_bytes()
     init = work / "init.gz"
-    trial = observation.Trial(root) if case.startswith("observe-") else None
-    init.write_bytes(
-        lun_guest.archive(
-            kernel, helper, trial.plan if trial else None, preservation=public
-        )
+    trial = (
+        observation.Trial(root) if case.startswith(("observe-", "capture-")) else None
     )
+    plan = trial.plan if trial else None
+    if case == "capture-wrong" and plan:
+        plan = plan[:-1] + bytes([plan[-1] ^ 1])
+    init.write_bytes(lun_guest.archive(kernel, helper, plan, preservation=public))
     command, disks = lun_guest.machine(work, kernel, init, source_only=True)
     command[command.index("-append") + 1] += f" preserve={case} loglevel=7"
     diagnostics = bytearray()
@@ -357,7 +443,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         and b"Power down" in diagnostics,
         "guest lifecycle",
     )
-    ordinary = case not in ("blocked", "late")
+    ordinary = case not in ("blocked", "late", "capture-blocked")
     check(
         (b"PRESERVE joined" in diagnostics) == ordinary
         and (b"PRESERVE returned" in diagnostics) == ordinary
@@ -369,7 +455,7 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         and [f[:2] for f in frames[:2]] == [(14, 30), (16, 0)],
         "initial fan",
     )
-    if case == "blocked":
+    if case in ("blocked", "capture-blocked"):
         check(retry.is_set() and frames[-1][:2] == (5, 63), "battery during wake retry")
     if case == "cut":
         check(
@@ -383,23 +469,39 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
         )
     confirmed = b"PRESERVE receipt confirmed" in diagnostics
     check(
-        (b"PRESERVE emitted" in diagnostics) == (delivered == full_size(case))
-        and confirmed == (case in ("success", "observe-success", "observe-mismatch"))
+        (b"PRESERVE emitted" in diagnostics)
+        == (delivered == full_size(case) and not case.startswith("capture-"))
+        and confirmed
+        == (
+            case
+            in (
+                "success",
+                "observe-success",
+                "observe-mismatch",
+                "capture-success",
+                "capture-interop",
+            )
+        )
+        and (b"PRESERVE bad pin rejected" in diagnostics) == (case == "capture-wrong")
         and (b"PRESERVE drift rejected" in diagnostics) == (case == "observe-drift")
         and (b"PRESERVE receipt disconnected" in diagnostics)
         == case.endswith("disconnect"),
         "terminal state",
     )
     check(
-        (f"PRESERVE reclaimed {case}".encode() in diagnostics) == (case != "blocked"),
+        (f"PRESERVE reclaimed {case}".encode() in diagnostics)
+        == (case not in ("blocked", "capture-blocked")),
         "source release",
     )
-    withheld = case in ("blocked", "cut")
+    withheld = case in ("blocked", "cut", "capture-blocked")
     size = WINDOW if withheld else full_size(case)
     if case in ("changed", "observe-drift"):
         size = FULL - 28
+    if case == "capture-wrong":
+        size = 0
     check(
-        delivered == size and credits == (1 if withheld else (size - 1) // WINDOW),
+        delivered == size
+        and credits == (1 if withheld else max(0, size - 1) // WINDOW),
         "wire totals",
     )
     if trial is not None and backup is not None:
@@ -420,7 +522,10 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--generated-observation", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--generated-observation", action="store_true")
+    mode.add_argument("--backup-target", action="store_true")
+    mode.add_argument("--backup-interop", action="store_true")
     for name in ("kernel", "helper", "work"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
@@ -430,6 +535,10 @@ def main() -> None:
         if args.generated_observation
         else ("success", "cut", "changed", "blocked", "late", "disconnect")
     )
+    if args.backup_target:
+        cases = ("capture-success", "capture-wrong", "capture-blocked")
+    if args.backup_interop:
+        cases = ("capture-interop",)
     for case in cases:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(

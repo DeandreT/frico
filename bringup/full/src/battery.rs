@@ -38,21 +38,36 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    #[allow(dead_code)] // The dedicated backup init requires checked startup.
     pub(crate) fn start(supply: &'static Path) -> Self {
+        Self::try_start(supply).unwrap_or_else(|error| {
+            eprintln!("phoenix-root: battery polling unavailable: {error}");
+            Self {
+                supply,
+                worker: None,
+            }
+        })
+    }
+
+    pub(crate) fn try_start(supply: &'static Path) -> io::Result<Self> {
+        Self::with_spawn(supply, |task| thread::Builder::new().spawn(task))
+    }
+
+    fn with_spawn(
+        supply: &'static Path,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<JoinHandle<()>>,
+    ) -> io::Result<Self> {
         check(supply);
         let (stop, receiver) = mpsc::channel();
-        let worker = match thread::Builder::new().spawn(move || {
+        let handle = spawn(Box::new(move || {
             while receiver.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
                 check(supply);
             }
-        }) {
-            Ok(handle) => Some((stop, handle)),
-            Err(error) => {
-                eprintln!("phoenix-root: battery polling unavailable: {error}");
-                None
-            }
-        };
-        Self { supply, worker }
+        }))?;
+        Ok(Self {
+            supply,
+            worker: Some((stop, handle)),
+        })
     }
 }
 
@@ -80,6 +95,16 @@ pub(crate) fn finish(monitor: Option<Monitor>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_worker_refusal_and_join() {
+        let absent = Path::new("/dev/null/no-supply");
+        let result = Monitor::with_spawn(absent, |_| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        let monitor = Monitor::try_start(absent).unwrap();
+        assert!(monitor.worker.is_some());
+        finish(Some(monitor));
+    }
 
     #[test]
     fn independent_readings() {
