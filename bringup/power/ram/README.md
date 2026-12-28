@@ -1,7 +1,7 @@
 # Phoenix RAM cooling worker
 
 This standalone Rust library always uses the conservative early table.
-It has no device selection, factory lookup, executable, service or shutdown call.
+It has no factory lookup, executable, service or shutdown call.
 
 ## Licensing
 
@@ -21,8 +21,17 @@ class directory and a nonblocking `FnMut(Report)` on Linux. Use a dedicated
 open file description. The worker sets `O_NONBLOCK`, keeps the descriptor
 open and takes an exclusive `flock` per exchange (5 ms retry, 2 s deadline).
 It reapplies raw 115200 8N1 and flushes both queues before each six-byte
-write. It releases the lock after replies and errors. Unlike the Python
-helper, it never opens a serial path or reopens a disconnected port.
+write. It releases the lock after replies and errors.
+
+After board identification, `open_phoenix_uart(sys, node)` checks the
+`ttyHS1` device under `984000.serial` and matches the sysfs device number
+before and after opening the character node. Production callers supply
+`/sys` and `/dev/ttyHS1`. Backup requires this open before capture.
+For optional cooling, `Worker::discover(open, thermal_root, on_report)`
+retries a short, nonblocking opener every 250 ms in the worker thread until
+it succeeds or the caller stops it. A handle confirms thread creation only.
+Neither entry point reopens a disconnected port. F1-only wake can set
+panel brightness to 63.
 
 The adapter starts cooling with the zones available on the first tick.
 While fewer than [14 CPU/GPU channels](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-power/pico4-fan#L95-L101)
