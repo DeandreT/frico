@@ -121,7 +121,18 @@ class Waits:
         return ready
 
 
-def exchange(work: Path, kernel: Path, image: Path, pin: str | None) -> None:
+def exchange(
+    work: Path,
+    kernel: Path,
+    image: Path,
+    pin: str | None,
+    *,
+    boot: bool = False,
+    restore_plan: bytes | None = None,
+) -> str:
+    raw = (work / "install.plan").read_bytes()
+    console = work / "console.log"
+    console.unlink(missing_ok=True)
     command = [
         "qemu-system-aarch64",
         "-no-user-config",
@@ -176,7 +187,8 @@ def exchange(work: Path, kernel: Path, image: Path, pin: str | None) -> None:
                         Path(os.ttyname(slave)),
                         work,
                         image,
-                        False,
+                        boot,
+                        restore_plan=restore_plan,
                         state_spec_sha256=pin,
                     )
                 require(
@@ -184,9 +196,19 @@ def exchange(work: Path, kernel: Path, image: Path, pin: str | None) -> None:
                     "receipt not acknowledged",
                 )
                 require(guest.wait(timeout=30) == 0, "guest exit")
-                require(
-                    b"Power down" in (work / "console.log").read_bytes(), "no poweroff"
+                log = console.read_bytes()
+                role = "boot" if boot else "userdata"
+                verified = (
+                    f"phoenix-install: verified {role} {image.stat().st_size}".encode()
                 )
+                require(
+                    verified in log and b"Power down" in log,
+                    "missing readback or poweroff",
+                )
+                # transfer authenticated this exact plan and its verified tag.
+                # Only hand the digest to the next operation after guest ACK and exit.
+                require((work / "install.plan").read_bytes() == raw, "plan changed")
+                return installer.sha(raw).hex()
             finally:
                 if guest.poll() is None:
                     guest.kill()
