@@ -251,6 +251,11 @@ def main(argv: list[str] | None = None) -> int:
         help="classify platform evidence after --steamvr",
     )
     parser.add_argument(
+        "--sharp-panel",
+        action="store_true",
+        help="read Sharp panel history once after other normal probes",
+    )
+    parser.add_argument(
         "--tracking",
         action="store_true",
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
@@ -273,19 +278,22 @@ def main(argv: list[str] | None = None) -> int:
     strict = args.return_on_unavailable
     if args.platform and (not args.steamvr or not hasattr(client, "platform")):
         parser.error("--platform requires --steamvr and the matching client")
+    if args.sharp_panel and not hasattr(client, "panel"):
+        parser.error("--sharp-panel needs the matching root-status/client.py")
     if strict and not (
         args.reboot_bootloader
         and (
             args.direct
             or args.display
             or args.steamvr
+            or args.sharp_panel
             or args.turnip
             or args.vkd3d
             or args.hands
         )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --turnip, --vkd3d or --hands (or --direct)"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -330,6 +338,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.login_samples is not None,
                 args.display,
                 args.startup,
+                args.sharp_panel,
                 args.services,
                 args.steamvr,
                 args.turnip,
@@ -341,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             parser.error("--direct permits only power and return observations")
         login = False
-    if args.feed_only and (login or args.reboot_bootloader):
+    if args.feed_only and (login or args.sharp_panel or args.reboot_bootloader):
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
@@ -351,6 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.direct
         or args.display
         or args.platform
+        or args.sharp_panel
         or args.capture_ufs is not None
         else {}
     )
@@ -597,6 +607,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(audio), flush=True)
                 if hands_pending:
                     observe_hands(fd)
+                if args.sharp_panel:
+                    stage = "sharp-panel"
+                    panel = client.panel(fd)
+                    print(stage, json.dumps(panel), flush=True)
+                    if panel["journal"] == "unavailable":
+                        unavailable(stage, "Sharp panel journal unavailable")
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None
