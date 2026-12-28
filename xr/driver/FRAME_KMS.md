@@ -386,6 +386,45 @@ still return before the snapshot. Overflow leaves only a prefix with
 unknown terminal outcomes. Startup 255 always fails, even if later
 presentation progresses and shutdown succeeds.
 
+### Localize the first DISPLAY present
+
+For a disposable diagnostic build use `--trace-first` in place of
+`--trace-display`. Apply `frame_first.patch` after both existing patches
+to the pinned Mesa source. Add `board/run/frame-first` alongside the late,
+pre-stop, package and false motion controls. The marker selects the host
+decoder. It does not change the client, observer timing or launch commands.
+
+Read the physical slot numbers in the original 128-record log. Kinds 1–9
+alone establish creation, acquisition and presentation results. The
+additional records use the same clock and commit protocol:
+
+- 10 reports the actual DISPLAY callback assignment, software flag and
+  blit type. 11 samples each device queue's last worker serial and stage
+  after the first successful acquisition. An idle queue can retain its
+  last completed serial.
+- 12–19 and 29 follow the first matching image through present, submission,
+  binary pending waits, enqueue, software fence and display callback return.
+  A push (17) pairs a present with a queue and submit serial. An earlier
+  submit on that queue establishes order only. Other queues are context.
+- 20–28 follow DISPLAY entry, CPU copy, mutex acquisition, queueing,
+  real atomic submission and return, flip and subsequent retirement of
+  that same image. Test and cleanup commits have no present token.
+  30 records an explicit release before presentation, anchored to acquire.
+- 40–49 describe actual worker phases and software raster progress.
+  Queue IDs are process-local ordinals; submit serials are queue-local.
+  A scene inherits the submitting worker's identity at dispatch. Bin
+  milestones are per raster task and scene, not frame totals. A task
+  reaching its fence signal does not establish whole-fence completion.
+  Unattributed scenes are omitted.
+
+Allow 21 path records plus one path cutoff (31), and 17 worker records
+plus one worker cutoff (50). Cutoffs report the first omitted kind and
+invalidate diagnostic completeness independently of recorder overflow.
+With six initialization slots and all 40 extras, 16 full five-record
+cycles fit. No missing event after a cutoff establishes a blocked call.
+The driver can abort mid-write, and terminal gaps remain failures.
+Neither queue success nor a software flip callback proves visible scanout.
+
 ### Interpret the bootstrapper logs
 
 `pico-trace` also records the launcher and conditional `-shutdown` command

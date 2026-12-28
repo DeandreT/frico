@@ -256,6 +256,9 @@ def boot(
         raise ValueError("SteamRT needs a disposable server-only home image")
     prestop = direct == "pico-trace" and (inputs / "board/run/frame-prestop").exists()
     late = direct == "pico-trace" and (inputs / "board/run/frame-late").exists()
+    first = direct == "pico-trace" and (inputs / "board/run/frame-first").exists()
+    if first and not late:
+        raise ValueError("First-image trace requires late observation")
     if late and not prestop:
         raise ValueError("Late observation requires pre-stop mode")
     archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico, haptics)
@@ -355,7 +358,7 @@ def boot(
             if late:
                 if incomplete:
                     print("Incomplete guest boot; diagnostic evidence only")
-                trace["report_late"](lines)
+                trace["report_late"](lines, first=first)
                 if incomplete:
                     raise RuntimeError("Incomplete guest boot")
             else:

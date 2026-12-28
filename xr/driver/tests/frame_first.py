@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: MIT
+"""Decode the optional Mesa first-image stream; never synthesize WSI returns."""
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from frame_trace import Event
+
+PATH = dict(
+    enumerate(
+        (
+            "backend",
+            "snapshot",
+            "present",
+            "submit",
+            "submitted",
+            "pending",
+            "pending-return",
+            "push",
+            "software-fence",
+            "fence-return",
+            "display",
+            "copy",
+            "copied",
+            "mutex-held",
+            "queued",
+            "atomic",
+            "commit-return",
+            "flip",
+            "old-image-idle",
+            "display-return",
+            "explicit-release",
+            "path-cut",
+        ),
+        10,
+    )
+)
+WORK = dict(
+    enumerate(
+        (
+            "enqueue",
+            "pending-wait",
+            "dispatch",
+            "complete-wait",
+            "execute",
+            "flush",
+            "signal",
+            "driver-done",
+            "bin",
+            "worker-before-signal",
+            "worker-cut",
+        ),
+        40,
+    )
+)
+
+
+def explain(events: list["Event"]) -> None:
+    """Use physical slot ordinals throughout, including when workers interleave."""
+    path = [e for e in events if e.kind in PATH]
+    work = [e for e in events if e.kind in WORK]
+    for rows, cutoff, limit in ((path, 31, 21), (work, 50, 17)):
+        cuts = [e for e in rows if e.kind == cutoff]
+        if len(rows) > limit + 1 or len(cuts) != int(len(rows) > limit):
+            raise ValueError("Invalid diagnostic budget")
+        if cuts:
+            print(
+                "Diagnostic budget exhausted:",
+                (PATH | WORK)[cutoff],
+                "first omitted kind",
+                cuts[0].x,
+            )
+    if any(e.chain != 1 for e in path + work):
+        raise ValueError("Wrong diagnostic chain")
+    if not path or path[0].kind != 10 or path[0].call != 1:
+        raise ValueError("Missing backend selection")
+    backend = path[0]
+    print("DISPLAY callback, software, blit:", backend.x, backend.y, backend.result)
+    if (backend.x, backend.y) != (1, 1):
+        raise ValueError("Unexpected DISPLAY/software selection")
+
+    acquire = next(
+        (e for e in events if e.kind == 6 and e.result == 0 and e.x == 1), None
+    )
+    if not acquire:
+        if path[1:] or work:
+            raise ValueError("Evidence without acquisition")
+        print("No successful acquisition to trace")
+        return
+    image = acquire.y
+    snapshots = [e for e in path if e.kind == 11]
+    queues = {e.x for e in snapshots}
+    if not 1 <= len(queues) == len(snapshots) <= 2 or min(queues) < 1:
+        raise ValueError("Invalid device queue snapshot")
+    for e in snapshots + work:
+        if e.call != acquire.call or e.slot <= acquire.slot:
+            raise ValueError("Wrong acquisition anchor")
+        if e.kind != 50 and (e.x not in queues or (e.kind != 11 and e.y <= 0)):
+            raise ValueError("Unknown queue or submit")
+    for e in snapshots:
+        if not ((e.result == e.y == 0) or (41 <= e.result <= 47 and e.y > 0)):
+            raise ValueError("Invalid worker snapshot")
+        print("Queue", e.x, "last worker serial", e.y, WORK.get(e.result, "idle"))
+
+    # Only a push made inside the traced WSI helper ties a worker job to
+    # this present. Earlier work on the same queue is only a predecessor.
+    pushed = {(e.x, e.y) for e in path if e.kind == 17}
+    focus = next((e for e in path if e.kind == 12), None)
+    for e in work:
+        if e.kind == 50:
+            continue
+        role = "context"
+        if (e.x, e.y) in pushed:
+            role = "present-submit"
+        elif focus and e.x != focus.x:
+            role = "other-queue"
+        elif any(e.x == q and e.y < serial for q, serial in pushed):
+            role = "earlier-submit"
+        print(e.ns, role, e.x, e.y, WORK[e.kind], e.result)
+
+    entries = [
+        e for e in events if e.kind == 7 and e.slot > acquire.slot and e.x == image
+    ]
+    phase = 11
+    pending = sequence = None
+    atomic = committed = flipped = released = returned = False
+    errors = []
+    for e in path[1:]:
+        k = e.kind
+        print(e.ns, PATH[k], e.x, e.y, e.result)
+        if k in (11, 31):
+            continue
+        if k == 30:
+            if (
+                focus
+                or released
+                or e.call != acquire.call
+                or e.x != image
+                or e.slot <= acquire.slot
+                or (entries and entries[0].slot < e.slot)
+            ):
+                raise ValueError("Unmatched explicit release")
+            released = True
+            continue
+        if (
+            not focus
+            or not entries
+            or focus.x not in queues
+            or focus.y != image
+            or e.call != entries[0].call
+            or e.slot <= entries[0].slot
+        ):
+            raise ValueError("Unmatched first present")
+        if k in (*range(12, 20), 29) and e.x != focus.x:
+            raise ValueError("Wrong present queue")
+        if k in (18, 19, 29) and e.y != image:
+            raise ValueError("Wrong fence or return image")
+        if 20 <= k <= 28 and e.x != image:
+            raise ValueError("Wrong display image")
+        if k in (15, 16, 17):
+            if (
+                phase != 13
+                or (k == 16 and pending != e.y)
+                or (k != 16 and pending is not None)
+            ):
+                raise ValueError("Unpaired submit dependency")
+            pending = e.y if k == 15 else None
+            if k == 16 and e.result:
+                errors.append("pending wait failed")
+        elif k in (25, 26, 27, 28):
+            if phase != 24 or sequence != e.y:
+                raise ValueError("Unmatched display sequence")
+            if k == 25 and not atomic and not committed:
+                atomic = True
+            elif k == 26 and atomic:
+                atomic, committed = False, e.result == 0
+            elif k == 27 and committed and not flipped:
+                flipped = True
+            elif k == 28 and flipped and not released:
+                released = True
+            else:
+                raise ValueError("Unpaired atomic, flip or idle")
+        elif k == 29:
+            if phase < 20 or returned or (not e.result and phase != 24):
+                raise ValueError("Unmatched display return")
+            returned = True
+            if e.result:
+                errors.append("display returned error")
+        else:
+            previous = {
+                12: 11,
+                13: 12,
+                14: 13,
+                18: 14,
+                19: 18,
+                20: 19,
+                21: 20,
+                22: 21,
+                23: 22,
+                24: 23,
+            }
+            if previous.get(k) != phase or pending is not None or returned:
+                raise ValueError("Misordered first-image stage")
+            phase = k
+            if k == 24:
+                sequence = e.y
+            if k in (14, 19) and e.result:
+                errors.append(PATH[k] + " failed")
+    if focus and not returned:
+        print(
+            "Last synchronous boundary:",
+            PATH[phase],
+            "open pending:",
+            pending,
+            "open atomic:",
+            atomic,
+        )
+        errors.append("incomplete first-image path")
+    if entries and not focus and not released:
+        errors.append("missing first present detail")
+    if len(path) > 21 or len(work) > 17:
+        errors.append("diagnostic cutoff")
+    if errors:
+        raise ValueError("; ".join(errors))
