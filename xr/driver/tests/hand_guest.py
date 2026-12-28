@@ -15,6 +15,20 @@ def confirmed(waited: int, mapped_pid: int | None, same_exe: bool) -> bool:
     return waited == mapped_pid and same_exe
 
 
+def client_receipt(
+    status: int | None, identified: bool, home: Path = Path(".")
+) -> None:
+    if status != 0 or not identified:
+        return
+    try:
+        size = (home / "hands.txt").stat().st_size
+        temporary = home / "client.tmp"
+        temporary.write_text(f"{size}\n")
+        temporary.rename(home / "client.closed")
+    except OSError:
+        print("HANDS client receipt unavailable")
+
+
 def executable(pid: int, path: str) -> bool:
     try:
         return os.path.samefile(f"/proc/{pid}/exe", path)
@@ -309,6 +323,7 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
         time.sleep(0.1)
     print("HANDS live server context", live_context)
     paired = confirmed(server.pid, server_pid, server_exe)
+    recovery = Path("/run/hand_recovery.py").is_file()
     print(
         "HANDS client pid/exe",
         client.pid,
@@ -339,6 +354,8 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
             "observed-ns",
             time.monotonic_ns(),
         )
+        if recovery and process is client:
+            client_receipt(status, paired and client_exe)
     events.observe()
     kernel_evidence(before, client.pid, server.pid)
     audio_ok = daemon_state(children)
@@ -431,6 +448,11 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
         or stops < 2
         or log.with_name("vrcompositor.txt").exists()
     )
+    if recovery and (
+        not paired or server.returncode is None or client.returncode is None
+    ):
+        print("HANDS unconfirmed writer exit; deferring to closed traces only")
+        raise SystemExit(1)
     finish(not failed, runpy.run_path("/run/hand_score.py")["score"])
 
 

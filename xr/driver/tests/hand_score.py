@@ -283,8 +283,8 @@ def complete_queries(lines: list[str], origin: int, failures: list[str]) -> list
     return queries
 
 
-def score() -> None:
-    header, *lines = Path("hands.txt").read_text().splitlines(keepends=True)
+def score(run: Path = RUN, home: Path = Path(".")) -> None:
+    header, *lines = (home / "hands.txt").read_text().splitlines(keepends=True)
     require(header.endswith("\n"), "incomplete origin")
     a, tick, b = map(int, header.split())
     origin = (a + b) // 2 + 250 * MS
@@ -317,15 +317,15 @@ def score() -> None:
             )
     print("HANDS origin bracket ms", (b - a) / MS)
     if not (
-        0 <= b - a <= 2 * MS and int((RUN / "start.tick").read_text()) == tick + HZ // 4
+        0 <= b - a <= 2 * MS and int((run / "start.tick").read_text()) == tick + HZ // 4
     ):
         failures.append("origin")
     try:
         rates = check_input(
             tick + HZ // 4,
             origin,
-            (RUN / "radio").read_text().splitlines(),
-            (RUN / "transport").read_text().splitlines(),
+            (run / "radio").read_text().splitlines(),
+            (run / "transport").read_text().splitlines(),
             failures,
         )
     except (ValueError, KeyError, IndexError, OSError, struct.error):

@@ -5,6 +5,9 @@ import math
 from pathlib import Path
 import runpy
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 
 score = runpy.run_path(str(Path(__file__).with_name("hand_score.py")))
@@ -121,15 +124,16 @@ class HandTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "signed motion"):
             self.trial(reverse=True)
 
-    def transport(self) -> tuple[list[str], list[str]]:
+    def transport(self, epoch: int = 0) -> tuple[list[str], list[str]]:
         radio = []
         data = []
         for ms in range(0, 18000, 4):
+            now = epoch + ms
             if ms % 20 == 0:
                 radio.extend(
-                    f"{ms * 19200} {r} {int(2000 <= ms < 16000)}" for r in (1, 2)
+                    f"{now * 19200} {r} {int(2000 <= ms < 16000)}" for r in (1, 2)
                 )
-            line = f"{(ms + 2) * 19200} {(ms + 2) * 1000000} {(ms + 2) * 19200}"
+            line = f"{(now + 2) * 19200} {(now + 2) * 1000000} {(now + 2) * 19200}"
             if 4000 <= ms < 14000:
                 body = b""
                 for role in [1, 2] if ms < 12000 else [2]:
@@ -153,8 +157,8 @@ class HandTest(unittest.TestCase):
                         0,
                         (ms - 4000) // 4,
                     )
-                raw = struct.pack("<B3xQB", 90, (ms + 1) * 1000, len(body)) + body
-                line += f" {(ms + 1) * 19200}:{raw.hex()}"
+                raw = struct.pack("<B3xQB", 90, (now + 1) * 1000, len(body)) + body
+                line += f" {(now + 1) * 19200}:{raw.hex()}"
             data.append(line)
         return radio, data
 
@@ -205,3 +209,148 @@ class HandTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "stale"):
                 check(0, 0, radio, data)
+
+
+class RecoveryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.run_dir = self.home / "run"
+        self.run_dir.mkdir()
+        self.src = Path(__file__).resolve().parent
+        self.recovery = runpy.run_path(str(self.src / "hand_recovery.py"))
+        self.hands = self.home / "hands.txt"
+        self.hands.write_text("750000000 14400000 750000000\n")
+        with self.hands.open("a") as stream:
+            for ms in range(0, 18000, 20):
+                phase = ms // 2000
+                ns = (1000 + ms) * 1000000
+                line = f"{ns} {ns + 1000000} 1 2"
+                for role in range(3):
+                    on = int(not role or 1 <= phase <= 7)
+                    fresh = int(not role or 2 <= phase < 5 + role)
+                    rate = {
+                        (3, 1): 31.25,
+                        (4, 2): -31.25,
+                        (5, 1): -31.25,
+                        (5, 2): 31.25,
+                    }.get((phase, role), 0)
+                    line += f" | {role} {2 if role else 1} {role} {on} {fresh} {201 - fresh} "
+                    line += " ".join(map(str, pose(rate * (ms % 2000) / 1000, rate)))
+                print(line, file=stream)
+        (self.run_dir / "start.tick").write_text("19200000\n")
+        for name, lines in zip(
+            ("radio", "transport"), HandTest().transport(1000), strict=True
+        ):
+            data = "\n".join(lines) + "\n"
+            (self.run_dir / name).write_text(data)
+            (self.run_dir / (name + ".closed")).write_text(
+                f"19200000 364800000 {len(data)}\n"
+            )
+        guest["client_receipt"](0, True, self.home)
+
+    def recover(self, expected: int) -> str:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(
+                self.recovery["recover"](self.run_dir, self.home), expected
+            )
+        self.assertNotIn("final PASS", output.getvalue())
+        return output.getvalue()
+
+    def test_success(self) -> None:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            guest["finish"](True, lambda: score["score"](self.run_dir, self.home))
+        self.assertIn("final PASS", output.getvalue())
+        self.assertIn("provisional scoring complete", self.recover(0))
+
+    def test_stalled_and_abnormal_server(self) -> None:
+        # Run the PID 1 wait/exit path with a short-lived stand-in for the
+        # session. A real timeout terminates the stalled synthetic child.
+        tail = (
+            (self.src / "pico_server_init.sh").read_text().split("\nstatus=0\n", 1)[1]
+        )
+        (self.run_dir / "hand_recovery.py").touch()
+        (self.home / "diagnose.py").write_text(
+            "from pathlib import Path\nimport runpy, sys\n"
+            "recover = runpy.run_path(sys.argv[1])['recover']\n"
+            "raise SystemExit(recover(Path('run'), Path('.')))\n"
+        )
+        for command, status, diagnostic in (
+            ("timeout 0.1 sleep 10", 124, 0),
+            ("exit 139", 139, 0),
+            ("exit 1", 1, 124),
+            ("exit 0", 0, None),
+        ):
+            shell = """
+set -e
+python=$1
+reader=$2
+chroot() { "$python" -IB diagnose.py "$reader"; }
+"""
+            if diagnostic == 124:
+                shell += "chroot() { return 124; }\n"
+            shell += f"({command}) &\npid=$!\nstatus=0\n" + tail
+            result = subprocess.run(
+                [
+                    "sh",
+                    "-c",
+                    shell,
+                    "fixture",
+                    sys.executable,
+                    str(self.src / "hand_recovery.py"),
+                ],
+                cwd=self.home,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, status)
+            self.assertIn(f"session-status {status} ", result.stdout)
+            if diagnostic is None:
+                self.assertNotIn("provisional-status", result.stdout)
+            else:
+                self.assertIn(f"provisional-status {diagnostic}\n", result.stdout)
+            if diagnostic == 0:
+                self.assertIn("provisional scoring complete", result.stdout)
+                self.assertNotIn("final PASS", result.stdout)
+        self.assertIn("lifecycle unqualified", self.recover(0))
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            guest["finish"](False, lambda: score["score"](self.run_dir, self.home))
+
+    def test_missing_or_abnormal_client(self) -> None:
+        (self.home / "client.closed").unlink()
+        for status, identified in ((None, True), (6, True), (-11, True), (0, False)):
+            guest["client_receipt"](status, identified, self.home)
+            self.assertIn("client missing", self.recover(2))
+
+    def test_truncation(self) -> None:
+        for path in (
+            self.hands,
+            self.run_dir / "radio",
+            self.run_dir / "transport",
+            self.run_dir / "start.tick",
+        ):
+            data = path.read_bytes()
+            for damaged in (
+                data[:-1],
+                data[: data.rfind(b"\n", 0, -1) + 1],
+                data[:-1] + b" ",
+            ):
+                path.write_bytes(damaged)
+                self.assertIn("truncated", self.recover(2))
+            path.write_bytes(data)
+        marker = self.run_dir / "transport.closed"
+        marker.write_text(marker.read_text().replace("364800000", "364799999"))
+        self.assertIn("transport truncated or invalid", self.recover(2))
+        marker.unlink()
+        self.assertIn("transport missing", self.recover(2))
+
+    def test_original_timing_failure(self) -> None:
+        transport = self.run_dir / "transport"
+        data = transport.read_text().replace("1002000000", "1005000000", 1)
+        transport.write_text(data)
+        self.assertIn("clock skew", self.recover(1))

@@ -56,4 +56,18 @@ for i in $(seq 1 120); do
     fi
     sleep .2
 done
-wait "$pid"
+status=0
+wait "$pid" || status=$?
+if [ -f run/hand_recovery.py ]; then
+    read -r elapsed rest </proc/uptime
+    echo "HANDS session-status $status uptime-s $elapsed"
+    if [ "$status" != 0 ]; then
+        diagnostic=0
+        chroot . /usr/bin/env -i PATH=/usr/bin:/bin HOME=/home/steamos \
+            /usr/bin/setpriv --reuid=steamos --regid=steamos --init-groups \
+            /usr/bin/timeout -k 2 90 python3 -IBu /run/hand_recovery.py \
+            || diagnostic=$?
+        echo "HANDS provisional-status $diagnostic"
+    fi
+fi
+exit "$status"

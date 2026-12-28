@@ -35,6 +35,10 @@ if [[ -f /run/native_pose.py ]]; then
     if [[ -f /run/measurement_vit.so ]]; then
         exec timeout -k 2 95 python3 -IBu /run/native_pose.py --measurement-input
     fi
+    if [[ -f /run/hand_recovery.py ]]; then
+        read -r uptime _ </proc/uptime
+        echo "HANDS pre-timeout-exec uptime-s $uptime"
+    fi
     exec timeout -k 2 95 python3 -IBu /run/native_pose.py
 fi
 if [[ -f /run/request-shutdown ]]; then [[ -f /run/sensors.so ]]; fi

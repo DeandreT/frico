@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import time
 
 ASSERT = re.compile(r"\bassert(?:ion)?\b.*\b(?:failed|failure)\b", re.IGNORECASE)
 SOURCE = {
@@ -107,6 +108,8 @@ def report() -> None:
 
 
 if __name__ == "__main__":
+    if Path("/run/hand_recovery.py").is_file():
+        print("HANDS passive-entry ns", time.monotonic_ns())
     if (
         any(Path("/run", flag).exists() for flag in ("hand-pulse", "audio"))
         or not Path("/run/pico-test").is_file()

@@ -14,6 +14,10 @@
 #define RUN "/run/user/1000/"
 #define HZ 19200000LL
 
+#ifdef FRICO_HAND_SEAL
+#include "hand_seal.h"
+#endif
+
 // The station token has no motor, lock or transport. Retain only a capped count.
 static atomic_uint motor_calls;
 
@@ -57,6 +61,9 @@ void pico4_station_get_controller(struct pico4_station *s, enum pico4_station_ha
     bool on = start && t >= start + 2 * HZ && t < start + 16 * HZ;
     *out = (struct pico4_station_controller){
         .connected = on, .paired = true, .connects = start && t >= start + 2 * HZ};
+#ifdef FRICO_HAND_SEAL
+    seal_window(&log, RUN "radio.tmp", RUN "radio.closed", start, t);
+#endif
     if (!start || t < start || t >= start + 18 * HZ)
         return;
     if (!log)
@@ -87,6 +94,9 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
     out[0] =
         (struct pico4_ssc_sample){.suid = {1, 0}, .ticks = t, .values = {9.81f, 0, 0}, .count = 3};
     out[1] = (struct pico4_ssc_sample){.suid = {2, 0}, .ticks = t, .count = 3};
+#ifdef FRICO_HAND_SEAL
+    seal_window(&log, RUN "transport.tmp", RUN "transport.closed", start, t);
+#endif
     if (!start || t < start || t >= start + 18 * HZ)
         return 2;
     if (!log)
