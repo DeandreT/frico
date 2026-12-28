@@ -57,24 +57,46 @@ claims, cache invalidation, physical identity or power-loss guarantees.
 The fixture does not establish device timing, Android acceptance or key
 availability.
 
-## Generated check
+## Same-media generated check
 
 Use the absolute Python import roots in [RETURN-READER.md](RETURN-READER.md),
 Python with `cryptography`, Android boot tools, cpio, e2fsprogs and private
-scratch. No guest kernel is needed.
+scratch. Build `RETURN_OBSERVER` as described in the
+[whole-return check](WHOLE-RETURN.md). No guest kernel is needed.
 
 ```bash
 TMPDIR="$WORK" cargo +nightly nextest run --locked --offline --release \
   --manifest-path bringup/install/Cargo.toml --target-dir "$WORK/target" \
-  --test return_order --run-ignored ignored-only -E 'test(=final_transition::verified_transition)'
+  --test return_order --run-ignored ignored-only -E 'test(=final_transition::same_media)'
 ```
 
-The fixture uses the capture writers, installs the generated paired boot
-through the authenticated installer, then supplies a closed copy of the
-original userdata as the completed input from a separate operation. Only
-the fixture scales capacity and reads entire small files for comparisons.
-It changes individual evidence pins, placement, geometry, the former
-guard, tail, companions, boot padding, purpose, payload and contact. It
-replaces files after the scan, interrupts a boot write, damages readback
-and drops either end of the receipt exchange. Each case starts from
-generated inputs; a new classifier inspects the result without writing.
+Each case starts with the capture writers, authenticated guarded staging
+and boot installation, an offline ext4 write and the protected MSR1
+exchange. Both operations use the same five saved images, placement,
+guarded plan and installation receipt. The fixture compares the final
+operation's five-pin binding and boot context with the retained request
+and first-return context. MSR1 describes the used baseline. Final boot
+requires a new observation of the original bytes.
+
+The data receiver restores a 64 MiB prefix and the entire 69,017,600-byte
+tail. The final receiver sees that same file. Each host verifies its
+inputs before listening on a private Unix socket. The test signals
+readiness through a local pipe, then opens a fresh connection with a
+separate key and the existing short socket deadlines. This coordination
+does not add a message to either authenticated exchange.
+
+The test reopens the files after each operation. It checks refusal with
+the exclusion page still present and after a change to the last tail
+byte. A lost data reply ends that case with read-only classification
+and no boot session. A lost boot reply can leave original boot bytes
+without a receipt. Neither observation authorizes a retry.
+
+The failed-ACK case raises an error before the host sends the dot, so
+the host API returns no receipt. A separate case accepts the host send
+and discards the dot before the receiver protocol sees it. The host then
+has a verified receipt while the receiver reports an incomplete exchange.
+These are specific socket faults, not a model of arbitrary transport loss.
+
+`final_transition::verified_transition` retains the independent boot
+fault matrix. Its setup also uses real first-return delivery. The sequence
+does not run that matrix or the standalone userdata fault matrix.

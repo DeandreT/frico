@@ -131,5 +131,7 @@ extent on every reopen. After sync it must invalidate the relevant cache
 before close and ensure the new reader sees storage. Abort on any failure.
 A regular-file sync and reopen cannot establish power-loss
 durability. Restart after displacement, first-install loss, mixed boot and
-post-return boot transition need separate handling. The saved images
+post-return boot transition need separate handling. The
+[same-media fixture](FINAL-BOOT.md#same-media-generated-check) exercises
+a separately approved final boot session on the returned bytes. The saved images
 exclude Android `metadata` and `persist`.

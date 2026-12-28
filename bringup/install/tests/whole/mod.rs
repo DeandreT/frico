@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 const SIZE: usize = 64 << 20;
 const END: usize = SIZE - 4096;
-const TOTAL: usize = SIZE + 69_017_600;
+pub(super) const TOTAL: usize = SIZE + 69_017_600;
 const CUT: usize = BLOCK * 2;
 const LINKS: [u8; 6] = [2, 0, 3, 1, 5, 4];
 const NAMES: [&str; 6] = ["userdata", "recovery", "dtbo", "vbmeta", "boot", "other"];
@@ -32,6 +32,10 @@ fn connect(
 ) -> io::Result<(UnixStream, std::process::Child, plan::Hash)> {
     let key = hash(&noise(32));
     fs::write(dir.join(format!("{name}.key")), key)?;
+    if name == "return" {
+        let (socket, child) = prepared_peer(dir, peer(dir, phase), 45, 30)?;
+        return Ok((socket, child, key));
+    }
     let (socket, client) = UnixStream::pair()?;
     socket.set_read_timeout(Some(Duration::from_secs(45)))?;
     socket.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -166,9 +170,7 @@ impl Write for Link<'_> {
     }
 }
 
-#[test]
-#[ignore = "generated ext4, Android image tools and Python capture dependencies"]
-fn first_return() -> io::Result<()> {
+pub(super) fn used_media(phase: &str) -> io::Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
@@ -183,7 +185,67 @@ fn first_return() -> io::Result<()> {
     for role in ["userdata", "boot"] {
         install(&make(""), role)?;
     }
-    assert!(peer(dir, "baseline").status()?.success());
+    assert!(peer(dir, phase).status()?.success());
+    Ok(tmp)
+}
+
+pub(super) fn deliver(dir: &Path, case: &str) -> io::Result<()> {
+    let wire = fs::read(dir.join("wire"))?;
+    let context = fs::read(dir.join("context"))?;
+    let measurement: [u8; 562] = fs::read(dir.join("measurement.bin"))?.try_into().unwrap();
+    let pins = Pins {
+        wire: hash(&wire),
+        context: hash(&context),
+        measurement: hash(&measurement),
+        original: fs::read(dir.join("original"))?.try_into().unwrap(),
+        links: LINKS,
+        total: TOTAL as u64,
+    };
+    let op = Return {
+        pins: &pins,
+        wire: &wire,
+        context: &context,
+        measurement: &measurement,
+    };
+    let files = Files {
+        dir,
+        fault: case,
+        flushes: Cell::new(0),
+        opens: Cell::new(0),
+    };
+    let (socket, mut child, key) = connect(dir, case, "return")?;
+    let mut link = Link {
+        socket,
+        fault: case,
+        received: 0,
+        sent: 0,
+        reply_attempted: false,
+    };
+    let result = op.session(&files, &mut link, &key);
+    assert_eq!(link.reply_attempted, case != "drop-release");
+    drop(link);
+    assert!(child.wait()?.success());
+    assert_eq!(dir.join("data.receipt").exists(), case == "success");
+    match case {
+        "success" => result?,
+        "lost" => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe),
+        "drop-release" => assert!(result.is_err()),
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "generated ext4, Android image tools and Python capture dependencies"]
+fn first_return() -> io::Result<()> {
+    let tmp = used_media("baseline")?;
+    let dir = tmp.path();
+    let make = |fault| Files {
+        dir,
+        fault,
+        flushes: Cell::new(0),
+        opens: Cell::new(0),
+    };
     let read = |name: &str| fs::read(dir.join(name)).unwrap();
     let originals = read("preserved/userdata.img");
     let baseline = read("baseline");

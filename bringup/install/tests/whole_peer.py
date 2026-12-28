@@ -56,7 +56,7 @@ def install(role: str) -> None:
     Path(role + ".receipt").write_text(sha(raw).hex())
 
 
-def baseline() -> None:
+def baseline(*, controls: bool) -> None:
     assert Path("boot").read_bytes() == f.paired()
     data = Path("userdata")
     pristine = Path("state.ext4").read_bytes()
@@ -145,6 +145,22 @@ def baseline() -> None:
         ),
     )
     proof = operation()
+    if controls:
+        refuse_changed(proof)
+    prepared = checked(proof)
+    Path("context").write_bytes(prepared.context)
+    Path("wire").write_bytes(prepared.wire)
+    Path("original").write_bytes(prepared.original)
+    assert prepared.wire[
+        installer.HEADER.size + 32 : installer.HEADER.size + 64
+    ] == bytes(32)
+    assert prepared.wire[-32:] == sha(used[-1_908_736:])
+    assert parse(Path("state.spec").read_bytes()).prefix == f.SIZE
+    if controls:
+        refuse_ordinary(prepared)
+
+
+def refuse_changed(proof: Operation) -> None:
     for field in (
         "measurement",
         "manifest",
@@ -172,14 +188,9 @@ def baseline() -> None:
         except ValueError:
             continue
         raise AssertionError(field)
-    prepared = checked(proof)
-    Path("context").write_bytes(prepared.context)
-    Path("wire").write_bytes(prepared.wire)
-    Path("original").write_bytes(prepared.original)
-    assert prepared.wire[
-        installer.HEADER.size + 32 : installer.HEADER.size + 64
-    ] == bytes(32)
-    assert prepared.wire[-32:] == sha(used[-1_908_736:])
+
+
+def refuse_ordinary(prepared: Prepared) -> None:
     for boot, restore in ((False, False), (True, False), (True, True)):
         try:
             installer.feed(
@@ -189,7 +200,6 @@ def baseline() -> None:
             assert str(error) == "installer operation or payload mismatch"
         else:
             raise AssertionError("return accepted for ordinary role")
-    assert parse(Path("state.spec").read_bytes()).prefix == f.SIZE
 
 
 def operation() -> Operation:
@@ -208,6 +218,19 @@ def operation() -> Operation:
 
 def checked(op: Operation) -> Prepared:
     return prepare((HERE / "images"), f.SAVED, HERE, f.FRAME, REPORT, op)
+
+
+def ready() -> socket.socket:
+    path = Path("prepared.sock")
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen(1)
+        listener.settimeout(30)
+        sys.stdout.buffer.write(b"READY")
+        sys.stdout.buffer.flush()
+        peer, _ = listener.accept()
+        path.unlink()
+        return peer
 
 
 def stream(case: str) -> None:
@@ -242,7 +265,7 @@ def stream(case: str) -> None:
         return authenticate(fd, key, raw, respond, timeout)
 
     with (
-        socket.socket(fileno=0) as peer,
+        ready() as peer,
         patch.object(installer, "authenticate", contact),
     ):
         try:
@@ -279,7 +302,7 @@ if __name__ == "__main__":
                 setup()
             case "userdata" | "boot":
                 install(sys.argv[1])
-            case "baseline":
-                baseline()
+            case "baseline" | "used":
+                baseline(controls=sys.argv[1] == "baseline")
             case case:
                 stream(case)

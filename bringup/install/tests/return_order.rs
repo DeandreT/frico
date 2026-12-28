@@ -112,6 +112,38 @@ mod whole;
 #[path = "../src/whole_return.rs"]
 mod whole_return;
 
+// The host binds only after verifying the saved images. Preparation time
+// cannot consume a receiver deadline. READY is local fixture IPC only.
+fn prepared_peer(
+    dir: &Path,
+    mut command: Command,
+    read: u64,
+    write: u64,
+) -> io::Result<(UnixStream, std::process::Child)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = [0; 5];
+    if child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .is_err()
+    {
+        return Err(io::Error::other(format!(
+            "host preparation failed: {}",
+            child.wait()?
+        )));
+    }
+    require(&ready == b"READY", "unexpected peer output")?;
+    let socket = UnixStream::connect(dir.join("prepared.sock"))?;
+    socket.set_read_timeout(Some(Duration::from_secs(read)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(write)))?;
+    Ok((socket, child))
+}
+
 struct Fixture {
     tmp: tempfile::TempDir,
     rows: Vec<Partition>,

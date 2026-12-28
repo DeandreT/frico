@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Private generated files only. Model the end of a separate data return."""
+"""Prepare final boot from the same generated installation and retained MSR1."""
 
 from dataclasses import replace
 import os
 from pathlib import Path
 import shutil
-import socket
 import sys
 from unittest.mock import patch
 
@@ -13,20 +12,17 @@ import final_boot as fb
 import installer
 import preserve
 import return_reader_guest as f
+import whole_peer as whole
 
 ROOT = Path.cwd()
-LINKS = bytes([2, 0, 3, 1, 5, 4])
 
 
 def evidence() -> fb.Evidence:
-    pins = f.load("capture")
+    pins = whole.operation()
+    assert pins.final == Path("boot.receipt").read_text()
+    assert pins.measurement == f.digest(whole.REPORT.read_bytes())
     return fb.Evidence(
-        pins["geometry"],
-        pins["installed"],
-        pins["manifest"],
-        Path("spec.pin").read_text(),
-        Path("install.receipt").read_text(),
-        LINKS,
+        pins.geometry, pins.installed, pins.manifest, pins.spec, pins.final, pins.links
     )
 
 
@@ -34,48 +30,26 @@ def prepared(pins: fb.Evidence) -> fb.Prepared:
     return fb.prepare(f.IMAGES.resolve(), f.SAVED, ROOT, f.FRAME, pins)
 
 
-def setup() -> None:
-    spec = f.prepare_pair()
-    Path("spec.pin").write_text(f.digest(spec))
-    for role in f.NAMES[1:5]:
-        shutil.copyfile(f.IMAGES / f"{role}.img", role)
-    Path("other").write_bytes(b"Z" * (2 << 20))
-    shutil.copyfile("state.ext4", "userdata")
-    with Path("userdata").open("ab") as out:
-        out.write(f.DATA.read_bytes()[f.SIZE :])
-    raw = installer.inspected_plan(
-        ROOT, f.FRAME, f.IMAGES / "geometry.txt", True, state_spec_sha256=f.digest(spec)
-    )
-    Path("install.plan").write_bytes(raw)
-
-
-def install() -> None:
-    raw = Path("install.plan").read_bytes()
-    installer.feed(
-        0,
-        Path("boot.img"),
-        raw,
-        Path("key").read_bytes(),
-        True,
-        state_spec_sha256=Path("spec.pin").read_text(),
-    )
-    Path("install.receipt").write_text(f.digest(raw))
-
-
-def returned() -> None:
+def approve(controls: bool) -> None:
     assert Path("boot").read_bytes() == f.paired()
-    # No data-return protocol here. Supply its completed output as a fixture.
-    shutil.copyfile(f.DATA, "userdata")
     pins = evidence()
+    if controls:
+        refuse_changed(pins)
+    op = prepared(pins)
+    assert op.operation.endswith(
+        whole.REPORT.read_bytes()[192:224] + Path("context").read_bytes()
+    )
+    Path("operation").write_bytes(op.operation)
+    Path("approved").write_bytes(installer.sha(op.operation))
+
+
+def refuse_changed(pins: fb.Evidence) -> None:
     for field in ("installed", "geometry", "manifest", "spec", "final"):
         try:
             prepared(replace(pins, **{field: "0" * 64}))
         except ValueError:
             continue
         raise AssertionError(field)
-    op = prepared(pins)
-    Path("operation").write_bytes(op.operation)
-    Path("approved").write_bytes(installer.sha(op.operation))
 
 
 def transfer(case: str) -> None:
@@ -83,7 +57,7 @@ def transfer(case: str) -> None:
     assert installer.sha(op.operation) == Path("approved").read_bytes()
     key = Path("key").read_bytes()
     if case == "purpose":
-        op = replace(op, operation=Path("install.plan").read_bytes())
+        op = replace(op, operation=Path("boot.plan").read_bytes())
     if case == "payload":
         op = replace(op, boot=op.boot[:-1] + b"?")
     real = fb.send
@@ -108,19 +82,19 @@ def transfer(case: str) -> None:
                 raise BrokenPipeError
             if case == "wrong-contact":
                 data = bytes(32)
-        if data == b"." and case == "lost-ack":
+        if data == b"." and case == "ack-send-failed":
             raise BrokenPipeError
         real(fd, data)
 
     with (
-        socket.socket(fileno=0) as peer,
+        whole.ready() as peer,
         patch.object(fb, "send", send),
         patch.object(fb, "read", read),
     ):
         try:
             receipt = op.transfer(peer, key)
         except (OSError, EOFError, ValueError) as error:
-            assert case != "success"
+            assert case not in ("success", "ack-discarded")
             if case == "late-host":
                 assert calls == 3 and str(error) == "changed final boot evidence"
                 (ROOT / "held.spec").replace(ROOT / "state.spec")
@@ -130,10 +104,10 @@ def transfer(case: str) -> None:
                 )
             if case in ("disconnect", "wrong-contact"):
                 assert calls == 4
-            if case == "lost-ack":
-                assert calls == 5
+            if case == "ack-send-failed":
+                assert calls == 5 and isinstance(error, BrokenPipeError)
             return
-        assert case == "success"
+        assert case in ("success", "ack-discarded")
         Path("receipt").write_bytes(receipt)
 
 
@@ -141,16 +115,12 @@ if __name__ == "__main__":
     os.umask(0o077)
     assert (
         __debug__
-        and (ROOT / "generated-final").is_file()
+        and (ROOT / "generated-only").is_file()
         and not ROOT.stat().st_mode & 0o077
     )
-    with patch.object(preserve, "CAPACITY", f.TOTAL):
+    with patch.object(preserve, "CAPACITY", f.SIZE + 69_017_600):
         match sys.argv[1]:
-            case "setup":
-                setup()
-            case "install":
-                install()
-            case "returned":
-                returned()
+            case "approve" | "controls":
+                approve(sys.argv[1] == "controls")
             case case:
                 transfer(case)

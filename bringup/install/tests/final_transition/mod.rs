@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-const TOTAL: u64 = (64 << 20) + 1_908_736;
+const TOTAL: u64 = whole::TOTAL as u64;
 const ROLES_HERE: [&str; 6] = ["userdata", "recovery", "dtbo", "vbmeta", "boot", "other"];
 const LINKS: [u8; 6] = [2, 0, 3, 1, 5, 4];
 
@@ -90,33 +90,8 @@ fn peer(dir: &Path, case: &str) -> Command {
 fn connect(dir: &Path, case: &str) -> io::Result<(UnixStream, std::process::Child, plan::Hash)> {
     let key = plan::hash(&noise(32));
     fs::write(dir.join("key"), key)?;
-    let (link, child) = UnixStream::pair()?;
-    link.set_read_timeout(Some(Duration::from_secs(60)))?;
-    link.set_write_timeout(Some(Duration::from_secs(60)))?;
-    let client = peer(dir, case)
-        .stdin(Stdio::from(OwnedFd::from(child)))
-        .spawn()?;
+    let (link, client) = prepared_peer(dir, peer(dir, case), 60, 60)?;
     Ok((link, client, key))
-}
-
-fn install(files: &Files<'_>) -> io::Result<()> {
-    let raw = fs::read(files.dir.join("install.plan"))?;
-    let plan = Plan::parse(&raw)?;
-    let claim = files.claim()?;
-    let (boot, data) = plan.select(&claim.rows)?;
-    assert!(plan.guarded() && plan.boot);
-    let (mut wire, mut child, key) = connect(files.dir, "install")?;
-    let result = protocol::session(&mut wire, &key, &raw, |input| {
-        let mut disk = File::options().read(true).write(true).open(&boot.node)?;
-        let admit = |f: &File| plan.admit_boot(&claim.rows, f, &files.read_only(data)?);
-        admit(&disk)?;
-        plan.deliver_checked(&mut disk, |_, buf| input.read_exact(buf), admit)?;
-        disk.sync_all()?;
-        plan.verify(&mut disk)
-    });
-    drop(wire);
-    assert!(child.wait()?.success());
-    result
 }
 
 // A competing fixture owner replaces an input, never editing the held file.
@@ -139,6 +114,12 @@ struct Link<'a> {
 const HELLO: usize = b"FRICO_INSTALL_V1\n".len() + 96;
 impl Read for &Link<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.case == "ack-discarded" && self.sent.get() == HELLO + 96 {
+            let mut ack = [0];
+            (&self.socket).read_exact(&mut ack)?;
+            assert_eq!(ack, *b".");
+            return Ok(0);
+        }
         (&self.socket).read(buf)
     }
 }
@@ -164,26 +145,154 @@ impl Write for &Link<'_> {
     }
 }
 
+fn reopened(path: &Path) -> io::Result<plan::Hash> {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    io::copy(&mut File::open(path)?, &mut digest)?;
+    Ok(digest.finalize().into())
+}
+
+#[test]
+#[ignore = "same generated media, protected MSR1 and two private return sessions"]
+fn same_media() -> io::Result<()> {
+    for case in [
+        "intermediate",
+        "data-reply",
+        "changed",
+        "lost-reply",
+        "ack-send-failed",
+        "ack-discarded",
+        "success",
+    ] {
+        eprintln!("same-media sequence: {case}");
+        let tmp = whole::used_media("used")?;
+        let dir = tmp.path();
+        let data = dir.join("userdata");
+        let boot = dir.join("boot");
+        let original = reopened(&dir.join("preserved/userdata.img"))?;
+        let stock = reopened(&dir.join("images/boot.img"))?;
+        let paired = reopened(&boot)?;
+        let inode = fs::metadata(&data)?.ino();
+        assert_ne!(stock, paired);
+        assert_eq!(fs::metadata(&data)?.len(), TOTAL);
+        assert_ne!(reopened(&data)?, original);
+        let refs = ["recovery", "dtbo", "vbmeta", "other"].map(|name| {
+            let path = dir.join(name);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+            (name, reopened(&path).unwrap())
+        });
+        fs::set_permissions(&boot, fs::Permissions::from_mode(0o400))?;
+        // Independent operation approval; the current media must still pass inspection.
+        assert!(peer(dir, "approve").status()?.success());
+        let id: plan::Hash = fs::read(dir.join("approved"))?.try_into().unwrap();
+        let raw = fs::read(dir.join("operation"))?;
+        let op = Operation::parse(&raw, id, TOTAL)?;
+        let files = || Files {
+            dir,
+            case,
+            writes: Cell::new(0),
+        };
+        let classify = || {
+            let fresh = files();
+            let state =
+                Operation::parse(&fs::read(dir.join("operation"))?, id, TOTAL)?.classify(&fresh);
+            assert_eq!(fresh.writes.get(), 0);
+            state
+        };
+        whole::deliver(
+            dir,
+            match case {
+                "intermediate" => "drop-release",
+                "data-reply" => "lost",
+                _ => "success",
+            },
+        )?;
+        assert_eq!(fs::metadata(&data)?.ino(), inode);
+        assert_eq!(reopened(&boot)?, paired);
+        for (name, pin) in refs {
+            assert_eq!(reopened(&dir.join(name))?, pin);
+        }
+        if case == "intermediate" {
+            let mut page = [0; 4096];
+            File::open(&data)?.read_exact_at(&mut page, (64 << 20) - 4096)?;
+            assert_eq!(page, [b'X'; 4096]);
+            assert_ne!(reopened(&data)?, original);
+        } else {
+            assert_eq!(reopened(&data)?, original);
+            assert_eq!(classify()?, State::Paired);
+        }
+        if case == "data-reply" {
+            // Equality has been observed; neither a retry nor a boot session follows.
+            assert!(!dir.join("key").exists() && !dir.join("receipt").exists());
+            continue;
+        }
+        if case == "changed" {
+            let file = File::options().write(true).open(&data)?;
+            file.write_all_at(b"?", TOTAL - 1)?;
+            file.sync_all()?;
+        }
+        let refused = matches!(case, "intermediate" | "changed");
+        if refused {
+            assert_eq!(classify().unwrap_err().to_string(), "userdata differs");
+        }
+        let before = reopened(&data)?;
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o400))?;
+        fs::set_permissions(&boot, fs::Permissions::from_mode(0o600))?;
+        let target = files();
+        let (socket, mut child, key) = connect(dir, case)?;
+        assert_ne!(key.as_slice(), fs::read(dir.join("return.key"))?);
+        let link = Link {
+            socket,
+            dir,
+            case,
+            sent: Cell::new(0),
+        };
+        let result = op.transfer(&target, &link, &key);
+        let sent = link.sent.get();
+        drop(link);
+        assert!(child.wait()?.success());
+        assert_eq!(target.writes.get(), usize::from(!refused));
+        assert_eq!(result.is_ok(), case == "success");
+        let received = matches!(case, "success" | "ack-discarded");
+        assert_eq!(dir.join("receipt").exists(), received);
+        if received {
+            assert_eq!(fs::read(dir.join("receipt"))?, id);
+        }
+        assert_eq!(reopened(&data)?, before);
+        assert_eq!(fs::metadata(&data)?.ino(), inode);
+        for (name, pin) in refs {
+            assert_eq!(reopened(&dir.join(name))?, pin);
+        }
+        if refused {
+            assert_eq!(result.unwrap_err().to_string(), "userdata differs");
+            assert_eq!(reopened(&boot)?, paired);
+            assert_eq!(sent, HELLO);
+        } else {
+            assert_eq!(sent, HELLO + if case == "lost-reply" { 64 } else { 96 });
+            assert_eq!(classify()?, State::Original);
+            assert_eq!(reopened(&boot)?, stock);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "generated boot images, ext4 and Python backup dependencies"]
 fn verified_transition() -> io::Result<()> {
-    let tmp = tempfile::tempdir()?;
+    let tmp = whole::used_media("used")?;
     let dir = tmp.path();
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    fs::write(dir.join("generated-final"), [])?;
-    assert!(peer(dir, "setup").status()?.success());
     let files = |case| Files {
         dir,
         case,
         writes: Cell::new(0),
     };
-    install(&files(""))?;
-    assert!(peer(dir, "returned").status()?.success());
+    whole::deliver(dir, "success")?;
+    assert!(peer(dir, "controls").status()?.success());
     let raw = fs::read(dir.join("operation"))?;
     let id: plan::Hash = fs::read(dir.join("approved"))?.try_into().unwrap();
     let op = Operation::parse(&raw, id, TOTAL)?;
     assert!(Operation::parse(&raw, id, 113_885_650_944).is_err());
-    let legacy = fs::read(dir.join("install.plan"))?;
+    let legacy = fs::read(dir.join("boot.plan"))?;
     assert!(Operation::parse(&legacy, plan::hash(&legacy), TOTAL).is_err());
     assert!(Operation::parse(&raw, [0; 32], TOTAL).is_err());
     let paired = fs::read(dir.join("boot"))?;
@@ -216,7 +325,7 @@ fn verified_transition() -> io::Result<()> {
         "partial",
         "readback",
         "lost-reply",
-        "lost-ack",
+        "ack-send-failed",
         "success",
     ] {
         eprintln!("generated final boot: {case}");
@@ -256,7 +365,7 @@ fn verified_transition() -> io::Result<()> {
         assert!(child.wait()?.success());
         let changed = matches!(
             case,
-            "partial" | "readback" | "lost-reply" | "lost-ack" | "success"
+            "partial" | "readback" | "lost-reply" | "ack-send-failed" | "success"
         );
         assert_eq!(target.writes.get(), usize::from(changed));
         assert_eq!(result.is_ok(), case == "success");
@@ -264,7 +373,7 @@ fn verified_transition() -> io::Result<()> {
         if case == "success" {
             assert_eq!(fs::read(dir.join("receipt"))?, id);
         }
-        if matches!(case, "lost-ack" | "success") {
+        if matches!(case, "ack-send-failed" | "success") {
             assert_eq!(sent, HELLO + 96);
         }
         if case == "lost-reply" {
@@ -288,7 +397,7 @@ fn verified_transition() -> io::Result<()> {
         let state =
             Operation::parse(&fs::read(dir.join("operation"))?, id, TOTAL)?.classify(&fresh)?;
         let expected = match case {
-            "original" | "lost-ack" | "lost-reply" | "success" => State::Original,
+            "original" | "ack-send-failed" | "lost-reply" | "success" => State::Original,
             "mixed" | "padding" | "partial" | "readback" | "late-boot" => State::Unknown,
             _ => State::Paired,
         };
