@@ -121,7 +121,14 @@ def check_guest(
                 guest.kill()
 
 
-def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) -> None:
+def exercise(
+    work: Path,
+    kernel: Path,
+    helper: Path,
+    case: str | None = None,
+    *,
+    source_only: bool = False,
+) -> None:
     init = work / "init.gz"
     raw = None
     state = bytearray()
@@ -202,11 +209,14 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
         with disk.open("r+b") as f:
             f.seek(MIB)
             f.write(bytes([lun + 1]) * (length * MIB))
+            if source_only:
+                f.seek(2 * MIB)
+                f.write(bytes([lun + 17]) * MIB)
             if case is not None and lun == 0:
                 f.seek(MIB)
                 f.write(state)
         image = bytearray(disk.read_bytes())
-        if role == "userdata" and case is None:
+        if role == "userdata" and case is None and not source_only:
             image[MIB : MIB + 4096] = b"\x33" * 4096
             image[MIB + 1080 : MIB + 1082] = b"\x53\xef"
             image[MIB + 1128 : MIB + 1144] = b"\x42" * 16
@@ -235,11 +245,15 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
         stderr=subprocess.STDOUT,
         timeout=90,
     )
-    if result.returncode or b"MULTILUN_PASS" not in result.stdout:
-        raise RuntimeError(result.stdout[-2400:].decode(errors="replace"))
     for disk, image in expected.items():
         if disk.read_bytes() != image:
             raise RuntimeError(f"unexpected change to {disk.name}")
+    if (
+        result.returncode
+        or b"MULTILUN_PASS" not in result.stdout
+        or (source_only and b"PCI UFS: userdata lifetime passed" not in result.stdout)
+    ):
+        raise RuntimeError(result.stdout[-2400:].decode(errors="replace"))
     for line in result.stdout.splitlines():
         if line.startswith(b"PCI UFS:"):
             print(line.decode())
@@ -249,6 +263,9 @@ def exercise(work: Path, kernel: Path, helper: Path, case: str | None = None) ->
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--source-only", action="store_true", help="use the source_guest helper"
+    )
     mode.add_argument(
         "--state-battery", action="store_true", help="check verifier emergency poweroff"
     )
@@ -269,7 +286,11 @@ def main() -> None:
     for case in cases:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             exercise(
-                Path(tmp).resolve(), args.kernel.resolve(), args.helper.resolve(), case
+                Path(tmp).resolve(),
+                args.kernel.resolve(),
+                args.helper.resolve(),
+                case,
+                source_only=args.source_only,
             )
 
 
