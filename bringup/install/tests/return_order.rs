@@ -101,12 +101,12 @@ struct Fixture {
 }
 
 fn installed_fixture() -> io::Result<Fixture> {
-    fixture_with_capture(None, |_| Ok(()))
+    fixture_with_capture(None, |_, _| Ok(()))
 }
 
 fn fixture_with_capture(
     twin: Option<&Fixture>,
-    retain: impl FnOnce(&Path) -> io::Result<()>,
+    retain: impl FnOnce(&Path, &[Partition]) -> io::Result<()>,
 ) -> io::Result<Fixture> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().canonicalize()?;
@@ -157,7 +157,7 @@ fn fixture_with_capture(
     fs::write(dir.join("state.spec"), "09090909090909090909090909090909\n")?;
     fs::write(dir.join("linux"), &linux)?;
     assert!(host(&dir, "prepare").status()?.success());
-    retain(&dir)?;
+    retain(&dir, &rows)?;
     let load = |name: &str| Plan::parse(&fs::read(dir.join(format!("{name}.plan")))?);
     let (prefix, full, stage) = (load("prefix")?, load("full")?, load("linux")?);
     let mut state = File::options()

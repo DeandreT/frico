@@ -4,6 +4,8 @@
 //! torn boot. Assume stable synthetic board and storage labels and independent
 //! custody of the capture and operation records. Geometry supplies none of these.
 use super::*;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use std::io::Write;
 
 #[derive(Clone, Copy)]
@@ -21,28 +23,75 @@ const B: Unit = Unit {
     storage: 4,
 };
 
-// Fixed-width fixture inputs. The tag distinguishes captures with identical bytes.
-fn capture_binding(dir: &Path, unit: Unit) -> io::Result<Vec<u8>> {
+// The observation is independent of the files the host saved. Only the
+// pre-install call reads the five original target extents.
+fn capture_binding(
+    dir: &Path,
+    rows: &[Partition],
+    unit: Unit,
+    key: &[u8],
+    observe: bool,
+) -> io::Result<Vec<u8>> {
     require(unit.board != 0 && unit.storage != 0, "missing unit label")?;
-    let mut bytes = vec![unit.board, unit.storage];
-    for name in [
-        "capture.tag",
-        "images/installed.json",
-        "images/geometry.txt",
-        "full",
-    ] {
+    let mut bytes = fs::read(dir.join("capture.tag"))?;
+    require(bytes.len() == 16, "session")?;
+    for (role, label) in [("board", unit.board), ("ufs", unit.storage)] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+        mac.update(role.as_bytes());
+        mac.update(&bytes[..16]);
+        mac.update(&[label]);
+        bytes.extend(mac.finalize().into_bytes());
+    }
+    let geometry = inventory::geometry(rows)?;
+    for name in ["images/geometry.txt", "preserved/geometry.txt"] {
+        require(fs::read(dir.join(name))? == geometry, "different geometry")?;
+    }
+    bytes.extend(plan::hash(&geometry));
+    for name in ["images/installed.json", "preserved/manifest.json"] {
         bytes.extend(plan::hash(&fs::read(dir.join(name))?));
+    }
+    for (row, role) in rows.iter().zip(ROLES.into_iter().chain(["userdata"])) {
+        require(row.role == role, "fixture order")?;
+        let path = if observe {
+            dir.join(role)
+        } else if role == "userdata" {
+            dir.join("full")
+        } else {
+            dir.join(format!("images/{role}.img"))
+        };
+        let data = fs::read(path)?;
+        let len = data.len() as u64;
+        require(len == row.sectors * 512, "incomplete extent")?;
+        bytes.extend(len.to_le_bytes());
+        bytes.extend(plan::hash(&data));
     }
     Ok(bytes)
 }
 
-fn captured_fixture(twin: Option<&Fixture>, unit: Unit, capture: &Path) -> io::Result<Fixture> {
-    fixture_with_capture(twin, |dir| {
+fn captured_fixture(
+    twin: Option<&Fixture>,
+    unit: Unit,
+    capture: &Path,
+) -> io::Result<(Fixture, Vec<u8>)> {
+    // Fresh in-memory comparison key, unrelated to any transfer or plan.
+    let key = noise(32);
+    let fixture = fixture_with_capture(twin, |dir, rows| {
         fs::write(dir.join("capture.tag"), noise(16))?;
+        let status = Command::new("python3")
+            .current_dir(dir)
+            .args(["-IB", "-c", include_str!("observe.py")])
+            .status()?;
+        require(status.success(), "capture manifests")?;
+        let observed = capture_binding(dir, rows, unit, &key, true)?;
+        require(
+            observed == capture_binding(dir, rows, unit, &key, false)?,
+            "mixed capture",
+        )?;
         let mut record = File::create_new(capture)?;
-        record.write_all(&capture_binding(dir, unit)?)?;
+        record.write_all(&observed)?;
         record.sync_all()
-    })
+    })?;
+    Ok((fixture, key))
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +99,7 @@ struct Recovery<'a> {
     fixture: &'a Fixture,
     record: &'a Path,
     capture: &'a Path,
+    key: &'a [u8],
     unit: Unit,
 }
 
@@ -62,7 +112,14 @@ impl Recovery<'_> {
     fn bindings(&self) -> io::Result<Vec<u8>> {
         let mut bytes = fs::read(self.capture)?;
         require(
-            bytes == capture_binding(self.fixture.tmp.path(), self.unit)?,
+            bytes
+                == capture_binding(
+                    self.fixture.tmp.path(),
+                    &self.fixture.rows,
+                    self.unit,
+                    self.key,
+                    false,
+                )?,
             "different capture or target",
         )?;
         for name in [
@@ -70,8 +127,6 @@ impl Recovery<'_> {
             "boot.img",
             "state.spec",
             "capture.pin",
-            "images/installed.json",
-            "images/geometry.txt",
             "return.plan",
             "full.plan",
         ] {
@@ -115,8 +170,8 @@ impl Recovery<'_> {
     }
 
     fn enter(&self) -> io::Result<()> {
-        self.paired_preflight()?;
         let bindings = self.bindings()?;
+        self.paired_preflight()?;
         let mut record = File::create_new(self.record)?;
         record.write_all(&bindings)?;
         record.sync_all()
@@ -176,18 +231,20 @@ fn identical_targets_need_independent_capture_identity_before_entry() -> io::Res
     let path = |name| independent.path().join(name);
     let (ca, cb, missing) = (path("capture-a"), path("capture-b"), path("absent"));
     let (oa, ob) = (path("operation-a"), path("operation-b"));
-    let first = captured_fixture(None, A, &ca)?;
-    let second = captured_fixture(Some(&first), B, &cb)?;
+    let (first, ka) = captured_fixture(None, A, &ca)?;
+    let (second, kb) = captured_fixture(Some(&first), B, &cb)?;
     let a = Recovery {
         fixture: &first,
         record: &oa,
         capture: &ca,
+        key: &ka,
         unit: A,
     };
     let b = Recovery {
         fixture: &second,
         record: &ob,
         capture: &cb,
+        key: &kb,
         unit: B,
     };
 
@@ -201,7 +258,11 @@ fn identical_targets_need_independent_capture_identity_before_entry() -> io::Res
         assert!(fs::read(&left.node)? == fs::read(&right.node)?);
     }
     a.paired_preflight()?;
-    let wrong_target = Recovery { capture: &ca, ..b };
+    let wrong_target = Recovery {
+        capture: &ca,
+        key: &ka,
+        ..b
+    };
     wrong_target.paired_preflight()?;
     // Even carrying A's exact backup tag to B cannot change the observed pair.
     let other_tag = fs::read(b.file("capture.tag"))?;
@@ -213,6 +274,7 @@ fn identical_targets_need_independent_capture_identity_before_entry() -> io::Res
         ..a
     };
     let wrong = [
+        Recovery { key: &kb, ..a },
         with_labels(B.board, A.storage),
         with_labels(A.board, B.storage),
         with_labels(0, A.storage),
@@ -234,12 +296,65 @@ fn identical_targets_need_independent_capture_identity_before_entry() -> io::Res
         assert!(!oa.exists() && !ob.exists());
         unchanged(case, &case.fixture.staged)?;
     }
-    // A different capture with equal content must not satisfy A's record.
-    let tag = fs::read(a.file("capture.tag"))?;
-    fs::copy(b.file("capture.tag"), a.file("capture.tag"))?;
-    assert!(a.enter().is_err() && !oa.exists());
-    unchanged(a, &first.staged)?;
-    fs::write(a.file("capture.tag"), &tag)?;
+    // Identical files have no observable origin. The separate session matters.
+    for name in ["images/installed.json", "preserved/manifest.json"] {
+        assert!(fs::read(a.file(name))? == fs::read(b.file(name))?);
+        fs::copy(b.file(name), a.file(name))?;
+    }
+    a.bindings()?;
+    let reject_mixed = |data: &[u8], operation: Option<&[u8]>| -> io::Result<()> {
+        let reject = || -> io::Result<()> {
+            if let Some(expected) = operation {
+                assert!(a.replay(false).is_err());
+                assert!(fs::read(&oa)? == expected);
+            } else {
+                assert!(a.enter().is_err() && !oa.exists());
+            }
+            unchanged(a, data)
+        };
+        for name in [
+            "capture.tag",
+            "images/geometry.txt",
+            "preserved/geometry.txt",
+            "images/installed.json",
+            "preserved/manifest.json",
+        ] {
+            let file = a.file(name);
+            let original = fs::read(&file)?;
+            fs::remove_file(&file)?;
+            reject()?;
+            let other = match name {
+                "capture.tag" => fs::read(b.file(name))?,
+                "images/installed.json" => fs::read(a.file("other-installed.json"))?,
+                "preserved/manifest.json" => fs::read(a.file("other-manifest.json"))?,
+                _ => String::from_utf8(original.clone())
+                    .unwrap()
+                    .replace("sda ", "sdb ")
+                    .into_bytes(),
+            };
+            assert!(other != original);
+            fs::write(&file, other)?;
+            reject()?;
+            fs::write(file, original)?;
+        }
+        for name in [
+            "images/boot.img",
+            "images/recovery.img",
+            "images/dtbo.img",
+            "images/vbmeta.img",
+            "full",
+        ] {
+            let file = File::options().read(true).write(true).open(a.file(name))?;
+            let last = file.metadata()?.len() - 1;
+            let mut byte = [0];
+            file.read_exact_at(&mut byte, last)?;
+            file.write_all_at(&[byte[0] ^ 1], last)?;
+            reject()?;
+            file.write_all_at(&byte, last)?;
+        }
+        Ok(())
+    };
+    reject_mixed(&first.staged, None)?;
     b.enter()?;
     assert!(Recovery { record: &ob, ..a }.enter().is_err());
     b.reopen()?;
@@ -252,6 +367,7 @@ fn identical_targets_need_independent_capture_identity_before_entry() -> io::Res
     let partial = fs::read(a.file("userdata"))?;
     assert!(partial[..BLOCK] == first.originals[4][..BLOCK]);
     assert!(partial[BLOCK..] == first.staged[BLOCK..]);
+    reject_mixed(&partial, Some(&operation))?;
     for case in wrong.into_iter().chain([
         Recovery {
             record: &missing,
@@ -282,12 +398,13 @@ fn identical_targets_need_independent_capture_identity_before_entry() -> io::Res
 fn restart_requires_the_same_operation_and_fresh_full_readback() -> io::Result<()> {
     let independent = tempfile::tempdir()?;
     let capture = independent.path().join("capture");
-    let mut fixture = captured_fixture(None, A, &capture)?;
+    let (mut fixture, key) = captured_fixture(None, A, &capture)?;
     let path = independent.path().join("operation");
     let r = Recovery {
         fixture: &fixture,
         record: &path,
         capture: &capture,
+        key: &key,
         unit: A,
     };
     assert!(r.replay(false).is_err());
@@ -303,6 +420,7 @@ fn restart_requires_the_same_operation_and_fresh_full_readback() -> io::Result<(
             fixture: &fixture,
             record: &path,
             capture: &capture,
+            key: &key,
             unit: A,
         }
         .reopen()
@@ -313,6 +431,7 @@ fn restart_requires_the_same_operation_and_fresh_full_readback() -> io::Result<(
         fixture: &fixture,
         record: &path,
         capture: &capture,
+        key: &key,
         unit: A,
     };
     let protected =
@@ -390,12 +509,13 @@ fn restart_requires_the_same_operation_and_fresh_full_readback() -> io::Result<(
 fn torn_boot_is_neither_complete_nor_safe_to_retry() -> io::Result<()> {
     let independent = tempfile::tempdir()?;
     let capture = independent.path().join("capture");
-    let fixture = captured_fixture(None, B, &capture)?;
+    let (fixture, key) = captured_fixture(None, B, &capture)?;
     let path = independent.path().join("operation");
     let r = Recovery {
         fixture: &fixture,
         record: &path,
         capture: &capture,
+        key: &key,
         unit: B,
     };
     r.enter()?;
