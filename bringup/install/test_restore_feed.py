@@ -105,7 +105,7 @@ class RestoreFeed(unittest.TestCase):
             self.assertIn(b"wrong final boot installation receipt", bad.stderr)
             self.assertEqual(bad.stdout, b"")
             self.untouched()
-        for missing in (b"", b"  \n"):
+        for missing in (b"", b"  \n", self.path.encode()):
             empty = subprocess.run(
                 [*self.command, "--acm", "-"],
                 input=missing,
@@ -119,7 +119,7 @@ class RestoreFeed(unittest.TestCase):
             self.untouched()
 
     def test_deferred_and_direct(self) -> None:
-        for path in ("-", self.path):
+        for path, ending in (("-", "\n"), ("-", "\r\n"), (self.path, "")):
             with subprocess.Popen(
                 [*self.command, "--acm", path],
                 stdin=subprocess.PIPE,
@@ -132,7 +132,7 @@ class RestoreFeed(unittest.TestCase):
                             read(proc.stdout.fileno(), len(READY), 10), READY
                         )
                         self.untouched()
-                        proc.stdin.write((self.path + "\n").encode())
+                        proc.stdin.write((self.path + ending).encode())
                         proc.stdin.flush()
                     request = read(self.master, 33, 10)
                     self.assertEqual(request[:1], b"!")

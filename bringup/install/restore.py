@@ -170,7 +170,10 @@ def main() -> None:
         acm = a.acm
         if acm == Path("-"):
             print("Ready for boot return: enter the new ACM path", flush=True)
-            line = sys.stdin.readline().rstrip("\r\n")
+            line = sys.stdin.readline()
+            if not line.endswith("\n"):
+                cli.error("expected one ACM path terminated by a newline on stdin")
+            line = line.rstrip("\r\n")
             if not line.strip() or line == "-" or "\0" in line:
                 cli.error("expected one ACM path on stdin")
             acm = Path(line)

@@ -114,7 +114,8 @@ temporary receiver: its first read allows only 25 seconds.
 4. On a trusted direct link, identify its new ACM endpoint. **Supplying
    this path authorizes replacing boot.** Enter the path alone on one line
    in the feeder shell, or send that line to its stdin from automation.
-   Blank input or EOF stops the feeder. The payload travels in cleartext.
+   End the line with LF or CRLF. A blank line or EOF before the newline
+   stops the feeder without opening the port. The payload travels in cleartext.
 
 The existing direct form remains available when the selected path is
 known and preflight fits the receiver window:
