@@ -9,6 +9,70 @@ import subprocess
 import time
 
 
+def confirmed(waited: int, mapped_pid: int | None, same_exe: bool) -> bool:
+    return waited == mapped_pid and same_exe
+
+
+def executable(pid: int, path: str) -> bool:
+    try:
+        return os.path.samefile(f"/proc/{pid}/exe", path)
+    except OSError:
+        return False
+
+
+def markers(source: str, text: str) -> None:
+    # Whitelist labels only. Ordering is local to this stream, never across logs.
+    patterns = {
+        "fixture-radio-assert": r"hand_transport\.c:.*pico4_station_get_controller.*assert",
+        "fixture-ssc-assert": r"hand_transport\.c:.*pico4_ssc_read.*assert",
+        "fixture-epoch-assert": r"hand_transport\.c:.*epoch.*assert",
+        "assertion": r"assertion .*failed|assert failed|assertion failure",
+        "double-free": r"double free",
+        "allocator": r"corrupted (?:size|double|top)|invalid (?:pointer|next size|free)|malloc\(\):|free\(\):|tcache.*(?:invalid|unaligned)|heap corruption",
+        "exception": r"terminate called|uncaught exception|unhandled exception|pure virtual method",
+        "signal": r"\b(?:SIGABRT|SIGSEGV|SIGBUS|SIGILL|aborted|segmentation fault|caught signal \d+)\b",
+        "hmd-stop": "Stopping HMD pose update thread",
+        "hand-stop": "Stopping controller pose update thread",
+        "station-close": "FIXTURE station close",
+        "ssc-close": "FIXTURE SSC close",
+        "graceful": "Graceful exit",
+    }
+    events = []
+    counts = {}
+    for line in text.splitlines():
+        for label, pattern in patterns.items():
+            if re.search(pattern, line, re.IGNORECASE):
+                counts[label] = counts.get(label, 0) + 1
+                if counts[label] <= 2:
+                    events.append(label)
+                break
+    print("HANDS ordered markers", source, events, "counts", counts)
+
+
+def finish(lifecycle: bool, scorer: object) -> None:
+    print("HANDS lifecycle", lifecycle, "all aggregates diagnostic until final PASS")
+    try:
+        if not callable(scorer):
+            raise TypeError
+        scorer()
+    except Exception as exc:  # noqa: BLE001 - keep all private trace contents out of the console
+        print("HANDS scoring failed", type(exc).__name__)
+        scored = False
+    else:
+        scored = True
+    print(
+        "HANDS final",
+        "PASS" if scored and lifecycle else "UNQUALIFIED",
+        "scoring",
+        scored,
+        "lifecycle",
+        lifecycle,
+    )
+    if not (scored and lifecycle):
+        raise SystemExit(1)
+    print("HANDS coverage and lifecycle complete")
+
+
 def main() -> None:
     if os.getuid() != 1000 or not Path("/run/pico-test").exists():
         raise RuntimeError("isolated guest only")
@@ -33,30 +97,60 @@ def main() -> None:
     time.sleep(1)
     client = subprocess.Popen(["/run/raw_hands"])
     runtime = "/opt/steamvr/bin/linuxarm64/"
-    paired = False
+    server_pid = None
+    server_exe = client_exe = False
     deadline = time.monotonic() + 35
     while client.poll() is None and time.monotonic() < deadline:
-        if not paired and mapped(
+        if server_pid is None and mapped(
             client.pid,
             [runtime + "libopenvr_api.so", runtime + "vrclient.so", "/run/raw_hands"],
         ):
-            paired = any(
-                mapped(
-                    int(p.parent.name),
+            client_exe = executable(client.pid, "/run/raw_hands")
+            for p in Path("/proc").glob("[0-9]*/maps"):
+                pid = int(p.parent.name)
+                if mapped(
+                    pid,
                     [
                         runtime + "vrserver",
                         "/run/sensors.so",
                         "/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so",
                     ],
-                )
-                for p in Path("/proc").glob("[0-9]*/maps")
-            )
+                ):
+                    server_pid = pid
+                    server_exe = executable(pid, runtime + "vrserver")
+                    break
         time.sleep(0.1)
-    print("HANDS mapped", paired, "client", client.wait(timeout=2))
-    print("HANDS passive server", server.wait(timeout=40))
-    text = Path("server.log").read_text(errors="replace") + log.read_text(
-        errors="replace"
+    paired = confirmed(server.pid, server_pid, server_exe)
+    print(
+        "HANDS client pid/exe",
+        client.pid,
+        client_exe,
+        "waited/mapped/exe/confirmed",
+        server.pid,
+        server_pid,
+        server_exe,
+        paired,
     )
+    for name, process, limit in (("client", client, 2), ("selector child", server, 40)):
+        try:
+            status = process.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            status = None
+        print(
+            "HANDS wait",
+            name,
+            process.pid,
+            "status",
+            status,
+            "signal",
+            -status if status is not None and status < 0 else None,
+        )
+    streams = []
+    for name, path in (("stdio", Path("server.log")), ("runtime", log)):
+        stream = path.read_text(errors="replace") if path.exists() else ""
+        markers(name, stream)
+        streams.append(stream)
+    text = "\n".join(streams)
     needed = [
         "Stopping HMD pose update thread",
         "FIXTURE SSC close",
@@ -104,19 +198,18 @@ def main() -> None:
         "HANDS driver samples/rejected",
         re.findall(r"(\d+) IMU samples \((\d+) out of order\)", text),
     )
-    runpy.run_path("/run/hand_score.py")["score"]()
-    if (
+    failed = (
         not paired
+        or not client_exe
         or not gone
-        or client.returncode
-        or server.returncode
+        or client.returncode != 0
+        or server.returncode != 0
         or missing
         or unexpected
         or stops < 2
         or log.with_name("vrcompositor.txt").exists()
-    ):
-        raise RuntimeError("lifecycle or mapping")
-    print("HANDS coverage and lifecycle complete")
+    )
+    finish(not failed, runpy.run_path("/run/hand_score.py")["score"])
 
 
 if __name__ == "__main__":

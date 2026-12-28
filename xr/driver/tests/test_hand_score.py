@@ -8,6 +8,7 @@ import struct
 import unittest
 
 score = runpy.run_path(str(Path(__file__).with_name("hand_score.py")))
+guest = runpy.run_path(str(Path(__file__).with_name("hand_guest.py")))
 
 
 def pose(degrees: float = 0, speed: float = 0) -> list[float]:
@@ -16,6 +17,21 @@ def pose(degrees: float = 0, speed: float = 0) -> list[float]:
 
 
 class HandTest(unittest.TestCase):
+    def test_attribution(self) -> None:
+        confirm = guest["confirmed"]
+        self.assertTrue(confirm(50, 50, True))
+        self.assertFalse(confirm(50, 51, True))
+        self.assertFalse(confirm(50, None, False))
+        self.assertFalse(confirm(50, 50, False))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            guest["markers"](
+                "stdio",
+                "FIXTURE SSC close\nsensitive: double free detected in tcache 2\nSIGABRT",
+            )
+        self.assertIn("['ssc-close', 'double-free', 'signal']", output.getvalue())
+        self.assertNotIn("sensitive", output.getvalue())
+
     def trial(
         self, swap: bool = False, leak: bool = False, reverse: bool = False
     ) -> None:
@@ -55,7 +71,7 @@ class HandTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "signed motion"):
             self.trial(reverse=True)
 
-    def test_transport(self) -> None:
+    def transport(self) -> tuple[list[str], list[str]]:
         radio = []
         data = []
         for ms in range(0, 18000, 4):
@@ -90,6 +106,44 @@ class HandTest(unittest.TestCase):
                 raw = struct.pack("<B3xQB", 90, (ms + 1) * 1000, len(body)) + body
                 line += f" {(ms + 1) * 19200}:{raw.hex()}"
             data.append(line)
+        return radio, data
+
+    def test_bracket_preserves_diagnostics(self) -> None:
+        radio, data = self.transport()
+        # A single 3 ms bracket, without changing the measurement timestamps.
+        fields = data[1600].split()
+        fields[2] = str(int(fields[0]) + 57600)
+        data[1600] = " ".join(fields)
+
+        def diagnostic() -> None:
+            failures: list[str] = []
+            rates = score["check_input"](0, 0, radio, data, failures)
+            group = [
+                (
+                    t,
+                    1,
+                    (1, 2),
+                    {
+                        0: ((1, 0, 1, 1, 200), pose()),
+                        1: ((2, 1, 1, 1, 200), pose((t - 6500) / 32, 31.25)),
+                        2: ((2, 2, 1, 1, 200), pose()),
+                    },
+                )
+                for t in range(6500, 7801, 20)
+            ]
+            score["phase_check"](3, group, (1, 2), rates)
+            score["require"](not failures, str(failures))
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            guest["finish"](True, diagnostic)
+        text = output.getvalue()
+        self.assertIn("violations 1 first ms 6402", text)
+        self.assertIn("40.625 40.625", text)
+        self.assertIn("UNQUALIFIED scoring False lifecycle True", text)
+
+    def test_transport(self) -> None:
+        radio, data = self.transport()
         with contextlib.redirect_stdout(io.StringIO()):
             check = score["check_input"]
             check(0, 0, radio, data)

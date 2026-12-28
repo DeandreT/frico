@@ -34,3 +34,15 @@ mapping and passive exits separately. Require `HANDS coverage and
 lifecycle complete`, `FINISH 0` and poweroff. Keep traces in guest RAM.
 The controller pose uses the driver's aim frame with inferred translation.
 This measures neither action binding nor optical or physical tracking.
+
+Treat every aggregate as diagnostic until the final verdict. A clock
+violation fails qualification even when signed motion matches. Read the
+QTimer bracket, absolute clock skew and delivery age separately. Expiry
+times bracket native query observations relative to the last input;
+they do not locate the driver's internal transition exactly.
+
+Attribute the selector child's wait status to the server only when both
+the mapped PID and executable match. The client has its own identity and
+wait status. Fault and teardown labels preserve order within each log,
+with at most two occurrences per label shown. A missing label cannot
+exclude an unlogged failure. Keep guest logs and sample data private.

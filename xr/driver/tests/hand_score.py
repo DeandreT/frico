@@ -23,29 +23,70 @@ def require(ok: bool, reason: str) -> None:
         raise ValueError(reason)
 
 
-def check_input(start: int, mono: int, radio: list[str], transport: list[str]) -> Rates:
+def distribution(name: str, points: list[tuple[float, float]], limit: float) -> bool:
+    if not points:
+        print("HANDS", name, "unavailable")
+        return False
+    values = sorted(v for _, v in points)
+    bad = [t for t, v in points if not 0 <= v <= limit]
+    print(
+        "HANDS",
+        name,
+        "n/min/median/p95/max ms",
+        len(values),
+        *[
+            round(v, 6)
+            for v in (
+                values[0],
+                median(values),
+                values[math.ceil(0.95 * len(values)) - 1],
+                values[-1],
+            )
+        ],
+        "violations",
+        len(bad),
+        "first ms",
+        round(bad[0], 3) if bad else None,
+    )
+    return not bad
+
+
+def check_input(
+    start: int,
+    mono: int,
+    radio: list[str],
+    transport: list[str],
+    failures: list[str] | None = None,
+) -> Rates:
+    issues: list[str] = []
+
+    def check(ok: bool, reason: str) -> None:
+        if not ok and reason not in issues:
+            issues.append(reason)
+
     station = {1: [0], 2: [0]}
     for line in radio:
         t, role, on = map(int, line.split())
         dt = t - start
-        require(on == (2 * HZ <= dt < 16 * HZ), "station state")
+        check(on == (2 * HZ <= dt < 16 * HZ), "station state")
         station[role].append(dt)
     delivery = [0]
-    ages, errors = [], []
+    ages, errors, brackets = [], [], []
     rates: Rates = {1: {}, 2: {}}
     for line in transport:
         a, ns, b, *events = line.split()
         t, end = int(a), int(b)
         delivery.append(t - start)
         expected = mono + (t - start) * 1e9 / HZ
-        errors.append(abs(int(ns) - expected))
-        require(0 <= end - t <= HZ // 500, "clock bracket")
+        when = (t - start) * 1000 / HZ
+        errors.append((when, abs(int(ns) - expected) / MS))
+        brackets.append((when, (end - t) * 1000 / HZ))
         for event in events:
             stamp, raw = event.split(":")
             stamp = int(stamp)
-            ages.append((end - stamp + HZ // 1000) * 1000 / HZ)
+            ages.append((when, (end - stamp + HZ // 1000) * 1000 / HZ))
             p = bytes.fromhex(raw)
-            require(
+            check(
                 stamp <= t
                 and p[0] == 90
                 and len(p) == 13 + p[12]
@@ -57,13 +98,13 @@ def check_input(start: int, mono: int, radio: list[str], transport: list[str]) -
                     struct.unpack_from("<BBB H 7h H", p, i)
                 )
                 role = device & 63
-                require(
+                check(
                     (length, kind, device, offset, x, y, ax, ay, az, temp)
                     == (21, 0, 128 + role, 1000, 0, 0, 0, 0, -1024, 0),
                     "record",
                 )
                 dt = stamp - start - offset * HZ // 1_000_000
-                require(
+                check(
                     index == len(rates[role]) and dt == 4 * HZ + index * (HZ // 250),
                     "cadence",
                 )
@@ -71,10 +112,10 @@ def check_input(start: int, mono: int, radio: list[str], transport: list[str]) -
                 target = {(1, 3): 256, (2, 4): -256, (1, 5): -256, (2, 5): 256}.get(
                     (role, phase), 0
                 )
-                require(-z == target, "axis or direction")
+                check(-z == target, "axis or direction")
                 rates[role][dt // (HZ // 1000)] = -z / 8.192
     sizes = [len(rates[r]) for r in (1, 2)]
-    require(sizes == [2000, 2500], "absent or incomplete input")
+    check(sizes == [2000, 2500], "absent or incomplete input")
     gaps = [
         max(b - a for a, b in pairwise(times + [18 * HZ])) * 1000 / HZ
         for times in [delivery, *station.values()]
@@ -84,13 +125,15 @@ def check_input(start: int, mono: int, radio: list[str], transport: list[str]) -
         sizes,
         "max gaps ms H/L/R",
         gaps,
-        "age ms",
-        max(ages),
-        "skew ms",
-        max(errors) / MS,
     )
-    require(max(gaps) <= 50 and max(errors) <= 2 * MS, "input coverage or skew")
-    require(0 <= min(ages) and max(ages) <= 25, "stale input")
+    check(max(gaps) <= 50, "input coverage")
+    check(distribution("bracket", brackets, 2), "clock bracket")
+    check(distribution("skew", errors, 2), "clock skew")
+    check(distribution("age", ages, 25), "stale input")
+    if failures is None:
+        require(not issues, str(issues))
+    else:
+        failures.extend(issues)
     return rates
 
 
@@ -119,11 +162,12 @@ def motion(
         *[round(x, 4) for x in (target, yaw[-1], max(angles), speed, peak)],
     )
     if target:
-        require(abs(yaw[-1] - target) <= 5, "signed motion")
-        require(
-            abs(speed - math.radians(target * 1000 / (times[-1] - times[0]))) <= 0.10,
-            "angular velocity",
-        )
+        issues = []
+        if abs(yaw[-1] - target) > 5:
+            issues.append("signed motion")
+        if abs(speed - math.radians(target * 1000 / (times[-1] - times[0]))) > 0.10:
+            issues.append("angular velocity")
+        require(not issues, str(issues))
     else:
         require(max(angles) <= 3 and peak <= 0.08, "stationary cross-talk")
 
@@ -145,21 +189,28 @@ def phase_check(
     phase: int, group: list[Query], ids: tuple[int, int], rates: Rates
 ) -> None:
     times = [q[0] for q in group]
-    require(
-        len(times) >= 40
-        and times[-1] - times[0] >= 1000
-        and all(0 < b - a <= 100 for a, b in pairwise(times)),
-        "query coverage",
+    span = times[-1] - times[0] if times else 0
+    gaps = [b - a for a, b in pairwise(times)]
+    print(
+        "HANDS coverage",
+        phase,
+        "n/span/max gap ms",
+        len(times),
+        round(span, 3),
+        round(max(gaps, default=0), 3),
     )
-    connected = 1 <= phase <= 7
-    if connected:
-        require(all(q[2] == ids for q in group), "role changed or missing")
     failures = []
+    if len(times) < 40 or span < 1000 or not all(0 < g <= 100 for g in gaps):
+        failures.append("query coverage")
+    connected = 1 <= phase <= 7
+    if connected and any(q[2] != ids for q in group):
+        failures.append("role changed or missing")
     for role, index in enumerate((0, *ids)):
         fresh = role == 0 or 2 <= phase < 5 + role
-        samples = []
-        try:
-            for _, _, _, devices in group:
+        samples, sample_times = [], []
+        reasons = set()
+        for t, _, _, devices in group:
+            try:
                 require(index in devices, "missing slot")
                 (cls, reverse, on, valid, result), p = devices[index]
                 if role and not connected:
@@ -178,11 +229,17 @@ def phase_check(
                         len(p) == 18 and all(map(math.isfinite, p)), "nonfinite pose"
                     )
                     samples.append(p)
-            if fresh:
-                print("HANDS phase", phase, "role", role, end=" ")
-                motion(times, samples, rates.get(role, {}))
-        except ValueError as exc:
-            failures.append((role, str(exc)))
+                    sample_times.append(t)
+            except ValueError as exc:
+                reasons.add(str(exc))
+        if fresh and len(samples) >= 2 and sample_times[-1] > sample_times[0]:
+            print("HANDS phase", phase, "role", role, "usable", len(samples), end=" ")
+            try:
+                motion(sample_times, samples, rates.get(role, {}))
+            except ValueError as exc:
+                reasons.add(str(exc))
+        if reasons:
+            failures.append(f"role {role}: {sorted(reasons)}")
     require(not failures, str(failures))
 
 
@@ -215,29 +272,54 @@ def score() -> None:
                 "class/role/connected/valid/result",
                 dict(Counter(q[3][i][0] for q in rows if i in q[3])),
             )
-    require(
-        0 <= b - a <= 2 * MS
-        and int((RUN / "start.tick").read_text()) == tick + HZ // 4,
-        "origin",
-    )
-    rates = check_input(
-        tick + HZ // 4,
-        origin,
-        (RUN / "radio").read_text().splitlines(),
-        (RUN / "transport").read_text().splitlines(),
-    )
+    failures = []
+    print("HANDS origin bracket ms", (b - a) / MS)
+    if not (
+        0 <= b - a <= 2 * MS and int((RUN / "start.tick").read_text()) == tick + HZ // 4
+    ):
+        failures.append("origin")
+    try:
+        rates = check_input(
+            tick + HZ // 4,
+            origin,
+            (RUN / "radio").read_text().splitlines(),
+            (RUN / "transport").read_text().splitlines(),
+            failures,
+        )
+    except (ValueError, KeyError, IndexError, OSError, struct.error):
+        failures.append("unreadable transport; no input reference")
+        rates = {}
     pairs = Counter(
         q[2]
         for group in groups[1:8]
         for q in group
         if all(0 < i < 64 for i in q[2]) and q[2][0] != q[2][1]
     )
-    require(bool(pairs), "unresolved roles")
-    ids = pairs.most_common(1)[0][0]
-    failures = []
+    if not pairs:
+        failures.append("unresolved roles")
+    ids = pairs.most_common(1)[0][0] if pairs else (-1, -2)
+    for role, index in enumerate(ids, 1):
+        if not rates.get(role):
+            continue
+        last = max(rates[role])
+        tail = [
+            (t - last, d[index][0][2:])
+            for t, _, _, d in queries
+            if last <= t < 16000 and index in d
+        ]
+        valid = [t for t, status in tail if status == (1, 1, 200)]
+        expired = [t for t, status in tail if status == (1, 0, 201)]
+        print(
+            "HANDS role",
+            role,
+            "last valid/first expired query ms since last input",
+            round(valid[-1], 3) if valid else None,
+            round(expired[0], 3) if expired else None,
+        )
     for phase, group in enumerate(groups):
         try:
             phase_check(phase, group, ids, rates)
         except ValueError as exc:
-            failures.append((phase, str(exc)))
+            failures.append(f"phase {phase}: {exc}")
+    print("HANDS scoring failures", failures)
     require(not failures, str(failures))
