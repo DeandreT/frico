@@ -304,6 +304,63 @@ fn first_and_last_reports_keep_times_and_discard_private_text() {
 }
 
 #[test]
+fn gamescope_wayland_task_maps_native_client() {
+    let root = std::env::temp_dir().join(format!("frico-wl-{}", std::process::id()));
+    let dir = root.join("930");
+    fs::create_dir_all(&dir).unwrap();
+    let uid = dir.metadata().unwrap().uid();
+    let task = |comm: &str, state: char| {
+        fs::write(
+            dir.join("stat"),
+            format!("930 ({comm}) {state} {}900", "0 ".repeat(18)),
+        )
+        .unwrap();
+    };
+    task("gamescope-wl", 'S');
+    symlink("/usr/bin/gamescope", dir.join("exe")).unwrap();
+    let maps = dir.join("maps");
+    let mapped = "1000-2000 r-xp 00000000 00:01 1 /opt/steamvr/bin/linuxarm64/vrclient.so\n";
+    let live = || system::live(&root, uid).unwrap();
+    assert_eq!(live(), "???"); // Missing maps.
+    fs::create_dir(&maps).unwrap();
+    assert_eq!(live(), "???"); // Read error even for root.
+    fs::remove_dir(&maps).unwrap();
+    fs::write(&maps, mapped.replace("linuxarm64", "linux64")).unwrap();
+    assert_eq!(live(), "0??");
+    fs::write(&maps, mapped).unwrap();
+    assert_eq!(live(), "1??");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&maps)
+        .unwrap()
+        .set_len((2 << 20) + 1)
+        .unwrap();
+    assert_eq!(live(), "???");
+    fs::write(&maps, mapped).unwrap();
+    assert_eq!(system::live(&root, uid ^ 1).unwrap(), "???");
+    for state in ['Z', 'X'] {
+        task("gamescope-wl", state);
+        assert_eq!(live(), "???");
+    }
+    for comm in [
+        "gamescope-xwm",
+        "Xwayland",
+        "vrcompositor",
+        "x (gamescope) y",
+    ] {
+        task(comm, 'S');
+        assert_eq!(live(), "???");
+    }
+    task("gamescope-wl", 'R');
+    for exe in ["/usr/bin/Xwayland", "/other/gamescope"] {
+        fs::remove_file(dir.join("exe")).unwrap();
+        symlink(exe, dir.join("exe")).unwrap();
+        assert_eq!(live(), "???");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn live_generations_and_exact_native_client() {
     let root = std::env::temp_dir().join(format!("frico-generations-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

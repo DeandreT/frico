@@ -231,35 +231,39 @@ pub(super) fn live(root: &Path, uid: u32) -> Option<String> {
         let Some(stat) = read(&p.join("stat"), 4096) else {
             continue;
         };
-        if ![" (gamescope) ", " (vrcompositor) ", " (Xwayland) "]
-            .iter()
-            .any(|s| stat.contains(s))
-        {
-            continue;
-        }
-        let Some((_, tail)) = stat.rsplit_once(") ") else {
+        let Some((comm, tail)) = stat.split_once(" (").and_then(|(_, s)| s.rsplit_once(") "))
+        else {
             continue;
         };
         if tail.starts_with(['Z', 'X']) {
             continue;
         }
+        // wlserver_run renames the Gamescope process leader.
+        let name = match comm {
+            "gamescope-wl" | "gamescope" => "gamescope",
+            "vrcompositor" | "Xwayland" => comm,
+            _ => continue,
+        };
         let Ok(exe) = fs::read_link(p.join("exe")) else {
             continue;
         };
-        match exe.file_name().and_then(|s| s.to_str()) {
-            Some("Xwayland") if x.len() < 2 => {
+        if exe.file_name().and_then(|s| s.to_str()) != Some(name) {
+            continue;
+        }
+        match name {
+            "Xwayland" if x.len() < 2 => {
                 let ticks = tail.split_whitespace().nth(19)?.parse::<u64>().ok()?;
                 // SAFETY: sysconf takes a constant selector.
                 let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
                 x.push((ticks.checked_mul(1000)?.checked_div(hz)?, pid));
             }
-            Some("gamescope") => {
+            "gamescope" if exe == Path::new("/usr/bin/gamescope") => {
                 flags[0] = read(&p.join("maps"), 2 << 20).map(|maps| {
                     maps.lines()
                         .any(|l| l.ends_with(" /opt/steamvr/bin/linuxarm64/vrclient.so"))
                 })
             }
-            Some("vrcompositor") => {
+            "vrcompositor" => {
                 flags[1] = holds(&p.join("fd"), "card");
                 flags[2] = holds(&p.join("fd"), "renderD");
             }
