@@ -138,17 +138,16 @@ only an 800×600 output can use the native score directly.
 As the session user, obtain only `GAMESCOPE_WAYLAND_DISPLAY` from the
 user manager. Run a separate worker with one request outstanding:
 
-1. Stage the [typed client](../../full/seat-capture.md). Create a private
-   directory under `$XDG_RUNTIME_DIR` and a mode `0600` FIFO ending in
-   `.png`. Open it `O_RDWR | O_NONBLOCK` before running
-   `/usr/libexec/seat-capture "$fifo"` with the absolute FIFO path.
+1. Stage the [typed client and reader](../../full/seat-capture.md).
+   Use `seat_capture.capture(Path(os.environ["XDG_RUNTIME_DIR"]), 38)`
+   for a fresh private anonymous memory capture.
    Prior CLI samples used base capture despite the trailing `3`.
-2. Drain concurrently. Bound request dispatch and roundtrip to 8 guest
+2. Bound request dispatch and roundtrip to 8 guest
    seconds and allow 30 guest seconds for delivery on a monotonic clock.
    Require client success after the matching completion event.
    Read through the PNG `IEND` trailer with a 6,000,000-byte cap.
-   Distinguish no bytes, partial delivery and decode failure. Close the
-   descriptor and remove the FIFO and directory on every path.
+   Distinguish no bytes, partial delivery and decode failure. Leave
+   path retirement and descriptor cleanup to the reader on every path.
 3. Decode the title strip in memory, convert RGB or RGBA to BGRX without
    resizing and apply the same 347-point check. Keep only aggregate
    results. Record request and delivery times separately; neither gives
@@ -167,7 +166,7 @@ Use a fresh copy of the installed offline seat. Leave both nested and
 output dimensions at 1280×800. Keep the Steam client running, the normal
 login gate, headless Gamescope, two Xwaylands and `PerAppId`. Record the
 running arguments, X dimensions, compositor identity and natural focus.
-Do not set an app ID or request focus. Use the private type-3 FIFO procedure
+Do not set an app ID or request focus. Use the private type-3 memory procedure
 above. With libpng's simplified API, keep the input buffer alive through
 `png_image_finish_read`. Check every PNG's dimensions. Keep all pixel data
 in memory and report every failed, stale or unavailable observation.

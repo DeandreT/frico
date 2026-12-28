@@ -254,7 +254,7 @@ is inconclusive. Keep the shipped notification path intact.
 For the headless guest, compare the same two regions on the
 [typed full composition](seat-capture.md) as well as the window and
 pixmap. The former CLI procedure selected base capture even with a
-trailing `3`. Use a private FIFO and decode in guest memory. Keep only
+trailing `3`. Use the private memory capture and decode in guest memory. Keep only
 the region scores. Require at least 90 guest seconds of consecutive
 matching samples with unchanged client and primary helper.
 

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
-// One typed request. The supervising reader owns the FIFO and delivery deadline.
+// One typed request. The supervisor retains the anonymous output and deadline.
+#define _GNU_SOURCE
+#include <fcntl.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "gamescope-control-client-protocol.h"
 
@@ -22,8 +26,14 @@ static void display_info(void *data, struct gamescope_control *obj, const char *
 static void taken(void *data, struct gamescope_control *obj, const char *path)
 {
     // Gamescope broadcasts successful completions to all control bindings.
-    if (pending && !strcmp(path, pending))
-        complete = true;
+    if (!complete && pending && !strcmp(path, pending)) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) ||
+            dprintf(STDOUT_FILENO, "%lld%09ld\n", (long long)now.tv_sec, now.tv_nsec) < 0)
+            invalid = true;
+        else
+            complete = true;
+    }
 }
 
 static const struct gamescope_control_listener events = {
@@ -61,7 +71,8 @@ int main(int argc, char **argv)
     if (argc != 2 || !socket || !*socket || getenv("WAYLAND_SOCKET") ||
         argv[1][0] != '/' || strlen(argv[1]) < 5 ||
         strcmp(argv[1] + strlen(argv[1]) - 4, ".png") ||
-        lstat(argv[1], &st) || !S_ISFIFO(st.st_mode) ||
+        fstat(STDIN_FILENO, &st) || !S_ISREG(st.st_mode) || st.st_nlink || st.st_size ||
+        fcntl(STDIN_FILENO, F_GET_SEALS) < 0 ||
         st.st_uid != geteuid() || (st.st_mode & 0777) != 0600)
         return 1;
 
@@ -76,6 +87,12 @@ int main(int argc, char **argv)
         wl_display_roundtrip(display) < 0 || invalid)
         return 1;
 
+    // Keep this descriptor dedicated until exit. A detached compositor writer
+    // which already opened it can finish without a pipe reader or SIGPIPE.
+    char target[64];
+    snprintf(target, sizeof target, "/proc/%ld/fd/0", (long)getpid());
+    if (symlink(target, argv[1]))
+        return 1;
     pending = argv[1];
     gamescope_control_take_screenshot(control, pending,
                                       GAMESCOPE_CONTROL_SCREENSHOT_TYPE_FULL_COMPOSITION, 0);

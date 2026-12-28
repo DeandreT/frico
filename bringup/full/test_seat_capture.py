@@ -4,6 +4,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import select
 import shlex
 import socket
 import stat
@@ -47,6 +48,33 @@ PNG = (
     + chunk(b"IEND", b"")
 )
 
+# Separate writer with the default SIGPIPE disposition. The peer releases it
+# only after the requester's connection closes, just as a detached write can
+# outlive a Wayland resource. Bound even a blocking open or write.
+LATE = """
+import os, signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGPIPE})
+signal.alarm(5)
+path, case = sys.argv[1:]
+if case == "active":
+    out = open(path, "wb", buffering=0)
+    out.write(b"partial")
+print("ready", flush=True)
+assert sys.stdin.readline() == "finish\\n"
+assert not os.path.exists(os.path.dirname(path))
+if case == "active":
+    assert out.write(bytes(262144)) == 262144
+    out.close()
+else:
+    try:
+        open(path, "wb")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("late open succeeded")
+"""
+
 
 class Wire(unittest.TestCase):
     def setUp(self):
@@ -65,6 +93,7 @@ class Wire(unittest.TestCase):
         )
         os.environ.pop("WAYLAND_SOCKET", None)
         self.paths = []
+        self.writer = None
 
     def serve(self, case):
         private = case == "legacy"
@@ -107,14 +136,26 @@ class Wire(unittest.TestCase):
                     (length,) = struct.unpack("=I", payload[:4])
                     path = Path(os.fsdecode(payload[4 : 3 + length]))
                     self.assertEqual(payload, string(path) + word(3) + word(0))
-                    self.assertEqual(path.parent.parent, self.runtime)
+                    self.assertEqual(path.parent.parent.parent, self.runtime)
                     self.assertEqual(path.name, "frame.png")
                     self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
-                    self.assertEqual(path.lstat().st_mode, stat.S_IFIFO | 0o600)
+                    self.assertTrue(path.is_symlink())
+                    self.assertRegex(str(path.readlink()), r"^/proc/[1-9]\d*/fd/0$")
+                    info = path.stat()
+                    self.assertEqual(info.st_mode, stat.S_IFREG | 0o600)
+                    self.assertEqual((info.st_nlink, info.st_size), (0, 0))
                     self.assertNotIn(path, self.paths)
                     self.paths.append(path)
                     if case == "disconnect":
                         break
+                    if case in ("late", "active"):
+                        self.writer = subprocess.Popen(
+                            [sys.executable, "-c", LATE, path, case],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                        )
+                        self.assertTrue(select.select([self.writer.stdout], [], [], 3)[0])
+                        self.assertEqual(self.writer.stdout.readline(), "ready\n")
+                        continue
                     with path.open("wb") as writer:
                         if case != "empty":
                             writer.write(PNG[:-1] if case == "partial" else PNG)
@@ -123,6 +164,37 @@ class Wire(unittest.TestCase):
                         if case != "wrong":
                             conn.sendall(message(control, 2, string(path)))
         self.assertEqual(requests, int(case not in ("missing", "old", "stall")))
+
+    @unittest.skipUnless(os.getenv("SEAT_CAPTURE_CLIENT"), "supply built client")
+    def test_abandoned_writer(self):
+        client = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
+        for case, count in (("late", 0), ("active", 7)):
+            with self.subTest(case=case), patch.object(capture, "CLIENT", client):
+                self.writer = None
+                worker = self.pool.submit(self.serve, case)
+                reports = []
+                try:
+                    with self.assertRaises(TimeoutError) as expired:
+                        capture.capture(self.runtime, 1, report=reports.append)
+                    self.assertEqual(expired.exception.args, ("composition", count))
+                    (info,) = reports
+                    self.assertEqual(info["outcome"], "timeout")
+                    self.assertTrue(info["forced"])
+                    self.assertLess(info["returncode"], 0)
+                    self.assertIsNone(info["completion"])
+                    self.assertEqual(info["bytes"], count)
+                    self.assertEqual(info["first"] is None, case == "late")
+                    self.assertLessEqual(info["exit"], info["cleanup"])
+                    worker.result(timeout=6)
+                    self.assertEqual(list(self.runtime.iterdir()), [])
+                    self.assertIsNone(self.writer.poll())
+                    self.writer.communicate("finish\n", timeout=3)
+                    self.assertEqual(self.writer.returncode, 0)
+                    self.assertEqual(list(self.runtime.iterdir()), [])
+                finally:
+                    if self.writer and self.writer.poll() is None:
+                        self.writer.kill()
+                        self.writer.communicate(timeout=3)
 
     @unittest.skipUnless(os.getenv("SEAT_CAPTURE_CLIENT"), "supply built client")
     def test_typed(self):
@@ -137,7 +209,16 @@ class Wire(unittest.TestCase):
                     worker = self.pool.submit(self.serve, case)
                     try:
                         if case == "ok":
-                            self.assertEqual(capture.capture(self.runtime, 3), PNG)
+                            reports = []
+                            data = capture.capture(self.runtime, 3, report=reports.append)
+                            self.assertEqual(data, PNG)
+                            (info,) = reports
+                            self.assertEqual(info["outcome"], "ok")
+                            self.assertEqual(info["returncode"], 0)
+                            self.assertFalse(info["forced"])
+                            self.assertEqual(info["bytes"], len(PNG))
+                            times = [info[k] for k in ("request", "completion", "exit", "cleanup")]
+                            self.assertEqual(times, sorted(times))
                         elif case in ("wrong", "silent", "stall"):
                             with self.assertRaises(TimeoutError):
                                 capture.capture(self.runtime, 1)
@@ -147,11 +228,17 @@ class Wire(unittest.TestCase):
                     finally:
                         worker.result(timeout=6)
                         self.assertEqual(list(self.runtime.iterdir()), [])
+            reports = []
             with (
                 patch.dict(os.environ, GAMESCOPE_WAYLAND_DISPLAY=""),
                 self.assertRaises(RuntimeError),
             ):
-                capture.capture(self.runtime, 3)
+                capture.capture(self.runtime, 3, report=reports.append)
+            (info,) = reports
+            self.assertEqual(info["outcome"], "failed")
+            self.assertNotEqual(info["returncode"], 0)
+            self.assertIsNone(info["completion"])
+            self.assertIsNone(info["first"])
             self.assertEqual(list(self.runtime.iterdir()), [])
 
     @unittest.skipUnless(os.getenv("SEAT_LEGACY_CTL"), "optional pinned CLI comparison")
@@ -169,7 +256,7 @@ class Wire(unittest.TestCase):
                 capture.validate(data)
 
     def test_limit(self):
-        writer = [sys.executable, "-c", f"import sys; open(sys.argv[1], 'wb').write({PNG!r})"]
+        writer = [sys.executable, "-c", f"import os; os.write(0, {PNG!r})"]
         with (
             patch.object(capture, "CLIENT", writer),
             patch.object(capture, "LIMIT", len(PNG) - 1),
