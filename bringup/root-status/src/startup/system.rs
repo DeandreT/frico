@@ -217,6 +217,7 @@ fn holds(dir: &Path, prefix: &str) -> Option<bool> {
 pub(super) fn live(root: &Path, uid: u32) -> Option<String> {
     let mut x = Vec::new();
     let mut flags = [None; 3];
+    let mut gamescope_seen = false;
     for (i, entry) in fs::read_dir(root).ok()?.enumerate() {
         if i >= 4096 {
             return None;
@@ -258,10 +259,18 @@ pub(super) fn live(root: &Path, uid: u32) -> Option<String> {
                 x.push((ticks.checked_mul(1000)?.checked_div(hz)?, pid));
             }
             "gamescope" if exe == Path::new("/usr/bin/gamescope") => {
-                flags[0] = read(&p.join("maps"), 2 << 20).map(|maps| {
-                    maps.lines()
-                        .any(|l| l.ends_with(" /opt/steamvr/bin/linuxarm64/vrclient.so"))
-                })
+                // V1 cannot attribute the mapping to one of several leaders.
+                if gamescope_seen {
+                    flags[0] = None;
+                    continue;
+                }
+                gamescope_seen = true;
+                flags[0] = read(&p.join("maps"), 2 << 20)
+                    .filter(|maps| !maps.is_empty())
+                    .map(|maps| {
+                        maps.lines()
+                            .any(|l| l.ends_with(" /opt/steamvr/bin/linuxarm64/vrclient.so"))
+                    });
             }
             "vrcompositor" => {
                 flags[1] = holds(&p.join("fd"), "card");

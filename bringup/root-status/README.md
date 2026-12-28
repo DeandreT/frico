@@ -488,9 +488,11 @@ later samples show a different process or successful startup.
   `msm_dpu` device nodes without opening them. Compare with the compositor's
   open descriptor flags and Gamescope's native `vrclient.so` mapping.
   The system probe checks UID 1000 and `/usr/bin/gamescope` under both
-  `gamescope` and the Wayland loop's `gamescope-wl` task name. A readable
-  maps snapshot without the native path gives `false`; no matching live
-  process or an unreadable or oversized snapshot leaves the flag unknown.
+  `gamescope` and the Wayland loop's `gamescope-wl` task name. With exactly
+  one qualifying live Gamescope leader and a nonempty, readable maps snapshot
+  within the size limit, the flag is `true` if the native path appears and
+  `false` otherwise. No qualifying leader, multiple qualifying leaders, or an
+  empty, unreadable or oversized maps snapshot leaves the flag unknown.
   Access and open descriptors do not establish DRM master or acquisition.
   Compare up to two live Xwayland PIDs and start times (boot ms) with Steam
   failures. `shm`, `home`, `tmp` and `var` report filesystem type, available
