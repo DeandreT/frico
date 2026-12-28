@@ -14,6 +14,8 @@ from seat_welcome import Attributes, Sequence, Surfaces, clock, log, score
 from welcome_observer import Trial, check, run
 
 MARKER = "frico.settled=once"
+MISMATCH = "frico.mismatch=once"
+Frame = tuple[bytes | None, ...]
 LIMIT = 6_000_000
 END = b"\0\0\0\0IEND\xaeB`\x82"
 
@@ -120,8 +122,59 @@ def composition() -> tuple[bytes, ...]:
             os.close(fd)
 
 
+class Comparison:
+    """Whole paired appearances in this generation; request budget across the boot."""
+
+    def __init__(self, cutoff: float) -> None:
+        self.cutoff = cutoff
+        self.generation = 0
+        self.history: set[Frame] = set()
+        self.requested: set[Frame] = set()
+        self.next_request = 0.0
+
+    def eligible(
+        self, generation: int, frame: Frame, statuses: list[str], now: float
+    ) -> bool:
+        if generation != self.generation:
+            self.history.clear()
+            self.generation = generation
+        if any(s not in ("match", "different") for s in statuses):
+            return False
+        self.history.add(frame)
+        if (
+            statuses != ["match", "different"] * 2
+            or len(self.requested) >= 2
+            or frame in self.requested
+            or now < self.next_request
+            # Allow a bracket, a first strict sample and a full interval.
+            or now + 30 + 30 + 90 > self.cutoff
+        ):
+            return False
+        self.requested.add(frame)
+        return True
+
+    def classify(
+        self,
+        frames: list[Frame],
+        after: list[Frame],
+        composed: tuple[bytes, ...] | None,
+        start: float,
+        end: float,
+    ) -> str:
+        if composed is None or end - start > 30 or end > self.cutoff:
+            return "incomplete"
+        if any(v is None for frame in after for v in frame):
+            return "incomplete"
+        if after != frames:
+            return "changed"
+        if composed == frames[0]:
+            return "current"
+        return "prior" if composed in self.history else "different"
+
+
 class Settled(Surfaces):
     settled = True
+    comparison: Comparison | None = None
 
     def __init__(self) -> None:
         super().__init__()
@@ -188,6 +241,7 @@ class Settled(Surfaces):
             seq.reset("configure")
             return 0
         seq.bind(found[0])
+        start = clock() if self.comparison else 0
         frames = self.drawables(conn, win)
         if self.barrier("images"):
             seq.reset("configure-during-read")
@@ -208,11 +262,28 @@ class Settled(Surfaces):
             ):
                 seq.previous[i].add(value)
         matches = [status == "match" for status in statuses]
-        if window != pixmap or not all(matches):
+        probe = self.comparison
+        diagnostic = (
+            probe is not None
+            and window == pixmap
+            and probe.eligible(seq.generation, window, statuses, clock())
+        )
+        if diagnostic:
+            assert probe is not None
+            # A mismatch breaks strict continuity even if the transfer fails.
+            seq.sample(frames, clock())
+            log("mismatch-request", seq.generation)
+            try:
+                composed = composition()
+            except (RuntimeError, OSError):
+                composed = None
+            probe.next_request = clock() + 30
+        elif window != pixmap or not all(matches):
             log("composition-skipped", *matches, "paired", window == pixmap)
             return seq.sample(frames, clock())
-        log("composition-request", seq.generation)
-        composed = composition()
+        else:
+            log("composition-request", seq.generation)
+            composed = composition()
         same = self.candidates() == [self.watched]
         valid = self.geometry(conn, win)
         changed = self.barrier("composition")
@@ -223,6 +294,26 @@ class Settled(Surfaces):
             return 0
         after = self.drawables(conn, win)
         changed = self.barrier("post-read")
+        if diagnostic:
+            assert probe is not None
+            if changed:
+                seq.reset("configure-during-post-read")
+                return 0
+            # A clean post-read can also disprove freshness on the next strict read.
+            paired = True
+            for i, value in enumerate(after[0]):
+                if value == after[1][i] and score(value, seq.targets[i])[0] in (
+                    "match",
+                    "different",
+                ):
+                    seq.previous[i].add(value)
+                else:
+                    paired = False
+            label = probe.classify(frames, after, composed, start, clock())
+            if paired:
+                probe.history.add(after[0])
+            print("MISMATCH", label, flush=True)
+            return 0
         check(frames == after, "post-region-drift")
         if changed:
             seq.reset("configure-during-post-read")
@@ -243,7 +334,15 @@ def main() -> int:
         "mode",
     )
     if os.getuid() == 0:
-        return run(Passive(), MARKER)
+        trial = Passive()
+        if MISMATCH in markers:
+            trial.roles = set()
+        result = run(trial, MARKER)
+        if trial.roles is not None:
+            log("prelogin-labels", *sorted(trial.roles or {"none-observed"}))
+        return result
+    if MISMATCH in markers:
+        Settled.comparison = Comparison(float(os.environ["SEAT_MISMATCH_UNTIL"]))
     return visual.main(Settled)
 
 

@@ -411,7 +411,15 @@ def verify_binary(name: str, digest: str) -> None:
         )
 
 
-def markers() -> list[int]:
+ROLES = {
+    b"/oobe/1": "welcome",
+    b"/oobe/1/language": "language",
+    b"/oobe/1/timezone": "timezone",
+    b"/oobe/1/network": "network",
+}
+
+
+def markers(roles: set[str] | None = None) -> list[int]:
     # Empty home, no relaunch. Only fixed event counters leave this function.
     counts = [0, 0, 0]
     for name in (
@@ -437,11 +445,20 @@ def markers() -> list[int]:
                 # A mention is only corroboration; assets and diagnostic
                 # messages can contain paths without navigating to them.
                 counts[2] += int(bool(re.search(rb"/oobe/1(?:[/\s\"']|$)", line)))
+                if roles is not None and b"BViewingPreLoginRoute" in line:
+                    # Only complete fixed-form console records. Never emit the line.
+                    hit = re.fullmatch(
+                        rb"(?:\[[0-9:. -]{1,32}\] )?BViewingPreLoginRoute (/oobe/1(?:/[a-z]+)?)\r?\n",
+                        line,
+                    )
+                    if hit and hit[1] in ROLES:
+                        roles.add(ROLES[hit[1]])
     return counts
 
 
 class Trial:
     settled = False
+    roles: set[str] | None = None
     original = None
     main = helper = pair = visual = None
     group = ""
@@ -533,7 +550,9 @@ class Trial:
         check(self.pair in (None, both), "pair-changed")
         if both:
             self.pair = both
-        created, paint, mentions = markers()
+        created, paint, mentions = (
+            markers(self.roles) if self.roles is not None else markers()
+        )
         try:
             software = verify_helper(selected, generation[0], self.group)
         except (OSError, RuntimeError, IndexError, ValueError):
@@ -604,8 +623,10 @@ class Trial:
         if not display:
             raise RuntimeError("wayland")
         script = "seat_settled.py" if self.settled else "seat_welcome.py"
+        cutoff = min(clock() + 760, 2100) if self.roles is not None else None
+        extra = [f"SEAT_MISMATCH_UNTIL={cutoff}"] if cutoff is not None else []
         self.visual = sp.Popen(
-            [*USER, display[0], "python3", "-Bu", "/usr/libexec/" + script],
+            [*USER, display[0], *extra, "python3", "-Bu", "/usr/libexec/" + script],
             stdin=sp.PIPE,
             stdout=sp.PIPE,
             stderr=sp.DEVNULL,
@@ -620,10 +641,27 @@ class Trial:
             check(self.live(), "pre-capture")
             self.visual.stdin.write("sample\n")
             self.visual.stdin.flush()
+            diagnostic = None
             for row in self.visual.stdout:
+                if row.startswith("MISMATCH "):
+                    _, label = row.split()
+                    check(
+                        cutoff is not None
+                        and diagnostic is None
+                        and label
+                        in {"current", "prior", "different", "changed", "incomplete"},
+                        "diagnostic",
+                    )
+                    diagnostic = label
+                    continue
                 if row.startswith("INTERVAL "):
                     _, duration, number = row.split()
                     seconds = float(duration)
+                    if diagnostic:
+                        check(
+                            seconds == 0 and int(number) == generation,
+                            "diagnostic-credit",
+                        )
                     if self.settled and int(number) != generation:
                         check(
                             int(number) == generation + 1 and seconds == 0,
@@ -644,6 +682,8 @@ class Trial:
                 seat(original)
             log("interval", round(seconds, 3), "generation", generation)
             check(clock() <= deadline, "visual-deadline")
+            if diagnostic:
+                log("mismatch-result", generation, diagnostic)
             if self.visual_verdict(seconds, generation, deadline):
                 seat(original)
                 screens()
