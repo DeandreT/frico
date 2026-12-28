@@ -55,7 +55,7 @@ class TransferCliTests(unittest.TestCase):
         self.assertIn("--feed-only", result.stdout)
         self.assertIn("--login-samples COUNT", result.stdout)
         self.assertIn("--return-on-unavailable", result.stdout)
-        for name in ("--steamvr", "--vkd3d", "--audio", "--hands"):
+        for name in ("--steamvr", "--platform", "--vkd3d", "--audio", "--hands"):
             self.assertIn(name, result.stdout)
         self.assertNotIn("--pair", result.stdout)
 
@@ -383,6 +383,8 @@ class RootAcmTests(RootAcmFixture):
             "--vkd3d",
             "--hands",
         )
+        if case in ("complete", "incomplete"):
+            args.append("--platform")
         if samples is not None:
             args.extend(["--login-samples", str(samples)])
         elapsed: list[int] = []
@@ -439,6 +441,17 @@ class RootAcmTests(RootAcmFixture):
                     else b" unavailable ???????"
                 )
             )
+            if case in ("complete", "incomplete"):
+                self.reply(
+                    b"FRICO_PLATFORM_V1 "
+                    + self.token(b"PLATFORM")
+                    + b" virt virt virt virt "
+                    + (
+                        b"tail 0 0 0 ? ? ?"
+                        if case == "complete"
+                        else b"unavailable ? ? ? ? ? ?"
+                    )
+                )
             self.reply(
                 b"FRICO_TURNIP_V1 "
                 + self.token(b"TURNIP")
@@ -531,7 +544,7 @@ class RootAcmTests(RootAcmFixture):
             self.assertIn("login 2", output.getvalue())
         if returned and case != "complete":
             missing = (
-                "steamvr, turnip, vkd3d, hands"
+                "steamvr, platform, turnip, vkd3d, hands"
                 if case == "incomplete"
                 else "steamvr, vkd3d, hands"
             )

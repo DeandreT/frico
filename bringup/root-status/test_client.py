@@ -32,6 +32,7 @@ def exercise_pty(trial: bool) -> None:
         assert client.status(0, 3) == "degraded"
     os.write(0, b"FRICO_OS_PANEL 1234567890abcdef extra\n")
     assert client.panel(0)["journal"] == "tail"
+    assert client.platform(0)["first"]["writer"] == "vrserver"
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
     assert client.panel(0)["dsi_enabled"] is False
@@ -289,6 +290,54 @@ class ClientTests(unittest.TestCase):
                     if proc.poll() is None:
                         proc.kill()
                         proc.communicate()
+
+    def test_platform(self) -> None:
+        def read(payload: str) -> dict:
+            with patch.object(client, "_query", return_value=payload) as query:
+                result = client.platform(7)
+                query.assert_called_once_with(7, 8, False, b"PLATFORM", strict=True)
+                return result
+
+        base = "phoenix/sm8250 pico4 unavailable empty "
+        good = base + "tail 4 1 2 other/virt 1/other/unknown 3/virt/vrserver"
+        self.assertEqual(read(good)["proc"]["compatible"], ["phoenix", "sm8250"])
+        self.assertEqual(read(base + "limited 512 0 0 ? ? ?")["matches"], 0)
+        self.assertIsNone(read(base + "unavailable ? ? ? ? ? ?")["matches"])
+        for bad in (
+            good + " extra",
+            good[:-1],
+            good.replace("pico4", "private"),
+            good.replace("phoenix", "empty"),
+            good.replace("tail", "limited"),
+            good.replace("4 1", "2 1"),
+            good.replace("1/other", "4/other"),
+            good.replace("3/virt", "3/kona"),
+            good.replace("1 2", "1 1"),
+            good.replace("other/virt", "virt/other"),
+            base + "tail 0 0 0 ? ? private",
+        ):
+            with self.assertRaisesRegex(ValueError, "^invalid platform evidence$"):
+                read(bad)
+
+    def test_platform_framing(self) -> None:
+        for token, extra in ((b"b" * 16, b""), (b"a" * 16, b"unexpected\n")):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(
+                    b"FRICO_PLATFORM_V1 "
+                    + token
+                    + b" virt virt virt virt tail 0 0 0 ? ? ?\n"
+                    + extra
+                )
+                with self.assertRaises(ValueError):
+                    client.platform(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_PLATFORM aaaaaaaaaaaaaaaa\n"
+                )
 
     def test_panel_strict_framing(self) -> None:
         host, guest = socket.socketpair()

@@ -741,6 +741,101 @@ class SteamVR(TypedDict):
     ipc_307: bool | None
 
 
+_PLATFORM = frozenset(
+    [
+        "phoenix",
+        "pico4",
+        "sm8250",
+        "sm8650",
+        "kona-mtp",
+        "kona",
+        "deckard",
+        "virt",
+        "bare8250",
+        "bare8650",
+        "other",
+    ]
+)
+
+
+def platform(fd: int) -> dict:
+    """Independent responder views and bounded service stdout endpoints."""
+    fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
+    invalid = "invalid platform evidence"
+    if len(fields) != 11:
+        raise ValueError(invalid)
+
+    def tree(compatible: str, model: str) -> dict:
+        special = {"empty", "malformed", "unavailable"}
+        values = compatible.split("/")
+        if model not in _PLATFORM | special or (
+            compatible not in special
+            and (len(values) > 8 or not set(values) <= _PLATFORM)
+        ):
+            raise ValueError(invalid)
+        return {"compatible": values, "model": model}
+
+    def number(value: str, limit: int) -> int:
+        if not re.fullmatch("0|[1-9][0-9]{0,19}", value) or int(value) > limit:
+            raise ValueError(invalid)
+        return int(value)
+
+    proc, sysfs = tree(*fields[:2]), tree(*fields[2:4])
+    scope, total, skipped, hits, kinds, first, last = fields[4:]
+    result = {
+        "proc": proc,
+        "sysfs": sysfs,
+        "coverage": scope,
+        "rows": None,
+        "skipped": None,
+        "matches": None,
+        "classes": None,
+        "first": None,
+        "last": None,
+    }
+    if scope == "unavailable" and fields[5:] == ["?"] * 6:
+        return result
+    rows = number(total, 512)
+    lost = number(skipped, rows)
+    count = number(hits, rows - lost)
+    if scope != ("limited" if rows == 512 else "tail"):
+        raise ValueError(invalid)
+    result.update(rows=rows, skipped=lost, matches=count, classes=[])
+    if not count:
+        if (kinds, first, last) != ("?", "?", "?"):
+            raise ValueError(invalid)
+        return result
+    classes = kinds.split("/")
+    if classes != sorted(set(classes)) or not set(classes) <= _PLATFORM | {
+        "empty",
+        "malformed",
+    }:
+        raise ValueError(invalid)
+
+    def event(word: str) -> dict:
+        parts = word.split("/")
+        if (
+            len(parts) != 3
+            or parts[1] not in classes
+            or parts[2] not in ("vrstartup", "vrserver", "vrcompositor", "unknown")
+        ):
+            raise ValueError(invalid)
+        us = number(parts[0], 2**64 - 1)
+        if not us:
+            raise ValueError(invalid)
+        return {"monotonic_us": us, "class": parts[1], "writer": parts[2]}
+
+    a, b = event(first), event(last)
+    if (
+        a["monotonic_us"] > b["monotonic_us"]
+        or (count == 1 and a != b)
+        or len(set(classes) - {a["class"], b["class"]}) > max(0, count - 2)
+    ):
+        raise ValueError(invalid)
+    result.update(classes=classes, first=a, last=b)
+    return result
+
+
 def steamvr(fd: int, timeout: float = 8, *, strict: bool = False) -> SteamVR:
     """Reported markers only. A null flag means unknown across possibly mixed attempts."""
     data = _query(fd, timeout, False, b"STEAMVR", strict=strict)
@@ -1055,6 +1150,7 @@ if __name__ == "__main__":
     parser.add_argument("--power", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
+    parser.add_argument("--platform", action="store_true")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
@@ -1068,7 +1164,7 @@ if __name__ == "__main__":
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        strict = args.display or args.sharp_panel or args.dxvk
+        strict = args.display or args.sharp_panel or args.dxvk or args.platform
         state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
         if args.login or args.display:
@@ -1085,6 +1181,8 @@ if __name__ == "__main__":
             print(json.dumps(services(fd)), flush=True)
         if args.steamvr:
             print(json.dumps(steamvr(fd)), flush=True)
+        if args.platform:
+            print(json.dumps(platform(fd)), flush=True)
         if args.turnip:
             print(json.dumps(turnip(fd)), flush=True)
         if args.vkd3d:

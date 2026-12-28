@@ -105,6 +105,9 @@ fn session(trial: bool) {
         },
         || "300 ok limited imu-request/10/10 pose-thread/20/240".into(),
         || "200 203 0 tail 120/130/read 125/135/error ? ?".into(),
+        || {
+            "phoenix/sm8250 pico4 unavailable unavailable tail 3 0 1 phoenix 88/phoenix/vrserver 88/phoenix/vrserver".into()
+        },
     );
     assert!(client.wait().unwrap().success());
     assert_eq!(graphics_queries, 3);

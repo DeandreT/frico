@@ -246,6 +246,11 @@ def main(argv: list[str] | None = None) -> int:
         help="sample early VR and Steam evidence during --display windows",
     )
     parser.add_argument(
+        "--platform",
+        action="store_true",
+        help="classify platform evidence after --steamvr",
+    )
+    parser.add_argument(
         "--tracking",
         action="store_true",
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
@@ -266,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     strict = args.return_on_unavailable
+    if args.platform and (not args.steamvr or not hasattr(client, "platform")):
+        parser.error("--platform requires --steamvr and the matching client")
     if strict and not (
         args.reboot_bootloader
         and (
@@ -340,7 +347,11 @@ def main(argv: list[str] | None = None) -> int:
     incomplete: list[str] = []
     options = (
         {"strict": True}
-        if strict or args.direct or args.display or args.capture_ufs is not None
+        if strict
+        or args.direct
+        or args.display
+        or args.platform
+        or args.capture_ufs is not None
         else {}
     )
 
@@ -557,6 +568,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(markers), flush=True)
                     if markers["scope"] == "unavailable":
                         unavailable(stage, "SteamVR journal query unavailable")
+                if args.platform:
+                    stage = "platform"
+                    evidence = client.platform(fd)
+                    print(stage, json.dumps(evidence), flush=True)
+                    if evidence["coverage"] == "unavailable":
+                        unavailable(stage, "platform journal query unavailable")
                 if args.turnip:
                     stage = "turnip"
                     graphics = client.turnip(fd, **options)
