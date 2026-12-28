@@ -280,6 +280,41 @@ receipt. Interrupted writes have no required durable prefix. These checks
 use a private synthetic disk and cannot establish physical power loss
 behavior, cooling or battery accuracy.
 
+## Guarded installation and boot-only return
+
+Use the `wire-fixture` receiver and Debian kernel tree described below.
+Keep `TMPDIR` and `WORK` on private reflink-capable storage. First run
+`python3 -B -m unittest test_guarded_wire_guest` with `bringup/install`
+on the packer Python path, `WIRE_KERNEL` set to the absolute kernel tree
+and `WIRE_INIT` to the absolute receiver. This uses a generated 64 MiB
+state and dummy paired boot. The installed init is never executed here.
+
+For the integrated comparison, stage separate read-only copies of a fresh
+16 GiB guarded pair and root. Verify the copies against independently
+held hashes. Use the original specification pin from that handoff.
+
+```sh
+python3 -B bringup/install/guarded_wire_guest.py --work "$WORK" \
+  --kernel "$WIRE_KERNEL" --init "$WIRE_INIT" --media "$MEDIA" \
+  --root "$ROOT" --state-spec-sha256 "$STATE_SPEC_SHA256"
+```
+
+Three fresh receiver boots share one generated disk. The first stages
+userdata, so omit the separate state-only run for this pair. Each operation
+uses a new key. The host waits for authenticated readback, acknowledgment
+and poweroff before using the completed plan digest. A Fastboot transfer
+cannot supply this evidence. Data counts exclude the specification and
+return context. Payload bytes include only transmitted chunks, including
+the actual length of a partial final chunk. Guest elapsed time runs from
+launch through exit; the overall time also covers planning and comparisons.
+
+The synthetic capture includes the full 96 MiB boot, recovery, dtbo and
+vbmeta. After each shutdown the host checks the entire staged prefix,
+guard, nonzero 1 MiB tail, companions, GPT and expected boot bytes. The
+paired image must retain the original padding. Return restores the full
+synthetic boot. This exercises the guest NVMe and virtual console paths;
+it cannot establish physical storage, USB or Android startup behavior.
+
 ## Full-size RAM installer wire
 
 Use the `wire-fixture` binary above with a fresh ordinary `storage.prepare`
