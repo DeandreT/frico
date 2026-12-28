@@ -38,6 +38,9 @@ cleanup() {
 trap cleanup EXIT
 echo "Using disposable scratch directory: ${TMPD}"
 
+cc -std=c11 -Wall -Wextra -Werror "${SCRIPT_DIR}/test_proof_kms.c" -o "${TMPD}/test-proof-kms"
+"${TMPD}/test-proof-kms"
+
 # Only the explicit CPU ICD manifest is visible. An absent manifest stays absent.
 run_with_icd() {
     local manifest="$1" binary="$2"

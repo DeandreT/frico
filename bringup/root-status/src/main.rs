@@ -209,9 +209,9 @@ fn serve(
             {
                 match op {
                     #[cfg(feature = "display-test")]
-                    "FRICO_OS_DIRECT" => {
+                    "FRICO_OS_DIRECT2" => {
                         pending = None;
-                        writeln!(tty, "FRICO_DIRECT_V1 {id} {}", direct::snapshot())?;
+                        writeln!(tty, "FRICO_DIRECT2_V1 {id} {}", direct::snapshot())?;
                     }
                     "FRICO_OS_PLATFORM" => {
                         pending = None;

@@ -39,6 +39,14 @@ fn session(trial: bool) {
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
         .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
+        .env(
+            "FRICO_TEST_DIRECT2",
+            if cfg!(feature = "display-test") {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .stdin(host)
         .spawn()
         .unwrap();

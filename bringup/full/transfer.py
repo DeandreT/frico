@@ -126,19 +126,39 @@ def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
             termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
+_KMS = (
+    "unchecked",
+    "verified",
+    "unavailable",
+    "route",
+    "inactive",
+    "geometry",
+    "timing",
+    "no-primary",
+    "ambiguous",
+    "no-framebuffer",
+    "destination",
+    "no-mode",
+    "refresh",
+)
+
+
 def _direct(payload: str) -> dict[str, object]:
     state, *parts = payload.split(" ")
     if state in ("pending", "timeout", "unavailable") and not parts:
         return {"state": state}
-    stage, reason, vk, hz, ack, kms, release = parts
+    stage, reason, vk, hz, ack, kms, release, legacy = parts
     if (
         state not in ("passed", "failed", "pending", "timeout")
         or not re.fullmatch(
-            r"(?:[0-9]|10) (?:[0-9]|1[01]) (?:\?|0|-?[1-9][0-9]{0,9}) (?:0|90) [0-3] [0-2] [0-3]",
+            r"(?:[0-9]|10) (?:[0-9]|1[01]) (?:\?|0|-?[1-9][0-9]{0,9}) (?:0|90) [0-3] (?:[0-9]|1[0-2]) [0-3] [0-2]",
             " ".join(parts),
         )
         or (vk != "?" and not -(2**31) <= int(vk) < 2**31)
-        or (reason == "1" and " ".join(parts) != "10 1 ? 90 3 1 2")
+        or (kms == "0" and legacy != "0")
+        or (legacy == "0" and kms not in ("0", "2", "3"))
+        or (reason == "9" and (stage != "6" or int(kms) < 2 or ack not in ("1", "3")))
+        or (reason == "1" and " ".join(parts[:-1]) != "10 1 ? 90 3 1 2")
         or (state == "passed" and reason != "1")
         or (state == "failed" and int(reason) < 2)
     ):
@@ -151,6 +171,8 @@ def _direct(payload: str) -> dict[str, object]:
         "hz": int(hz),
         "ack": int(ack),
         "kms": int(kms),
+        "kms_result": _KMS[int(kms)],
+        "legacy_fb": (None, False, True)[int(legacy)],
         "release": int(release),
     }
 
@@ -161,7 +183,7 @@ def observe_direct(fd: int) -> bool:
     previous = None
     sampled = False
     while True:
-        report = _direct(client._query(fd, 6, False, b"DIRECT", strict=True))
+        report = _direct(client._query(fd, 6, False, b"DIRECT2", strict=True))
         if previous != report:
             print("direct", json.dumps(report), flush=True)
             previous = report
