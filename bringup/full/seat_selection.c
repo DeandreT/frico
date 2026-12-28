@@ -3,6 +3,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/Xcomposite.h>
+#include <errno.h>
 #include <linux/input.h>
 #include <png.h>
 #include <poll.h>
@@ -20,19 +21,35 @@ static Window root, target;
 static int pad;
 extern bool selection(void);
 
+// Emit before calls that can block or terminate in Xlib. stdout is unbuffered.
+static void stage(const char *name) {
+    printf("STAGE %s\n", name);
+}
+
 static bool focused(void) {
     Window focus, r, parent, child, *children;
     int revert, x, y, wx, wy;
     unsigned count, mask;
     XEvent event;
     XWindowAttributes a;
+    stage("focus-history");
     XSync(d, False);
-    if (XCheckTypedWindowEvent(d, target, FocusOut, &event) ||
-        XCheckTypedWindowEvent(d, target, UnmapNotify, &event) ||
-        !XGetInputFocus(d, &focus, &revert) || focus != target ||
-        !XGetWindowAttributes(d, target, &a) || a.map_state != IsViewable ||
-        a.x || a.y || a.border_width || a.width != W || a.height != H ||
-        !XQueryTree(d, root, &r, &parent, &children, &count))
+    if (XCheckTypedWindowEvent(d, target, FocusOut, &event)) {
+        printf("focus-out mode=%d detail=%d\n", event.xfocus.mode, event.xfocus.detail);
+        return false;
+    }
+    stage("unmap-history");
+    if (XCheckTypedWindowEvent(d, target, UnmapNotify, &event))
+        return false;
+    stage("natural-focus");
+    if (!XGetInputFocus(d, &focus, &revert) || focus != target)
+        return false;
+    stage("geometry");
+    if (!XGetWindowAttributes(d, target, &a) || a.map_state != IsViewable ||
+        a.x || a.y || a.border_width || a.width != W || a.height != H)
+        return false;
+    stage("root-children");
+    if (!XQueryTree(d, root, &r, &parent, &children, &count))
         return false;
     int seen = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -42,9 +59,14 @@ static bool focused(void) {
             return false;
     }
     XFree(children);
-    return seen == 1 && XQueryPointer(d, root, &r, &child, &x, &y, &wx, &wy, &mask) &&
-           r == root && child == target && x == W / 2 && y == H / 2 && !mask &&
-           XQueryPointer(d, target, &r, &child, &x, &y, &wx, &wy, &mask) &&
+    if (seen != 1)
+        return false;
+    stage("root-pointer");
+    if (!XQueryPointer(d, root, &r, &child, &x, &y, &wx, &wy, &mask) ||
+        r != root || child != target || x != W / 2 || y != H / 2 || mask)
+        return false;
+    stage("local-pointer");
+    return XQueryPointer(d, target, &r, &child, &x, &y, &wx, &wy, &mask) &&
            r == root && child == None && x == W / 2 && y == H / 2 &&
            wx == x && wy == y && !mask;
 }
@@ -85,9 +107,11 @@ static bool pixels(Drawable drawable, const unsigned char *rgb, const unsigned *
 }
 
 static bool surfaces(const unsigned *expected) {
+    stage("drawable");
     printf("window");
     if (!pixels(target, NULL, expected))
         return false;
+    stage("named-pixmap");
     Pixmap p = XCompositeNameWindowPixmap(d, target);
     printf("pixmap");
     bool ok = p && pixels(p, NULL, expected);
@@ -95,25 +119,42 @@ static bool surfaces(const unsigned *expected) {
     return ok;
 }
 
-static bool stable(bool held) {
+static bool joystick(bool held) {
     struct input_absinfo axis;
     unsigned char keys[KEY_MAX / 8 + 1] = {0};
-    struct pollfd fd = {pad, POLLIN, 0};
-    for (int i = 0; i < 2; i++)
-        if (ioctl(pad, EVIOCGABS(i), &axis) < 0 || axis.minimum != -127 ||
-            axis.maximum != 127 || axis.value != (!i && held ? 127 : 0))
+    for (int i = 0; i < 2; i++) {
+        stage(i ? "axis-y" : "axis-x");
+        if (ioctl(pad, EVIOCGABS(i), &axis) < 0) {
+            printf("axis ioctl errno=%d\n", errno);
             return false;
-    if (ioctl(pad, EVIOCGKEY(sizeof(keys)), keys) < 0)
+        }
+        printf("abs%d=%d range=%d..%d\n", i, axis.value, axis.minimum, axis.maximum);
+        if (axis.minimum != -127 || axis.maximum != 127 || axis.value != (!i && held ? 127 : 0))
+            return false;
+    }
+    stage("button-state");
+    if (ioctl(pad, EVIOCGKEY(sizeof(keys)), keys) < 0) {
+        printf("keys ioctl errno=%d\n", errno);
         return false;
+    }
     for (unsigned i = 0; i < sizeof(keys); ++i)
         if (keys[i])
             return false;
-    return focused() && poll(&fd, 1, 0) == 0;
+    return true;
+}
+
+static bool stable(bool held) {
+    struct pollfd fd = {pad, POLLIN, 0};
+    if (!joystick(held) || !focused())
+        return false;
+    stage("empty-queue");
+    return poll(&fd, 1, 0) == 0;
 }
 
 bool sample(uint16_t *kind, uint16_t *code, int32_t *value) {
     struct input_event ev;
     struct pollfd fd = {pad, POLLIN, 0};
+    stage("evdev-report");
     if (poll(&fd, 1, 20000) != 1 || fd.revents != POLLIN ||
         read(pad, &ev, sizeof ev) != sizeof ev)
         return false;
@@ -124,18 +165,23 @@ bool sample(uint16_t *kind, uint16_t *code, int32_t *value) {
     return true;
 }
 
-bool checkpoint(bool right, bool held, bool redraw) {
-    unsigned expected[4];
-    colors(expected, right, held);
-    if (!stable(held))
-        return false;
-    printf("axis x=%d y=0 range=-127..127 buttons=0 focus=%lu\n", held ? 127 : 0, target);
+static void paint(const unsigned *expected, bool redraw) {
     GC gc = DefaultGC(d, DefaultScreen(d));
     for (int i = redraw ? 0 : 3; i < 4; ++i) {
         XSetForeground(d, gc, expected[i]);
         XFillRectangle(d, target, gc, 80 + 320 * i, 320, 160, 160);
     }
     XSync(d, False);
+}
+
+bool checkpoint(bool right, bool held, bool redraw) {
+    unsigned expected[4];
+    colors(expected, right, held);
+    if (!stable(held))
+        return false;
+    printf("axis x=%d y=0 range=-127..127 buttons=0 focus=%lu\n", held ? 127 : 0, target);
+    stage("draw");
+    paint(expected, redraw);
     printf("selection=%d changes=%d redraw=%d\n", right, right, redraw);
     if (!surfaces(expected))
         return false;
@@ -163,26 +209,46 @@ static int composition(char phase) {
 
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
-    if (getuid() != 1000 || access("/run/frico-pointer-only", F_OK) || argc != 2)
+    if (getuid() != 1000 || access("/run/frico-pointer-only", F_OK) || argc != 2) {
+        stage("guest-marker");
         return 1;
+    }
     if (!strcmp(argv[1], "BASE") || !strcmp(argv[1], "HELD") || !strcmp(argv[1], "NEUTRAL"))
         return composition(argv[1][0]);
+    stage("descriptor");
     pad = atoi(argv[1]);
-    if (pad < 3 || !(d = XOpenDisplay(":1")))
+    if (pad < 3)
+        return 4;
+    stage("display-open");
+    if (!(d = XOpenDisplay(":1")))
         return 4;
     int screen = DefaultScreen(d), major, minor;
-    if (DisplayWidth(d, screen) != W || DisplayHeight(d, screen) != H ||
-        !XCompositeQueryVersion(d, &major, &minor) || (!major && minor < 2))
+    stage("display-size");
+    if (DisplayWidth(d, screen) != W || DisplayHeight(d, screen) != H)
         return 5;
+    stage("composite-version");
+    if (!XCompositeQueryVersion(d, &major, &minor) || (!major && minor < 2))
+        return 5;
+    stage("create-window");
     root = RootWindow(d, screen);
     target = XCreateSimpleWindow(d, root, 0, 0, W, H, 0, 0, 0);
     XStoreName(d, target, "Frico selection control");
     XSelectInput(d, target, ExposureMask | FocusChangeMask | StructureNotifyMask);
     XMapWindow(d, target);
     XEvent e;
+    stage("exposure");
     XWindowEvent(d, target, ExposureMask, &e);
+    // Present inert content before waiting for the compositor to assign focus.
+    // This is not baseline evidence. Keep focus/unmap history from before map.
+    stage("initial-paint");
+    unsigned initial[4];
+    colors(initial, false, false);
+    paint(initial, true);
+    stage("settle");
     sleep(4);
     bool ok = selection();
+    if (ok)
+        stage("close-window");
     XDestroyWindow(d, target);
     XCloseDisplay(d);
     return ok ? 0 : 6;

@@ -3,6 +3,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 import errno
 import fcntl
 from importlib import import_module
@@ -36,9 +37,12 @@ def identity() -> tuple[int, str, int, str]:
     session = subprocess.check_output(
         ["loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"],
         text=True,
+        timeout=10,
     ).strip()
     check(bool(session), "no active session")
-    state = subprocess.check_output(["loginctl", "show-session", session], text=True)
+    state = subprocess.check_output(
+        ["loginctl", "show-session", session], text=True, timeout=10
+    )
     check(
         {"User=1000", "Name=steamos", "Seat=seat0", "Active=yes", "Remote=no"}
         <= set(state.splitlines()),
@@ -58,7 +62,7 @@ def device(node: Path, peer: str, fd: int) -> None:
     info = os.fstat(fd)
     dev = info.st_rdev
     props = subprocess.check_output(
-        ["udevadm", "info", "-q", "property", node], text=True
+        ["udevadm", "info", "-q", "property", node], text=True, timeout=10
     ).splitlines()
     check(
         stat.S_ISCHR(info.st_mode)
@@ -75,58 +79,117 @@ def device(node: Path, peer: str, fd: int) -> None:
     )
 
 
-async def marker(child: asyncio.subprocess.Process, expected: str) -> None:
+async def marker(
+    child: asyncio.subprocess.Process, expected: str, seconds: float = 45
+) -> None:
     assert child.stdout
-    while line := await child.stdout.readline():
-        print(line.decode().rstrip())
-        if line.strip() == expected.encode():
-            return
-    raise RuntimeError(f"missing {expected}")
+    stage = "exec" if expected == "BASE" else "await-" + expected
+    try:
+        async with asyncio.timeout(seconds):
+            while line := await child.stdout.readline():
+                text = line.decode().rstrip()
+                print(text)
+                if text.startswith("STAGE "):
+                    stage = text[6:]
+                elif text in {"BASE", "HELD", "NEUTRAL", "VERIFIED"}:
+                    required = (
+                        "empty-queue" if expected == "VERIFIED" else "named-pixmap"
+                    )
+                    check(
+                        text == expected and line.endswith(b"\n") and stage == required,
+                        f"unexpected {text} waiting for {expected} stage={stage}",
+                    )
+                    return
+    except TimeoutError:
+        raise RuntimeError(f"timeout waiting for {expected} stage={stage}") from None
+    raise RuntimeError(f"missing {expected} EOF stage={stage}")
+
+
+async def finish(child: asyncio.subprocess.Process) -> int:
+    if child.stdin:
+        child.stdin.close()
+    try:
+        result = await asyncio.wait_for(child.wait(), 3)
+    except TimeoutError:
+        print("child timeout during exit; killing")
+        with suppress(ProcessLookupError):
+            child.kill()
+        result = await child.wait()
+    print(f"child signal={-result}" if result < 0 else f"child exit={result}")
+    return result
 
 
 async def measure(node: Path, peer: str, fd: int, notify: NOTIFY) -> None:
     original = identity()
     device(node, peer, fd)
     print("verified seat0 steamos", node.name, "Bluetooth hid-generic joystick")
-    child = await asyncio.create_subprocess_exec(
-        CONTROL,
-        str(fd),
-        pass_fds=(fd,),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-    )
+    try:
+        child = await asyncio.create_subprocess_exec(
+            CONTROL,
+            str(fd),
+            pass_fds=(fd,),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+    except OSError as exc:
+        print("child stage=exec failed errno", exc.errno)
+        raise
+    step = "start"
     try:
         assert child.stdin
         for phase in ("BASE", "HELD", "NEUTRAL"):
+            step = phase
             await marker(child, phase)
             await asyncio.sleep(5)
+            step = phase + "-identity"
             check(identity() == original, "seat changed")
+            step = phase + "-composition"
             await asyncio.to_thread(seat.composition, CONTROL, phase)
+            step = phase + "-recheck"
             check(identity() == original, "seat changed during capture")
             device(node, peer, fd)
+            step = phase + "-verify"
             child.stdin.write(b"v")
             await child.stdin.drain()
             await marker(child, "VERIFIED")
             if phase != "NEUTRAL":
+                check(child.returncode is None, "application exited before report")
+                step = phase + "-notify"
                 await notify((0, 127 if phase == "BASE" else 0, 0))
-        check(await child.wait() == 0, "application failed")
+        step = "close-window"
+    except BaseException as exc:
+        print("observation failed at", step, type(exc).__name__, str(exc))
+        raise
     finally:
-        if child.returncode is None:
-            child.kill()
-            await child.wait()
+        result = await finish(child)
+    check(result == 0, "application failed during close-window")
 
 
 async def observe(
     node: Path, peer: str, notify: NOTIFY, disconnect: Callable[[], Awaitable[None]]
 ) -> None:
-    reader = os.open(node, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    reader = None
     try:
-        await measure(node, peer, reader, notify)
-        await disconnect()
+        try:
+            reader = os.open(node, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            async with asyncio.timeout(330):
+                await measure(node, peer, reader, notify)
+        finally:
+            async with asyncio.timeout(35):
+                await disconnect()
+            print("HOGP disconnected")
+    finally:
+        if reader is not None:
+            await removed(node, reader)
+
+
+async def removed(node: Path, reader: int) -> None:
+    try:
         poll = select.poll()
         poll.register(reader, select.POLLHUP)
         events = await asyncio.to_thread(poll.poll, 10000)
         check(any(mask & select.POLLHUP for _, mask in events), "missing hangup")
+        print("device HUP")
         try:
             os.read(reader, 24)
         except OSError as exc:

@@ -440,18 +440,20 @@ async def gamepad(phase: str, *, graphical: bool = False) -> None:
         selection = import_module("seat_selection")
 
         async def disconnect() -> None:
-            await call(
-                PAD,
-                "org.bluez.LEAdvertisingManager1",
-                "UnregisterAdvertisement",
-                "o",
-                "/adv",
-            )
-            await call(device, DEVICE, "Disconnect")
+            try:
+                await call(
+                    PAD,
+                    "org.bluez.LEAdvertisingManager1",
+                    "UnregisterAdvertisement",
+                    "o",
+                    "/adv",
+                )
+            finally:
+                await call(device, DEVICE, "Disconnect")
+                if (await properties(device, DEVICE))["Connected"]:
+                    raise RuntimeError("still connected")
 
         await selection.observe(node, peer, notify, disconnect)
-        if (await properties(device, DEVICE))["Connected"]:
-            raise RuntimeError("still connected")
         return
 
     if hot:
