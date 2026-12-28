@@ -249,7 +249,7 @@ impl Return<'_> {
                 Ok((row, read_only(target.read_only(row)?)?))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let stable = || {
+        let stable = || -> io::Result<()> {
             let (now, placement) = target.scan()?;
             require(now == rows && placement == links, "target changed")?;
             for (i, (row, file)) in refs.iter().enumerate() {
