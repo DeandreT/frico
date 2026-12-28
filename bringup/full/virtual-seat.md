@@ -190,6 +190,64 @@ the console while the second PTY handles status, login and reboot.
 It bounds QEMU at 1,800 host seconds. A completed serial exchange verifies
 transport only. Evaluate the service and visual evidence separately.
 
+## Isolate pointer motion without Steam
+
+Use a fresh offline QEMU guest with the temporary profile and the
+[passive hwsim access point](../radios/fixture/README.md#check-discovery-from-the-graphical-session).
+Include only the AP and synthetic persist setup from that procedure.
+Use the [headless Gamescope configuration](seat-memory.md) at 1280 × 800
+for both nested and output sizes. Keep both Xwayland servers, the normal
+SDDM login and Gamescope notification. Do not supply host input or open
+a second login. This control measures XTEST on an owned window. It
+does not exercise a physical input device, the headset or the Steam UI.
+
+Before boot, mask `steam`, `steamvr`, `steamvr-logs`,
+`steamvr-proxmicmute`, `steamvr-v4l2cam` and `steam-notif-daemon` with
+`NAME.service` symlinks to `/dev/null` in `extra/private/etc/systemd/user/`.
+Omit the Steam and SteamVR service overrides. Keep the guest root-status
+override after `trial.conf` in lexical order, for example `zz-guest.conf`.
+
+Build [seat_pointer.c](seat_pointer.c) for ARM64 with the matching
+guest headers and libraries. From `bringup/full`, with an ARM64 compiler
+and complete sysroot, stage the observers **instead of** `observe-seat`:
+
+```bash
+bin="$WORK/extra/private/usr/libexec"
+mkdir -p "$bin"
+"$CC" --sysroot="$SYSROOT" -std=gnu11 -Wall -Werror seat_pointer.c \
+  -o "$bin/seat-pointer" -lXtst -lX11 -lpng -lz
+install -m755 seat_pointer.py "$bin/"
+install -m755 observe-pointer.sh "$bin/watch-seat"
+install -m644 seat-login-gate.sh "$bin/seat-login-gate"
+```
+
+Use `ExecStart=/usr/libexec/watch-seat` for `seat-journal.service`.
+Use the paired serial client and login gate above. The system observer
+checks the active seat, the notified user unit's main PID, executable,
+invocation ID and restart count. UID 1000 checks the unit against a
+fresh root-owned marker around the measurements. Reject observations
+without a matching `IDENTITY verified` at handback. Keep procfs policy
+unchanged. The executable link can be inaccessible to the user, and
+the main thread can be named `gamescope-wl`.
+
+For each display, check the geometry and overlapping windows before
+interpreting the result. `control stopped 9` means the initial placement
+check failed and no motion was requested. On an eligible window, compare
+the root child, local and root coordinates, focus and mask before the
+request, after synchronization and after five guest seconds. The control
+requests one motion to `(636,738)` and never sends a button event or sets
+focus.
+
+The left patch identifies `:0` (red) or `:1` (yellow). The right patch
+starts blue and turns green only on receipt of matching motion. Require
+the expected colors across all 2,304 pixels of each sampled patch on
+both the window and full composition before and after motion. Check the
+event and pointer readings independently. A zero control exit indicates
+that sampling finished; it does not establish motion delivery. A missing
+composition leaves presentation unresolved. Preserve aggregate values
+only. Compare the last passive radio sample with the teardown marker
+and require normal guest shutdown.
+
 ## Isolate a native Steam exit
 
 Keep the shipped client, offline loopback and normal login. Run the
