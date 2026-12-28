@@ -48,3 +48,15 @@ by one unit of its displayed precision on either side before checking both
 command clocks. It returns only phase and response labels in file order, or
 unknown. It cannot authenticate user text, establish the deployed timezone
 or command forms, or measure how long records survive restart.
+
+## Selector request controls
+
+From the repository root on a Linux host with libsystemd, run
+`python3 -B -m unittest discover -s bringup/root-status/tests/command-phase -p test_selector.py`.
+The fake bus checks the actual property request arguments. Both invocation
+reads and both command properties must address the same SteamVR unit.
+`selector.capture` is the explicit capture argument to `guest.read` for
+that observation. The default fixture still reads all four synthetic phases.
+The slot controls separately check the packaged selector forms, uniqueness
+and failure policy. These tests neither contact a manager nor establish that
+a natural command record was retained.

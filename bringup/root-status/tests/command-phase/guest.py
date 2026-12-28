@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Disposable guest only. Never print D-Bus replies or command observations."""
 
+from collections.abc import Callable
 import ctypes as c
 import errno
 import json
@@ -85,7 +86,10 @@ def commands(m: c.c_void_p, role: str) -> list[int]:
     return unique(matches)
 
 
-def get(bus: c.c_void_p, role: str, path: bytes = UNIT) -> list[int]:
+Decoder = Callable[[c.c_void_p, str], list[int]]
+
+
+def get(bus: c.c_void_p, role: str, path: bytes, decode: Decoder) -> list[int]:
     request, reply = c.c_void_p(), c.c_void_p()
     generation = role == "generation"
     interface = MANAGER + (b".Unit" if generation else b".Service")
@@ -110,7 +114,7 @@ def get(bus: c.c_void_p, role: str, path: bytes = UNIT) -> list[int]:
             result = [int(basic(reply, "y")) for _ in range(16)]
             leave(reply)
         else:
-            result = commands(reply, role)
+            result = decode(reply, role)
         leave(reply)
         return result
     finally:
@@ -118,7 +122,25 @@ def get(bus: c.c_void_p, role: str, path: bytes = UNIT) -> list[int]:
         lib.sd_bus_message_unref(reply)
 
 
-def read(mode: str) -> None:
+def snapshot(
+    bus: c.c_void_p, path: bytes, roles: tuple[str, ...], decode: Decoder
+) -> tuple[str, dict[str, list[int]]]:
+    before = get(bus, "generation", path, decode)
+    rows = {role: get(bus, role, path, decode) for role in roles}
+    after = get(bus, "generation", path, decode)
+    if before != after or not any(before):
+        raise ValueError
+    return bytes(before).hex(), rows
+
+
+def fixture(bus: c.c_void_p) -> tuple[str, dict[str, list[int]]]:
+    return snapshot(bus, UNIT, tuple(PROPS), commands)
+
+
+def read(
+    mode: str,
+    capture: Callable[[c.c_void_p], tuple[str, dict[str, list[int]]]] = fixture,
+) -> None:
     bus = c.c_void_p()
     check(lib.sd_bus_new(c.byref(bus)))
     with socket.socket(socket.AF_UNIX) as sock:
@@ -139,14 +161,15 @@ def read(mode: str) -> None:
     try:
         check(lib.sd_bus_start(bus))
         if mode == "missing":
-            get(bus, "pre", b"/org/freedesktop/systemd1/unit/absent791_2eservice")
+            get(
+                bus,
+                "pre",
+                b"/org/freedesktop/systemd1/unit/absent791_2eservice",
+                commands,
+            )
             raise RuntimeError
-        before = get(bus, "generation")
-        rows = {role: get(bus, role) for role in PROPS}
-        after = get(bus, "generation")
-        assert before == after and any(before)
         # Private pipe to the checker only.
-        print(json.dumps([bytes(before).hex(), rows]))
+        print(json.dumps(capture(bus)))
     finally:
         lib.sd_bus_close_unref(bus)
 
