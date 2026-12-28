@@ -12,7 +12,13 @@ from typing import cast
 
 from ._paths import SessionAuditError, TwoLayerRoot, read_json_vpath
 from ._steamvr import DRIVER_MONADO_PATH, REMAP_DEST_PATH, REMAP_LINK_PATH
-from .handoff import render_inert_steamvr_env_dropin
+from .handoff import (
+    STEAM_RECOVERY_ARGS_REL,
+    STEAM_USER_ENV_DROPIN_REL,
+    recovery_steam_args,
+    render_inert_steam_env_dropin,
+    render_inert_steamvr_env_dropin,
+)
 from .inspector import _load_steamvr_contract_module, _validate_fresh_seed_dir
 
 UNITS = "usr/lib/systemd/user"
@@ -29,7 +35,13 @@ ExecStartPre=/usr/bin/cp --update=none -T /usr/share/pico4/openvrpaths.vrpath %h
 """
 
 
-def build(base: Path, pico: Path, output: Path) -> None:
+def build(
+    base: Path,
+    pico: Path,
+    output: Path,
+    *,
+    frame_recovery_steam_client_env: bool = False,
+) -> None:
     root = TwoLayerRoot(base, pico, strict=True)
     dest = _validate_fresh_seed_dir(output, protected_roots=[base, pico])
     contract = _load_steamvr_contract_module()
@@ -94,6 +106,19 @@ def build(base: Path, pico: Path, output: Path) -> None:
     if not result["valid_schema"] or not result["frame_controller_valid"]:
         raise SessionAuditError("Invalid merged PICO controller layouts")
 
+    client: list[tuple[str, bytes]] = []
+    if frame_recovery_steam_client_env:
+        # Use the image's user-unit directory even before SteamOS creates home.
+        directory = "etc/systemd/user/steam.service.d"
+        args = recovery_steam_args(root)
+        client = [
+            (
+                f"{directory}/{Path(STEAM_USER_ENV_DROPIN_REL).name}",
+                render_inert_steam_env_dropin(separate_args=True),
+            ),
+            (f"{directory}/{Path(STEAM_RECOVERY_ARGS_REL).name}", args),
+        ]
+
     dest.mkdir(mode=0o700)
     try:
         for name, data in (
@@ -103,6 +128,7 @@ def build(base: Path, pico: Path, output: Path) -> None:
             # The log reader resolves OpenVR paths at startup. Its stock
             # Before=steamvr.service still puts it ahead of vrstartup.
             (LOGS, b"[Unit]\nAfter=gamescope-session.service\n"),
+            *client,
         ):
             path = dest / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -122,9 +148,19 @@ def main() -> None:
     parser.add_argument("--base-root", type=Path, required=True)
     parser.add_argument("--pico-overlay", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--frame-recovery-steam-client-env",
+        action="store_true",
+        help="Stage PICO Steam client settings for the reviewed Frame recovery image",
+    )
     args = parser.parse_args()
     try:
-        build(args.base_root, args.pico_overlay, args.output)
+        build(
+            args.base_root,
+            args.pico_overlay,
+            args.output,
+            frame_recovery_steam_client_env=args.frame_recovery_steam_client_env,
+        )
     except (OSError, SessionAuditError) as exc:
         parser.error(str(exc))
 
