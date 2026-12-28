@@ -1,4 +1,4 @@
-# Stationary optical acquisition on a fixed instruction clock
+# Moving optical acquisition on a fixed instruction clock
 
 Use an isolated private directory with the exact combined `driver_monado.so`,
 `Image`, `frame/usr/lib` from the verified Frame closure, the two pinned
@@ -87,18 +87,32 @@ ring. Restore the console level before shutdown. Reject interleaved
 diagnostics or damaged records inside the observer markers.
 
 The provider gets a synthetic head, synthetic camera calibration and
-stationary projections. Every 4 ms a packet carries left counter `n` at
+the [moving reference](frame_moving.md). Every 4 ms a packet carries left counter `n` at
 offset 1,000 µs and right counter `1000+n` at 750 µs. The observer checks
 the decoded records against the input, verifies the actual Runner hand and
 sample time, and records the exact predictor copy selected on the same
 Runner. Each aim return pairs with the following callback on its thread
 and the registered role. A zero timestamp on an invalid initial copy has
 no packet identity. Repeated reads of a publication are legitimate.
-The observer cannot measure the commit instant inside the Runner mutex.
+The observer cannot measure the commit instant inside the Runner mutex,
+prove the selected generation was current, derive the startup term or
+verify the numerical pose at the downstream callback.
+
+The host checks both possible serialized streams against independent
+rasters in physical slot order. A correctly labeled view in the wrong
+position fails. The LED correction adds 7,223 ticks to the scheduled
+middle. Subtracting the integer epoch conversion and 376,173 ns leaves
+24 ns for epoch residue zero modulo 12 and 25 ns otherwise. Select the
+stream once using the real epoch. The two models share that middle.
+`VIEW` joins actual slot, factory, line count, counter and converted SOF
+to the camera calibration records. `ISSUE` and `VIEW` record monotonic
+transport observations before delivery. After conversion check sparse
+LED content, background origin and the exact view pointers into Runner.
+Check the effective identity body transform at each solve.
 
 The [original control](https://github.com/DeandreT/frico/pull/917)
-ends with packet 249. Here the transport appends packet 250 using the
-same level payload, the next counters and the ordinary 19.2 MHz tick
+ends with packet 249. Here the transport reads analytic pair 250 using
+the next counters and the ordinary 19.2 MHz tick
 schedule. `TAIL` reports its two decoded samples separately. Both must
 arrive in order at the next 4 ms step. A lookup selecting either sample
 cannot contribute to acquisition, callback coverage or accuracy.
@@ -141,6 +155,11 @@ right. The optical aim can precede sample 101 because the controller
 consults CTrack before falling back to its gravity-initialized history.
 Report excluded unplaced, held and stale samples separately. When delivery
 or coverage fails, eligible aim comparisons are diagnostic only. Replay
-uses the actual startup term and signed request time. Strict disappearance
+uses the captured startup term and signed request minus prediction stamp
+with the independent #895 arithmetic. Compare the unpredicted model pose
+and returned aim against matrix truth at their respective source and
+request times relative to the original monotonic epoch. Report distinct
+source gaps and first eligible request gaps with both window edges.
+Strict disappearance
 after close remains an independent requirement. Retire the private
 directory after readback and all readers exit.

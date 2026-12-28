@@ -117,11 +117,14 @@ def score(path: Path) -> None:
     ((epoch,),) = rows("EPOCH")
     packets = replay(rows("HCAL"), True)
     decoded = rows("INPUT") + rows("TAIL")
+    issued = rows("ISSUE")
+    require(len(issued) == 251, "radio emission count")
     require(len(packets) == 251 and len(decoded) == 502, "packet count")
     last = (0, -1)
     prior = None
     for n, (packet, raw) in enumerate(zip(packets, rows("RADIO"), strict=True)):
         _, g, batch, pos, tick, offset, stamp, _ = packet
+        require(issued[n][0] == n and 0 < issued[n][1] <= decoded[2*n][6], "radio emission")
         require(
             last < (batch, pos)
             and 0 <= pos < 64
@@ -156,6 +159,8 @@ def score(path: Path) -> None:
     led = [r for r in camera if r[0] == 5]
     frames = rows("LED")
     raw_sof = rows("SOF")
+    emitted = rows("VIEW")
+    require(len(emitted) == 200, "serialized slots")
     require(
         (len(slots), len(led), len(frames), len(raw_sof)) == (200, 100, 25, 25),
         "camera count",
@@ -173,6 +178,11 @@ def score(path: Path) -> None:
         values = [0] * 4
         for slot, k in enumerate((0, 2, 1, 3)):
             _, g, p, j, f, raw, offset, _ = slots[pulse * 4 + slot]
+            view = emitted[pulse * 4 + slot]
+            require(view[:-1] == [p,j,f,lines_per_frame,tick,raw] and view[-1] > 0,
+                    "emitted slot and observed source")
+            if pulse % 2:
+                require(view[-1] <= frames[pulse//2][2], "camera emission order")
             require((p, j, f, raw) == (pulse, slot, k, ns(tick)), "slot source")
             values[k] = raw + offset - correction
             if pulse % 2:

@@ -1,0 +1,88 @@
+--- a/build.sh
++++ b/build.sh
+@@ -60 +60 @@
+-cc -std=c11 -O2 -c src/pico4_tcam.c
++cc -std=c11 -O2 -c src/pico4_{tcam,blemcu}.c
+--- a/guest.sh
++++ b/guest.sh
+@@ -18 +18,2 @@
+-cp imu led tree/
++cp imu led led1 tree/
++for f in imu led led1; do cmp "$f" "tree/$f"; done
+@@ -24,0 +26 @@
++mkdir launch-once
+--- a/transport.c
++++ b/transport.c
+@@ -16,0 +17,3 @@
++static FILE *alternate;
++static struct { long tick, raw, emitted; unsigned pulse, slot, camera, lines; } slots[200];
++static long issued[251];
+@@ -23,4 +26,2 @@
+-    assert(fread(samples, sizeof(samples[0]), sets * 10, f) == sets * 10 && fgetc(f) == EOF);
+-    // The analytic level payload is constant. Only counter and time advance.
+-    assert(!memcmp(samples[0], samples[249], sizeof(samples[0])));
+-    memcpy(samples[250], samples[249], sizeof(samples[0]));
++    assert(fread(samples, sizeof(samples[0]), 251, f) == 251 && fgetc(f) == EOF);
++    assert(memcmp(samples[250], samples[249], sizeof(samples[0])));
+@@ -29 +30,2 @@
+-    assert(images);
++    alternate = fopen("/led1", "rb");
++    assert(images && alternate);
+@@ -45,0 +48 @@
++    assert(p->station_time_us == (uint64_t)radio_ticks[n]*10/192);
+@@ -71,0 +75,3 @@
++        struct timespec ts;
++        assert(!clock_gettime(CLOCK_MONOTONIC, &ts));
++        issued[delivered]=ts.tv_sec*1000000000L+ts.tv_nsec;
+@@ -129,0 +136,5 @@
++    if (!views && start%12) {
++        FILE *swap=images;
++        images=alternate;
++        alternate=swap;
++    }
+@@ -162,0 +174,2 @@
++    slots[views]=(typeof(slots[0])){sof,out->sof_qtimer_ns,ts.tv_sec*1000000000L+ts.tv_nsec,
++        out->frame_id,out->slot,k,raw[7]>>2};
+@@ -170,0 +184,4 @@
++    for (unsigned i=0;i<delivered;i++) printf("ISSUE %u %ld\n",i,issued[i]);
++    for (unsigned i=0;i<views;i++)
++        printf("VIEW %u %u %u %u %ld %ld %ld\n",slots[i].pulse,slots[i].slot,slots[i].camera,
++            slots[i].lines,slots[i].tick,slots[i].raw,slots[i].emitted);
+@@ -177,0 +195 @@
++    fclose(alternate);
+--- a/observe.cpp
++++ b/observe.cpp
+@@ -53,0 +54,2 @@
++static thread_local const pico4_blemcu_packet *active_packet;
++static thread_local const uint8_t *const *active_views;
+@@ -95,0 +98 @@
++    assert(p.t.norm()<1e-8 && fabs(p.q.norm()-1)<1e-12 && p.q.vec().norm()<1e-12);
+@@ -112,0 +116,6 @@
++    const auto &m=active_packet->imu[h];
++    for (int j=0;j<3;++j) {
++        assert(fabs(s.gyro[j]-m.gyro[j]*(M_PI/(180*8.192)))<1e-10);
++        assert(fabs(s.accel[j]-m.accel[j]*(9.80665/1024))<1e-10);
++    }
++    assert(fabs(s.temperature-(25+m.temperature/132.48))<1e-10);
+@@ -125,0 +135,2 @@
++    for (int k=0;k<4;++k)
++        assert(v[k].data==active_views[k] && v[k].width==640 && v[k].height==480 && v[k].stride==640);
+@@ -168,0 +180 @@
++    active_views=data;
+@@ -169,0 +182 @@
++    active_views=nullptr;
+@@ -179,0 +193 @@
++    active_packet=p;
+@@ -180,0 +195 @@
++    active_packet=nullptr;
+@@ -197,0 +213,3 @@
++    const auto &u=o.T_WM_unpredicted;
++    double values[]={u.t.x(),u.t.y(),u.t.z(),u.q.w(),u.q.x(),u.q.y(),u.q.z()};
++    memcpy(r.unpredicted,values,sizeof(values));
+--- a/wire.h
++++ b/wire.h
+@@ -13,0 +14 @@
++    double unpredicted[7];
+@@ -15 +16 @@
+-static_assert(sizeof(Reading) == 280);
++static_assert(sizeof(Reading) == 336);
