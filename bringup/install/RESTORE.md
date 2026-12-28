@@ -94,12 +94,16 @@ It does not test device access, a real filesystem or power loss.
 
 The [restart simulation](tests/restart/mod.rs) gives two generated targets
 identical contents, layout and Linux UUID. Both pass the paired preflight.
-Before staging, the fixture independently records invented board and storage
-labels, a capture tag and digests of the backup and layout. It checks that
-record before creating the operation record and again on restart, including
-after the original data replaces the Linux header. The simulation assumes
-trusted records and stable labels. It cannot identify a physical headset or
-establish an independent recovery boot.
+Before staging, a separate simulated observer compares the four original
+extents with `images/installed.json` and records the full userdata result
+in the `preserved/manifest.json` format. It binds both manifests, geometry
+and all five lengths and digests to one fresh session. A separate in-memory
+key lets the fixture compare invented board and storage labels without
+recording them. Entry and restart check the independent record, even after
+the Linux header is gone. Identical manifests are interchangeable. Neither
+the session tag nor the stream proves origin or identifies the earlier
+capture's device. The test assumes trusted observation, stable labels,
+independent custody and a separate recovery environment.
 
 ## Disposable guest check
 
