@@ -146,6 +146,50 @@ class SteamClientEnvironment(unittest.TestCase):
             shadow.unlink()
         self.assertFalse(self.seed.exists())
 
+    def test_recovery_seed_accepts_only_the_stock_user_unit_alias(self) -> None:
+        self.recovery_fixture()
+        units = self.base / "etc/systemd/user"
+        units.mkdir(parents=True, exist_ok=True)
+        relative = Path("etc/xdg/systemd/user")
+        alias = self.base / relative
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        stock = "../../systemd/user"
+
+        def seed() -> None:
+            seed_user_config(
+                self.stage,
+                self.seed,
+                base_root=self.base,
+                frame_recovery_steam_client_env=True,
+            )
+
+        def refused() -> None:
+            with self.assertRaisesRegex(SessionAuditError, "Conflicting"):
+                seed()
+            self.assertFalse(self.seed.exists())
+
+        for target in ("/etc/systemd/user", "../../missing"):
+            alias.symlink_to(target)
+            refused()
+            alias.unlink()
+        alias.symlink_to(stock)
+        shadow = self.stage / relative
+        shadow.parent.mkdir(parents=True, exist_ok=True)
+        shadow.symlink_to(stock)
+        refused()
+        shadow.unlink()
+        conflict = units / "steam.service.d/disable_bootstrapper.conf"
+        conflict.parent.mkdir()
+        conflict.write_text("[Service]\nEnvironment=OWNER=keep\n")
+        refused()
+        conflict.unlink()
+        seed()
+        self.assertEqual(
+            (self.seed / CLIENT).read_bytes(),
+            handoff.render_inert_steam_env_dropin(separate_args=True),
+        )
+        self.assertIn(f"{SKIP} -cef-use-vulkan", (self.seed / RECOVERY).read_text())
+
     @unittest.skipUnless(
         shutil.which("systemd-analyze"), "needs offline systemd verifier"
     )

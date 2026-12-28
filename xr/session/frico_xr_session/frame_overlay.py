@@ -110,7 +110,7 @@ def build(
     if frame_recovery_steam_client_env:
         # Use the image's user-unit directory even before SteamOS creates home.
         directory = "etc/systemd/user/steam.service.d"
-        args = recovery_steam_args(root, image_layer=True)
+        args = recovery_steam_args(root)
         client = [
             (
                 f"{directory}/{Path(STEAM_USER_ENV_DROPIN_REL).name}",

@@ -99,7 +99,7 @@ _RECOVERY_INPUTS = {
 }
 
 
-def recovery_steam_args(root: TwoLayerRoot, *, image_layer: bool = False) -> bytes:
+def recovery_steam_args(root: TwoLayerRoot) -> bytes:
     """Keep the vendor basename so later owner and update overrides still win."""
     for name, digest in _RECOVERY_INPUTS.items():
         data, entry, _ = root.read_bytes(name, max_bytes=16384)
@@ -118,7 +118,7 @@ def recovery_steam_args(root: TwoLayerRoot, *, image_layer: bool = False) -> byt
         "usr/share",
         "usr/lib",
     ):
-        if image_layer and prefix == "etc/xdg":
+        if prefix == "etc/xdg":
             # The stock XDG alias repeats the already checked /etc directory.
             # A missing child below a valid alias resolves as unresolved_symlink.
             alias = root.resolve("etc/xdg/systemd/user")
