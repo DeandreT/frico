@@ -34,12 +34,13 @@ class Readiness(unittest.TestCase):
         for i, x in enumerate(self.displays):
             x.selection.return_value = 71
             x.owner.side_effect = {71: 23, 89: 24}.__getitem__
-            x.property32.side_effect = {
+            properties = {
                 (i + 1, b"_NET_SUPPORTING_WM_CHECK", 33): 71,
                 (71, b"_NET_SUPPORTING_WM_CHECK", 33): 71,
                 (i + 1, b"GAMESCOPE_PID", 6): 23,
                 (i + 1, b"GAMESCOPE_XWAYLAND_SERVER_ID", 6): i,
-            }.__getitem__
+            }
+            x.property32.side_effect = lambda *key, table=properties: table[key]
             x.attributes.side_effect = self.attrs
             x.children.return_value = [89]
         self.mapping = 2
