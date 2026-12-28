@@ -32,7 +32,11 @@ def exercise_pty(trial: bool) -> None:
         assert client.status(0, 3) == "degraded"
     os.write(0, b"FRICO_OS_PANEL 1234567890abcdef extra\n")
     assert client.panel(0)["journal"] == "tail"
-    assert client.platform(0)["first"]["writer"] == "vrserver"
+    assert client.platform(0)["first"] == {
+        "monotonic_us": 88,
+        "class": "empty",
+        "journal_exe": "vrserver",
+    }
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
     assert client.panel(0)["dsi_enabled"] is False
@@ -301,6 +305,8 @@ class ClientTests(unittest.TestCase):
         base = "phoenix/sm8250 pico4 unavailable empty "
         good = base + "tail 4 1 2 other/virt 1/other/unknown 3/virt/vrserver"
         self.assertEqual(read(good)["proc"]["compatible"], ["phoenix", "sm8250"])
+        self.assertEqual(read(good)["first"]["journal_exe"], "unknown")
+        self.assertEqual(read(good)["last"]["journal_exe"], "vrserver")
         self.assertEqual(read(base + "limited 512 0 0 ? ? ?")["matches"], 0)
         self.assertIsNone(read(base + "unavailable ? ? ? ? ? ?")["matches"])
         for bad in (

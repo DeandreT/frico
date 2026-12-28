@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Fixed classes only. The responder's device tree need not be a writer's view.
+//! Fixed classes only. The responder's device tree need not be a launch's view.
 use crate::steamvr::{journal, message};
 use serde_json::Value;
 use std::{collections::BTreeSet, fs::File, io::Read};
 
-const FATAL: &str =
-    "FATAL ERROR: Expecting only to run on either SM8650 or SM8250 but got platform ";
+const STEM: &str = "FATAL ERROR: Expecting only to run on either SM8650 or SM8250 but got platform";
 
 fn class(s: &str) -> &'static str {
     match s {
@@ -64,15 +63,21 @@ fn fatal(text: &str) -> Option<&'static str> {
         plain.push_str(rest);
     }
     let line = plain.strip_prefix("❌ ").unwrap_or(&plain);
-    let suffix = line.strip_prefix(FATAL)?;
-    Some(if suffix.contains(FATAL) {
+    // journald can strip the separator when no payload is visible.
+    let rest = line.strip_prefix(STEM)?;
+    if rest.is_empty() {
+        return Some("empty");
+    }
+    let suffix = rest.strip_prefix(' ')?;
+    Some(if suffix.contains(STEM) {
         "malformed"
     } else {
         class(suffix)
     })
 }
 
-fn writer(row: &Value) -> &'static str {
+// Inherited stdout may retain the stream opener's executable.
+fn journal_exe(row: &Value) -> &'static str {
     match row["_EXE"].as_str() {
         Some("/opt/steamvr/bin/linuxarm64/vrserver") => "vrserver",
         Some("/opt/steamvr/bin/linuxarm64/vrcompositor") => "vrcompositor",
@@ -122,7 +127,7 @@ fn summarize(data: &[u8]) -> Option<String> {
             continue;
         };
         classes.insert(kind);
-        events.push((us, format!("{us}/{kind}/{}", writer(&row))));
+        events.push((us, format!("{us}/{kind}/{}", journal_exe(&row))));
     }
     events.sort_by_key(|e| e.0);
     let coverage = if rows == 512 { "limited" } else { "tail" };

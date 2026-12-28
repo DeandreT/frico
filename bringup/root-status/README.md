@@ -663,16 +663,20 @@ the 512-row ceiling was reached; even `tail` cannot establish completeness.
 On `unavailable` all six journal values are `?`. Skipped rows include
 unreadable messages, split lines and unrecognized fatal framing. Zero
 matches means no selected, classifiable record. Classes are the sorted
-distinct labels across matches. First and last give `monotonic-us/class/writer`
+distinct labels across matches. First and last give `monotonic-us/class/journal_exe`
 in journal receipt order by device clock (ties retain input order); all
 three fields are `?` without matches. Only exact trusted `_EXE` paths under
-`/opt/steamvr/bin/linuxarm64/` identify `vrstartup`, `vrserver` or
-`vrcompositor`; otherwise the writer is `unknown`. This identifies an
-output writer, which may relay another process's text. No launch, core or
-other observation is joined to it.
+`/opt/steamvr/bin/linuxarm64/` yield `vrstartup`, `vrserver` or
+`vrcompositor`; otherwise `journal_exe` is `unknown`. This is journal
+metadata only. Inherited stdout can retain the stream opener's executable,
+and forwarded text can carry a relay's metadata. It establishes no actual
+writer, originating PID, launch or association with a core.
 
 After removing terminal SGR colors and an optional leading `❌ `, the
-fixed fatal must start the line. The full suffix and device-tree strings
+fixed fatal must start the line. The exact stem ending in `got platform`
+alone means `empty` (no visible payload): journald can strip trailing
+whitespace. A suffix requires a literal space after the stem. The full
+suffix and device-tree strings
 use the same exact labels: `phoenix` (`pico,phoenix`), `pico4`
 (`PICO 4 (phoenix)`), `virt` (`linux,dummy-virt`), `deckard`
 (`valve,deckard`), `sm8250`, `sm8650`, `kona` and `kona-mtp` (each with

@@ -823,7 +823,7 @@ def platform(fd: int) -> dict:
         us = number(parts[0], 2**64 - 1)
         if not us:
             raise ValueError(invalid)
-        return {"monotonic_us": us, "class": parts[1], "writer": parts[2]}
+        return {"monotonic_us": us, "class": parts[1], "journal_exe": parts[2]}
 
     a, b = event(first), event(last)
     if (

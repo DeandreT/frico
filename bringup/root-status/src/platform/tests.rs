@@ -5,7 +5,7 @@ use serde_json::json;
 fn row(us: u64, suffix: &str) -> Value {
     json!({
         "_UID":"1000", "_SYSTEMD_USER_UNIT":"steamvr.service", "_TRANSPORT":"stdout",
-        "__MONOTONIC_TIMESTAMP": us.to_string(), "MESSAGE":format!("{FATAL}{suffix}"),
+        "__MONOTONIC_TIMESTAMP": us.to_string(), "MESSAGE":format!("{STEM} {suffix}"),
         "SYSLOG_IDENTIFIER":"vrserver", "_COMM":"vrserver", "_EXE":"/private/vrserver"
     })
 }
@@ -37,11 +37,11 @@ fn independent_properties() {
 }
 
 #[test]
-fn separate_launches_and_writer_evidence() {
+fn separate_launches_and_journal_exe() {
     let mut a = row(14, "");
     a["_SYSTEMD_INVOCATION_ID"] = json!("first-private");
     a["_EXE"] = json!("/opt/steamvr/bin/linuxarm64/vrcompositor");
-    a["MESSAGE"] = json!(format!("\x1b[1;31m❌ {FATAL}pico,phoenix\x1b[0m").into_bytes());
+    a["MESSAGE"] = json!(format!("\x1b[1;31m❌ {STEM} pico,phoenix\x1b[0m").into_bytes());
     let mut b = row(33, "qcom,sm8250");
     b["_SYSTEMD_INVOCATION_ID"] = json!("next-private");
     assert_eq!(
@@ -57,7 +57,29 @@ fn separate_launches_and_writer_evidence() {
         ("pico,phoenix/private", "other"),
         ("pico,phoenix\tprivate", "malformed"),
     ] {
-        assert_eq!(fatal(&format!("{FATAL}{name}")), Some(kind));
+        assert_eq!(fatal(&format!("{STEM} {name}")), Some(kind));
+    }
+}
+
+#[test]
+fn stripped_and_colored_empty_require_exact_stem() {
+    let mut stripped = row(1, "");
+    stripped["MESSAGE"] = json!(STEM);
+    let mut colored = row(2, "");
+    colored["MESSAGE"] = json!(format!("\x1b[31m❌ {STEM}\x1b[0m").into_bytes());
+    assert_eq!(
+        tail(&[stripped, colored, row(3, "")]),
+        "tail 3 0 3 empty 1/empty/unknown 3/empty/unknown"
+    );
+    for text in [
+        STEM[..STEM.len() - 1].to_owned(),
+        format!("{STEM}pico,phoenix"),
+        format!("{STEM}s"),
+        format!("{STEM}: qcom,sm8250"),
+        format!("{STEM}\tqcom,sm8250"),
+        format!("{STEM}\x1b[0"),
+    ] {
+        assert_eq!(fatal(&text), None);
     }
 }
 
@@ -73,10 +95,10 @@ fn reject_foreign_or_incomplete_records() {
         ("MESSAGE", json!([255])),
         ("MESSAGE", json!([256])),
         ("MESSAGE", json!(["private", "private"])),
-        ("MESSAGE", json!(format!("private {FATAL}pico,phoenix"))),
-        ("MESSAGE", json!(format!("{FATAL}pico,phoenix\nprivate"))),
-        ("MESSAGE", json!(format!("{FATAL}pico,phoenix\x1b["))),
-        ("MESSAGE", json!(format!("{FATAL}{}", "a".repeat(4096)))),
+        ("MESSAGE", json!(format!("private {STEM} pico,phoenix"))),
+        ("MESSAGE", json!(format!("{STEM} pico,phoenix\nprivate"))),
+        ("MESSAGE", json!(format!("{STEM} pico,phoenix\x1b["))),
+        ("MESSAGE", json!(format!("{STEM} {}", "a".repeat(4096)))),
     ] {
         let mut bad = row(1, "pico,phoenix");
         bad[field] = value;
