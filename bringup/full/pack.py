@@ -14,7 +14,7 @@ import tempfile
 from frico_native.pins import KERNEL_PIN
 from frico_vm._board_layer import open_verified_board_layer
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
-from storage import prepare, reuse
+from storage import prepare, require_guarded_init, reuse
 
 from frico_system.native_boundary import verify_static_aarch64_elf
 
@@ -294,7 +294,16 @@ def pack(
     wine_d3d11: Path | None = None,
     wine_openvr: Path | None = None,
     display_test: Path | None = None,
+    *,
+    guarded_state: bool = False,
+    state_spec_sha256: str | None = None,
 ) -> None:
+    if guarded_state and state_gib is None:
+        raise ValueError("--guarded-state requires fresh --state-gib media")
+    if state_spec_sha256 is not None and state_spec is None:
+        raise ValueError("--state-spec-sha256 requires --state-spec")
+    if state_gib is not None and state_spec is not None:
+        raise ValueError("choose fresh or reused state")
     if wine_openvr is not None and wine_desktop is None:
         raise ValueError("OpenVR dependencies require --wine-desktop")
     if (wine_d3d9 is not None or wine_d3d11 is not None) and wine_desktop is None:
@@ -324,6 +333,8 @@ def pack(
     spec = f"{kind}\n{size}\n{pin}\n5\n".encode()
     binary = init.read_bytes()
     verify_static_aarch64_elf("exec_4m", binary)
+    if guarded_state or state_spec_sha256 is not None:
+        require_guarded_init(binary)
     archive = entries(firmware, overlays)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
     if kind == "btrfs":
@@ -370,11 +381,16 @@ def pack(
                 wine_d3d9,
                 wine_d3d11,
                 wine_openvr,
+                guarded=guarded_state,
             )
         else:
             assert state_spec is not None
-            state = reuse(root, state_spec)
+            state = reuse(root, state_spec, state_spec_sha256)
         (output / "state.spec").write_bytes(state)
+        if guarded_state or state_spec_sha256 is not None:
+            (output / "state.spec.sha256").write_text(
+                digest(state) + "\n", encoding="ascii"
+            )
         archive.append(CpioEntry("state.spec", stat.S_IFREG | 0o400, state))
     archive += [
         CpioEntry("init", stat.S_IFREG | 0o755, binary),
@@ -496,6 +512,15 @@ if __name__ == "__main__":
         type=Path,
         help="reuse a previous state.spec without creating a disk",
     )
+    parser.add_argument(
+        "--guarded-state",
+        action="store_true",
+        help="reserve the final state page for pre-mount admission",
+    )
+    parser.add_argument(
+        "--state-spec-sha256",
+        help="independently retained spec digest for guarded repack",
+    )
     args = parser.parse_args()
     pack(
         args.bundle,
@@ -515,4 +540,6 @@ if __name__ == "__main__":
         args.wine_d3d11,
         args.wine_openvr,
         args.display_test,
+        guarded_state=args.guarded_state,
+        state_spec_sha256=args.state_spec_sha256,
     )

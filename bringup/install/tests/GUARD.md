@@ -51,6 +51,25 @@ header change. This experiment assumes exclusive access and an independently
 reachable restart environment. It cannot demonstrate those, physical
 persistence, Android startup or recovery from mixed boot bytes.
 
+## Installed guard without a patch
+
+Build only `base` above. Replace `--variant "$WORK/modified/$p"` with
+`--candidate` to run the same compiled init with both legacy and guarded
+specifications. The two patched experiments remain separate controls.
+Compare journal replay against excluded boots and check the last guard
+byte and ext4 extent independently. One more boot uses a correctly sized
+generated file to exercise first-use fs-verity. The synthetic archive
+omits `/system`, so startup stops after the measurement. The failure
+path powers off without syncing the filesystem and can leave the next
+boot rebuilding the tree. Use the full installed guest with an orderly
+shutdown to verify persistence and remeasurement without rebuilding.
+
+To exercise packing with that init, set the [paired host verifier](../../../README.md)
+`FRICO_RS_BIN`, add `FRICO_GUARD_TEST_INIT="$WORK/base/$p"`
+to the Python unit test command below and include `test_guarded_state`.
+It uses the smallest whole-GiB prefix the packer accepts for a nonempty
+root (2 GiB sparse), generated board inputs and the actual boot wrapper.
+
 ## Reservation inside the generated prefix
 
 For a separate experiment use a **fresh** `WORK` and the same public

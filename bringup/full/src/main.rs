@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Phoenix initramfs PID 1. The host supplies bytes, never a block-device name.
 pub(crate) mod battery;
+mod state_spec;
 mod storage;
 pub(crate) mod transport;
 

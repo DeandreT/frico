@@ -11,6 +11,13 @@ import subprocess
 import tempfile
 import uuid
 
+from state_spec import GUARD, MAX_SPEC, StateSpec, parse
+
+
+def require_guarded_init(binary: bytes) -> None:
+    if b"FRICO_STATE_V2 guard verified" not in binary:
+        raise ValueError("guarded state requires a compatible Phoenix init")
+
 
 def verity_digest(image: Path) -> str:
     """Linux fs-verity v1, SHA-256, no salt, 4 KiB blocks (aligned input)."""
@@ -36,13 +43,17 @@ def verity_digest(image: Path) -> str:
     return hashlib.sha256(descriptor).hexdigest()
 
 
-def reuse(root: Path, spec: Path) -> bytes:
+def reuse(root: Path, spec: Path, pin: str | None = None) -> bytes:
     """Rebuild boot media for an existing volume without accessing that volume."""
-    data = spec.read_bytes()
-    identity, measurement = data.decode("ascii").splitlines()
-    if uuid.UUID(identity).hex != identity or measurement != verity_digest(root):
+    with spec.open("rb") as source:
+        data = source.read(MAX_SPEC + 1)
+    state = parse(data)
+    expected = hashlib.sha256(data).hexdigest() if state.prefix is not None else None
+    if pin != expected:
+        raise ValueError("guarded repack needs the original state specification digest")
+    if state.measurement != verity_digest(root):
         raise ValueError("state specification does not match Frame root")
-    return f"{identity}\n{measurement}\n".encode("ascii")
+    return state.encode()
 
 
 DESKTOP_SIZE = 433197604
@@ -134,6 +145,8 @@ def prepare(
     d3d9: Path | None = None,
     d3d11: Path | None = None,
     openvr: Path | None = None,
+    *,
+    guarded: bool = False,
 ) -> bytes:
     """Write only a new regular file, never a partition or existing image."""
     if openvr is not None and desktop is None:
@@ -162,9 +175,11 @@ def prepare(
         if desktop is not None:
             seed_desktop(content, desktop, d3d9, d3d11, openvr)
         disk = stage / "state.ext4"
+        prefix = gib << 30
+        extent = prefix - len(GUARD) if guarded else prefix
         with disk.open("xb") as f:
             disk.chmod(0o600)
-            f.truncate(gib << 30)
+            f.truncate(extent)
         subprocess.run(
             [
                 # Map only the builder to root so -d records system files
@@ -188,5 +203,22 @@ def prepare(
             ],
             check=True,
         )
+        if guarded:
+            with disk.open("r+b") as f:
+                f.seek(1024)
+                sb = f.read(1024)
+                if (
+                    sb[56:58] != b"\x53\xef"
+                    or sb[104:120] != identity.bytes
+                    or sb[24:28] != (2).to_bytes(4, "little")
+                    or sb[4:8] != (extent // 4096).to_bytes(4, "little")
+                    or sb[336:340] != bytes(4)
+                    or f.seek(0, 2) != extent
+                ):
+                    raise ValueError("unexpected generated ext4 extent or identity")
+                f.write(GUARD)
+                f.seek(extent)
+                if f.read() != GUARD:
+                    raise ValueError("guard readback failed")
         (output / "state.ext4").hardlink_to(disk)
-    return f"{identity.hex}\n{measurement}\n".encode("ascii")
+    return StateSpec(identity.hex, measurement, prefix if guarded else None).encode()
