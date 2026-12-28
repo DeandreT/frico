@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT AND Unlicense
 // Frico interfaces and reporting: MIT. Ported pico4-fan control policy: Unlicense.
 //! Awake, early-profile subset of overpressure/packages a78867170d00,
-//! phoenix/pico4-power/pico4-fan. No physical I/O or shutdown implementation.
+//! phoenix/pico4-power/pico4-fan. No device selection or shutdown implementation.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::Worker;
 
 mod wire;
 use wire::Fan;

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 target=${1:?supply an absolute private build directory}
 [[ $target = /* ]]
+export RAM_COOLING_SCRATCH="$target"
 args=(--locked --offline --target-dir "$target")
 profile=(--config profile.dev.debug=0 --config profile.dev.incremental=false
          --config profile.test.debug=0 --config profile.test.incremental=false)
