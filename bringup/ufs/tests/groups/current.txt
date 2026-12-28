@@ -1,0 +1,7 @@
+sda 1 2048 8 dtbo
+sdb 1 2048 8 other
+sdc 1 2048 222432912 userdata
+sdd 1 2048 8 other
+sde 1 2048 16 boot
+sde 2 2064 8 recovery
+sdf 1 2048 8 vbmeta

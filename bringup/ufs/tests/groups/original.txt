@@ -1,0 +1,7 @@
+sda 1 2048 222432912 userdata
+sdb 1 2048 16 boot
+sdb 2 2064 8 recovery
+sdc 1 2048 8 dtbo
+sdd 1 2048 8 vbmeta
+sde 1 2048 8 other
+sdf 1 2048 8 other
