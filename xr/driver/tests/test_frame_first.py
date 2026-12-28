@@ -17,7 +17,7 @@ def records() -> list[bytes]:
     def emit(kind: int, call: int, x: int = 0, y: int = 0, result: int = 0) -> None:
         i = len(slots) + 1
         slots.append(
-            f"TRACE-SLOT {i} {kind} {100 + i} 42 1 {call or i} {x} {y} {result}".encode()
+            f"TRACE-SLOT {i} {kind} {103 + i} 42 1 {call or i} {x} {y} {result}".encode()
         )
 
     emit(1, 0, 4, 2)
@@ -76,6 +76,29 @@ def prefix(n: int, extra: tuple[bytes, ...] = ()) -> list[bytes]:
     return rows
 
 
+def deferred(*outcomes: int | None) -> list[bytes]:
+    """Move the real commit after both WSI returns; optionally retry EACCES."""
+    rows = records()
+    events = [s.split() for s in rows[4:49]]
+    attempt, result = events[33:35]
+    del events[33:35]
+    # Drop asynchronous flip/idle: successful commit alone need not have a
+    # callback by snapshot. Preserve both complete acquisition/present pairs.
+    events = [e for e in events if e[2] not in (b"27", b"28")]
+    for outcome in outcomes:
+        events.append(attempt.copy())
+        if outcome is not None:
+            events.append([*result[:-1], str(outcome).encode()])
+    ids = {
+        e[1]: str(i).encode()
+        for i, e in enumerate(events, 1)
+        if e[2] in (b"1", b"3", b"5", b"7")
+    }
+    for i, e in enumerate(events, 1):
+        e[1], e[3], e[6] = str(i).encode(), str(103 + i).encode(), ids[e[6]]
+    return prefix(0, tuple(b" ".join(e) for e in events))
+
+
 class FirstTests(unittest.TestCase):
     def test_correlated(self) -> None:
         with self.assertRaises(ValueError):
@@ -91,6 +114,55 @@ class FirstTests(unittest.TestCase):
         ):
             self.assertIn(text, out.getvalue())
         self.assertNotIn("present-submit 2", out.getvalue())
+
+    def test_early_acquisition(self) -> None:
+        rows = records()
+        rows[9] = rows[9].replace(b"5 109 ", b"5 107 ")
+        with redirect_stdout(StringIO()) as out, self.assertRaises(ValueError):
+            report_late(rows, first=True)
+        self.assertIn("matched cycles: 1", out.getvalue())
+
+    def test_push_provenance(self) -> None:
+        for slot, field, value in (
+            (18, 8, 8),  # same serial as the pre-present raster work
+            (18, 8, 0),
+            (18, 6, 6),
+            (18, 7, 2),
+            (8, 8, 10),  # snapshot has already reached a later serial
+            (10, 8, 10),  # newer activity on the same queue
+        ):
+            rows = records()
+            fields = rows[slot + 3].split()
+            fields[field] = str(value).encode()
+            rows[slot + 3] = b" ".join(fields)
+            with (
+                self.subTest(slot=slot, value=value),
+                redirect_stdout(StringIO()) as out,
+                self.assertRaises(ValueError),
+            ):
+                report_late(rows, first=True)
+            self.assertNotIn("present-submit", out.getvalue())
+            self.assertIn("matched cycles: 2", out.getvalue())
+
+    def test_deferred_atomic(self) -> None:
+        for outcomes in ((), (0,), (-13, 0)):
+            with self.subTest(outcomes=outcomes), redirect_stdout(StringIO()) as out:
+                report_late(deferred(*outcomes), first=True)
+            self.assertIn("matched cycles: 2", out.getvalue())
+            self.assertNotIn(" flip ", out.getvalue())
+        for outcomes, reason in (
+            ((None,), "missing atomic result"),
+            ((-13,), "unrecovered atomic error"),
+            ((-13, None), "missing atomic result"),
+            ((-5, 0), "Unpaired atomic"),
+        ):
+            with (
+                self.subTest(outcomes=outcomes),
+                redirect_stdout(StringIO()) as out,
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                report_late(deferred(*outcomes), first=True)
+            self.assertIn("matched cycles: 2", out.getvalue())
 
     def test_partial(self) -> None:
         for n, text in (
@@ -135,7 +207,7 @@ class FirstTests(unittest.TestCase):
 
     def test_release_and_non_present(self) -> None:
         with redirect_stdout(StringIO()) as out, self.assertRaises(ValueError):
-            report_late(prefix(11, (b"TRACE-SLOT 12 30 112 42 1 6 3 0 0",)), first=True)
+            report_late(prefix(11, (b"TRACE-SLOT 12 30 115 42 1 6 3 0 0",)), first=True)
         self.assertIn("explicit-release", out.getvalue())
         self.assertIn("unpresented indices: []", out.getvalue())
         for call in (0, 1):
@@ -149,12 +221,12 @@ class FirstTests(unittest.TestCase):
                 )
 
     def test_cut_and_overflow(self) -> None:
-        # Ten worker and eighteen path events in the base. Extend with
+        # Ten worker records in the base. Extend with
         # context and a cutoff, independently of the 128-slot recorder.
         extra = tuple(
-            f"TRACE-SLOT {i} 48 {100 + i} 42 1 6 1 8 1".encode() for i in range(46, 53)
+            f"TRACE-SLOT {i} 48 {103 + i} 42 1 6 1 8 1".encode() for i in range(46, 53)
         )
-        rows = prefix(45, (*extra, b"TRACE-SLOT 53 50 153 42 1 6 48 0 0"))
+        rows = prefix(45, (*extra, b"TRACE-SLOT 53 50 156 42 1 6 48 0 0"))
         with (
             redirect_stdout(StringIO()) as out,
             self.assertRaisesRegex(ValueError, "diagnostic cutoff"),
@@ -169,3 +241,15 @@ class FirstTests(unittest.TestCase):
         ):
             report_late(rows, first=True)
         self.assertNotIn("matched cycles", out.getvalue())
+
+    def test_path_cut_during_retry(self) -> None:
+        # 16 path records through QUEUED. Two EACCES returns and a third
+        # attempt fill the budget; its result is explicitly unavailable.
+        extra = tuple(
+            f"TRACE-SLOT {i} {25 if i % 2 == 0 else 26} {103 + i} 42 1 12 3 1 {0 if i % 2 == 0 else -13}".encode()
+            for i in range(34, 39)
+        )
+        rows = prefix(33, (*extra, b"TRACE-SLOT 39 31 142 42 1 12 26 0 0"))
+        with redirect_stdout(StringIO()) as out, self.assertRaises(ValueError):
+            report_late(rows, first=True)
+        self.assertIn("path-cut first omitted kind 26", out.getvalue())

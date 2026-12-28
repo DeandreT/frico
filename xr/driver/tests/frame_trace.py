@@ -116,6 +116,15 @@ def report_late(lines: list[bytes], *, first: bool = False) -> None:
         print("Zero reservations; no recorded calls, recorder activity unconfirmed")
     if len(slots) == 1 and int(slots[0][1]) > 128:
         print("Overflow: retained prefix only; terminal outcomes unknown")
+        if first:
+            for line in lines:
+                if line.startswith(b"TRACE-SLOT "):
+                    kind = line.split()[2:3]
+                    if kind in ([b"31"], [b"50"]):
+                        print(
+                            "Prefix cutoff marker:",
+                            "path" if kind == [b"31"] else "worker",
+                        )
         raw_slots("prefix")
         raise ValueError("Trace overflow")
     try:

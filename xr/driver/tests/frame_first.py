@@ -104,19 +104,9 @@ def explain(events: list["Event"]) -> None:
 
     # Only a push made inside the traced WSI helper ties a worker job to
     # this present. Earlier work on the same queue is only a predecessor.
-    pushed = {(e.x, e.y) for e in path if e.kind == 17}
+    pushes = [e for e in path if e.kind == 17]
+    pushed = {}
     focus = next((e for e in path if e.kind == 12), None)
-    for e in work:
-        if e.kind == 50:
-            continue
-        role = "context"
-        if (e.x, e.y) in pushed:
-            role = "present-submit"
-        elif focus and e.x != focus.x:
-            role = "other-queue"
-        elif any(e.x == q and e.y < serial for q, serial in pushed):
-            role = "earlier-submit"
-        print(e.ns, role, e.x, e.y, WORK[e.kind], e.result)
 
     entries = [
         e for e in events if e.kind == 7 and e.slot > acquire.slot and e.x == image
@@ -125,6 +115,7 @@ def explain(events: list["Event"]) -> None:
     pending = sequence = None
     atomic = committed = flipped = released = returned = False
     errors = []
+    last_commit_error = 0
     for e in path[1:]:
         k = e.kind
         print(e.ns, PATH[k], e.x, e.y, e.result)
@@ -167,13 +158,33 @@ def explain(events: list["Event"]) -> None:
             pending = e.y if k == 15 else None
             if k == 16 and e.result:
                 errors.append("pending wait failed")
+            if k == 17:
+                # Serial allocation and this marker run under the queue mutex
+                # before enqueue telemetry, worker notification and dispatch.
+                if (
+                    e.y <= 0
+                    or any(
+                        prior.x == e.x and prior.y >= e.y
+                        for prior in snapshots + work + pushes
+                        if prior.slot < e.slot and prior.kind != 50
+                    )
+                    or any(s.slot >= e.slot for s in snapshots)
+                ):
+                    raise ValueError("Contradictory WSI push serial")
+                pushed[e.x, e.y] = e.slot
         elif k in (25, 26, 27, 28):
             if phase != 24 or sequence != e.y:
                 raise ValueError("Unmatched display sequence")
-            if k == 25 and not atomic and not committed:
+            if (
+                k == 25
+                and not atomic
+                and not committed
+                and last_commit_error in (0, -13)
+            ):
                 atomic = True
             elif k == 26 and atomic:
                 atomic, committed = False, e.result == 0
+                last_commit_error = e.result
             elif k == 27 and committed and not flipped:
                 flipped = True
             elif k == 28 and flipped and not released:
@@ -204,8 +215,31 @@ def explain(events: list["Event"]) -> None:
             phase = k
             if k == 24:
                 sequence = e.y
+                if not sequence:
+                    raise ValueError("Missing display sequence")
             if k in (14, 19) and e.result:
                 errors.append(PATH[k] + " failed")
+            if k == 14 and not e.result and not pushes:
+                errors.append("no correlated queue push")
+    for e in work:
+        if e.kind == 50:
+            continue
+        role = "context"
+        if (e.x, e.y) in pushed:
+            if e.slot <= pushed[e.x, e.y]:
+                raise ValueError("Worker preceded its WSI push")
+            role = "present-submit"
+        elif focus and e.x != focus.x:
+            role = "other-queue"
+        elif any(e.x == q and e.y < serial for q, serial in pushed):
+            role = "earlier-submit"
+        print(e.ns, role, e.x, e.y, WORK[e.kind], e.result)
+        if e.kind == 47 and e.result:
+            errors.append(f"driver submit returned {e.result}")
+    if atomic:
+        errors.append("missing atomic result")
+    if last_commit_error and not atomic:
+        errors.append(f"unrecovered atomic error {last_commit_error}")
     if focus and not returned:
         print(
             "Last synchronous boundary:",

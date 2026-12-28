@@ -43,12 +43,31 @@
 +      FIRST_PHASE(queue, FIRST_DONE, result);
 +      first_worker = (struct first_job){0};
        if (unlikely(result != VK_SUCCESS)) {
-@@ -1027,4 +1039,6 @@
+@@ -958,3 +970,3 @@
+ static VkResult
+-vk_queue_submit_move_binary_waits_to_temps(struct vk_device *device,
++vk_queue_submit_move_binary_waits_to_temps(struct vk_queue *queue,
+                                            struct vk_queue_submit *submit,
+@@ -962,2 +974,3 @@
+ {
++   struct vk_device *device = queue->base.device;
+    VkResult result;
+@@ -1027,4 +1040,6 @@
         */
 +      first_path(FIRST_PENDING, first_submit, queue->first_id, i, 0);
        result = vk_sync_wait(device, submit->waits[i].sync, 0,
                              VK_SYNC_WAIT_PENDING, UINT64_MAX);
 +      first_path(FIRST_PENDING_DONE, first_submit, queue->first_id, i, result);
+       if (unlikely(result != VK_SUCCESS))
+@@ -1091,3 +1106,3 @@
+       if (vk_device_supports_threaded_submit(device)) {
+-         result = vk_queue_submit_move_binary_waits_to_temps(device, submit, false);
++         result = vk_queue_submit_move_binary_waits_to_temps(queue, submit, false);
+          if (unlikely(result != VK_SUCCESS))
+@@ -1143,3 +1158,3 @@
+    case VK_QUEUE_SUBMIT_MODE_THREADED:
+-      result = vk_queue_submit_move_binary_waits_to_temps(device, submit, true);
++      result = vk_queue_submit_move_binary_waits_to_temps(queue, submit, true);
        if (unlikely(result != VK_SUCCESS))
 --- a/src/gallium/frontends/lavapipe/lvp_device.c
 +++ b/src/gallium/frontends/lavapipe/lvp_device.c
