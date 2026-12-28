@@ -47,6 +47,11 @@ def repack(media: Path, pin: bytes) -> None:
     spec = (media / "state.spec").read_bytes()
     root = media / "seed/frame.btrfs"
     validate((media / "state.ext4").read_bytes(), spec, root, pin)
+    wrap_fixture(media, spec)
+
+
+def wrap_fixture(media: Path, spec: bytes) -> None:
+    root = media / "seed/frame.btrfs"
     root_spec = f"btrfs\n{root.stat().st_size}\n{hashlib.sha256(root.read_bytes()).hexdigest()}\n5\n"
     entries = [
         CpioEntry(name, stat.S_IFREG | 0o400, value)

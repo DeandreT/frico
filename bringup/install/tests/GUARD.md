@@ -86,3 +86,28 @@ preflight, then adds a complete ordinary-unit check for the versioned
 fixture only. No return payload is sent in that comparison. This extra
 condition cannot constrain older boot-only binaries or prove that an
 independent environment will be reachable after interruption.
+
+### Versioned boot return
+
+The same `--run-ignored all` command includes `prefix::versioned`. It
+uses two private directories, one per format. The legacy case uses the
+original feeder and target. The guarded case uses the same protocol
+and a fixture feeder restricted to one nonzero boot chunk. It appends
+the exact `FRICO_STATE_V2` specification to the final installation
+(`FRICOI02`) and return (`FRICOR02`) plans. The original parser must
+reject both. The fixture checks the operation and canonical specification
+before reusing the existing chunk and context checks.
+
+The parent retains the capture manifest and specification digests in
+memory. It accepts a final plan digest only after verified readback and
+acknowledgment. This models independent custody; the digest alone cannot
+prove completion. The host reconstructs the installation evidence from
+the paired media before planning return. Test changes to the embedded
+specification, external file, boot, original images and geometry separately.
+
+The target buffers into memory, repeats admission and counts bytes written
+to the disposable boot file. Inject late changes between buffering and
+admission. The counter excludes fixture edits. The shortened file case
+holds synthetic inventory fixed. These checks assume exclusive access;
+they cannot establish physical persistence, atomic writes, independent
+entry or protection against a deliberately substituted legacy toolchain.
