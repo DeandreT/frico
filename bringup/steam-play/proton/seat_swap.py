@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Two cooperating observers: SteamRT owns the PE, the seat owns composition."""
-import concurrent.futures as futures
+from concurrent import futures
 import os
 from pathlib import Path
 import select
@@ -14,6 +14,56 @@ from seat_pixels import event, score
 HOME = Path.home()
 DRIVE = HOME / "compat/pfx/drive_c"
 STAGES = (("first", "seen"), ("second", "checked"))
+FIRST_WAIT = 480
+SECOND_WAIT = 100
+
+
+def launch(verifier: list[str], entry: list[str], observer: list[str], home: Path) -> int:
+    """Record the two command statuses even when the observer also fails."""
+    done = home / ".runtime-exit"
+    success = home / ".inner-ok"
+    started = home / ".app-start"
+    if any(os.path.lexists(p) for p in (done, success, started)):
+        raise RuntimeError("stale launch marker")
+    runtime_dir = home / "SteamLinuxRuntime_4-arm64"
+    event("VERIFY-START")
+    result = sp.call(verifier, cwd=runtime_dir)
+    event("VERIFY-RETURN", result)
+    if result:
+        event("ENTRY-SKIPPED", "SEAT-SKIPPED")
+        return result
+
+    event("ENTRY-ATTEMPT")
+    with sp.Popen(entry, cwd=runtime_dir) as process:
+        while not started.exists() and process.poll() is None:
+            time.sleep(.1)
+        seat_process = None
+        if started.exists():
+            event("SEAT-START")
+            seat_process = sp.Popen(observer, cwd=home)
+        result = process.wait()
+        event("ENTRY-RETURN", result)
+        done.touch(exist_ok=False)
+    if seat_process is None:
+        event("SEAT-SKIPPED")
+        return result or 1
+    seat_result = seat_process.wait()
+    event("SEAT-RETURN", seat_result)
+    event("INNER-COMPLETED", success.is_file())
+    return result or seat_result or int(not success.is_file())
+
+
+def outer() -> int:
+    namespace = os.readlink("/proc/self/ns/mnt")
+    result = launch(
+        ["timeout", "--verbose", "-k", "5", "90", "pressure-vessel/bin/pv-verify"],
+        ["timeout", "--verbose", "-k", "10", "1630", "./_v2-entry-point",
+         "--verb=waitforexitandrun", "--", "/usr/bin/bash", str(HOME / "seat_swap.sh"),
+         "inner", namespace],
+        [sys.executable, "-Bu", "seat_swap.py", "seat"], HOME,
+    )
+    event("APP-RETURN", result)
+    return result
 
 
 def sample(mode: str, timeout: float) -> bytes:
@@ -24,8 +74,10 @@ def runtime(tool: Path, target: str) -> None:
     failed = False
     child = None
     with open("readback.log", "xb") as log:
+        event("WRAPPER-START")
+        (HOME / ".app-start").touch(exist_ok=False)
         app = sp.Popen([tool / "proton", "waitforexitandrun", target], stdout=log, stderr=log)
-        deadline = time.monotonic() + 480
+        deadline = time.monotonic() + FIRST_WAIT
         for ready, ack in STAGES:
             while not (DRIVE / ready).exists():
                 if app.poll() is not None or time.monotonic() >= deadline:
@@ -51,7 +103,7 @@ def runtime(tool: Path, target: str) -> None:
                     for key in ("GAMESCOPE_WAYLAND_DISPLAY", "ENABLE_GAMESCOPE_WSI",
                                 "DISABLE_GAMESCOPE_WSI", "DXVK_HDR", "ENABLE_HDR_WSI"):
                         event(key, next((v for v in environ if v.startswith(key.encode() + b"=")), "unset"))
-                except (Exception, SystemExit) as exc:
+                except (Exception, SystemExit) as exc:  # noqa: BLE001 - still acknowledge both phases
                     event("renderer failure", exc)
                     failed = True
                 xid = b""
@@ -67,16 +119,21 @@ def runtime(tool: Path, target: str) -> None:
                 failed |= not xid or not (DRIVE / ack).exists()
             finally:
                 (DRIVE / ack).touch()
+            deadline = time.monotonic() + SECOND_WAIT
         if child is None or not select.select([child], [], [], 60)[0]:
             event("child exit unverified")
             failed = True
         else:
             event("SWAP12-CHILD-EXITED")
             os.close(child)
-        result = app.wait(timeout=60)
+        try:
+            result = app.wait(timeout=60)
+        except sp.TimeoutExpired:
+            event("WRAPPER-EXIT", "unknown: wait timed out")
+            raise
         event("WRAPPER-EXIT", result)
         if failed or result:
-            raise SystemExit(1)
+            raise SystemExit(result or 1)
 
 
 def seat() -> None:
@@ -85,7 +142,7 @@ def seat() -> None:
     xid = None
     with futures.ThreadPoolExecutor(max_workers=3) as pool:
         for phase, (ready, ack) in enumerate(STAGES):
-            limit = time.monotonic() + (620 if not phase else 100)
+            limit = time.monotonic() + (SECOND_WAIT if phase else FIRST_WAIT)
             while not (DRIVE / ready).exists():
                 if (HOME / ".runtime-exit").exists() or time.monotonic() > limit:
                     raise RuntimeError("missing " + ready)
@@ -121,7 +178,7 @@ def seat() -> None:
                                 hits.add(mode)
                                 if not phase:
                                     baseline[mode] = pixels
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001 - record each independent delivery
                             event(ready, attempt, mode, "unavailable", exc)
                     if len(hits) == 3:
                         break
@@ -143,5 +200,9 @@ if __name__ == "__main__":
         raise SystemExit("requires the disposable game Xwayland")
     if len(sys.argv) == 3:
         runtime(Path(sys.argv[1]), sys.argv[2])
-    else:
+    elif sys.argv[1:] == ["seat"]:
         seat()
+    elif len(sys.argv) == 1:
+        raise SystemExit(outer())
+    else:
+        raise SystemExit("unexpected arguments")

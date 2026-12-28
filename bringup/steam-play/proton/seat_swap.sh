@@ -19,25 +19,25 @@ if [[ ${1:-} != inner ]]; then
     export PROTONFIXES_DISABLE=1 PROTON_NO_FSYNC=1 PROTON_USE_XALIA=0
     export LIBGL_ALWAYS_SOFTWARE=true
     export WINEDEBUG=-all,err+all,+timestamp,+loaddll
-    python3 -Bu seat_swap.py &
-    observer=$!
-    cd SteamLinuxRuntime_4-arm64
-    rc=0
-    timeout -k 5 90 pressure-vessel/bin/pv-verify || rc=$?
-    if (( ! rc )); then
-        timeout -k 10 930 ./_v2-entry-point --verb=waitforexitandrun -- /usr/bin/bash \
-            "$HOME/seat_swap.sh" inner "$(readlink /proc/self/ns/mnt)" || rc=$?
-    fi
-    echo "RUNTIME-EXIT=$rc"
-    touch "$HOME/.runtime-exit"
-    wait "$observer" || rc=1
-    exit "$rc"
+    exec python3 -Bu seat_swap.py
 fi
+event() {
+    python3 -B -c 'import sys,time; print(round(time.monotonic(), 3), *sys.argv[1:])' "$@" >&2
+}
+stage() {
+    local name=$1 status=0
+    shift
+    event "$name-START"
+    "$@" || status=$?
+    event "$name-RETURN" "$status"
+    return "$status"
+}
+trap 'event INNER-RETURN "$?"' EXIT
 . /usr/lib/os-release
 [[ $ID:$VERSION_ID:$EUID == steamrt:4:1000 && $VARIANT_ID == com.valvesoftware.steamruntime.platform-arm64-steamrt4 ]]
 [[ $BUILD_ID == 4.0.20261110.268882 && $(readlink /proc/self/ns/mnt) != "$2" ]]
-echo "CONTAINER $VARIANT_ID $BUILD_ID"
-timeout 12 python3 - <<'PY'
+event CONTAINER "$VARIANT_ID" "$BUILD_ID"
+timeout -k 5 12 python3 - <<'PY'
 import ctypes as c
 x = c.CDLL("libX11.so.6")
 x.XOpenDisplay.restype = c.c_void_p
@@ -56,20 +56,28 @@ export LIBGL_DRIVERS_PATH="$HOME/sw" LP_NUM_THREADS=2
 sed "s|/usr/lib/libvulkan_lvp.so|$HOME/sw/libvulkan_lvp.so|" sw/lvp_icd.aarch64.json >lvp.json
 export VK_DRIVER_FILES="$HOME/lvp.json" VK_ICD_FILENAMES="$HOME/lvp.json"
 env | grep -E '^(ENABLE_GAMESCOPE_WSI|DISABLE_GAMESCOPE_WSI|DXVK_HDR|ENABLE_HDR_WSI|GAMESCOPE_WAYLAND_DISPLAY|DISPLAY)=' || :
-path=$(timeout -k 5 300 "$p/proton" getcompatpath "$HOME/swap12.exe" 2>bootstrap.log)
+[[ -d compat && ! -L compat ]]
+contents=$(ls -A compat)
+[[ -z $contents ]]
+bootstrap() {
+    timeout --verbose -k 5 300 "$p/proton" getcompatpath "$HOME/swap12.exe" 2>bootstrap.log
+}
+path=$(stage BOOTSTRAP bootstrap)
 [[ ${path%$'\r'} == 'Z:\home\steamos\swap12.exe' ]]
 export WINEPREFIX="$HOME/compat/pfx"
-timeout -k 5 75 "$p/files/bin-arm64/wineserver" -w
+stage BOOTSTRAP-DRAIN timeout --verbose -k 5 75 "$p/files/bin-arm64/wineserver" -w
 echo BOOTSTRAP-DRAINED
 export VKD3D_DEBUG=info WINEDEBUG="$WINEDEBUG,+explorer,+steam,+process"
 rc=0
-timeout -k 5 610 python3 -Bu seat_swap.py "$p" "${path%$'\r'}" || rc=$?
-if timeout -k 5 120 "$p/files/bin-arm64/wineserver" -w; then
+stage APPLICATION timeout --verbose -k 5 1010 python3 -Bu seat_swap.py "$p" "${path%$'\r'}" || rc=$?
+if stage APPLICATION-DRAIN timeout --verbose -k 5 120 "$p/files/bin-arm64/wineserver" -w; then
     echo D3D12-DRAINED
 else
+    drain=$?
     echo D3D12-DRAIN-FAILED
-    rc=1
+    if (( ! rc )); then rc=$drain; fi
 fi
 grep -Ei 'Loaded .*\\(steam|swap12)\.exe|exit_code .*process_exiting 1|PRESENT fence|desktop message loop' readback.log || :
 grep -Ei 'llvmpipe|vkd3d-proton - build|swapchain.*(format|color|present)|gamescope.wsi|err:|failed:' readback.log | tail -60 || :
+if (( ! rc )); then touch .inner-ok; fi
 exit "$rc"

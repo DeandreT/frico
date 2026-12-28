@@ -3,6 +3,15 @@
 import os
 from pathlib import Path
 import sys
+import time
+
+
+def observation_status(application: int | None, observer: int) -> int:
+    """Called by the system observer after its independent shutdown checks."""
+    result = (1 if application is None else application) or observer
+    print(round(time.monotonic(), 3), "APP_EXIT", application, "OBSERVER_EXIT", observer,
+          "OBSERVE_RC", result, flush=True)
+    return result
 
 
 def snapshot(gamescope: int, steam: int, proc: Path, client: Path, compositor: Path,
