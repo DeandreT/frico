@@ -31,3 +31,20 @@ Require all phase checks and `done`. Durations include child startup and
 decoding. The barriers deliberately stabilize the sampled phases. This
 does not measure how often a periodic probe catches a real restart, prove
 client log attribution or establish a physical response budget.
+
+## Generated client responses
+
+From the repository root run
+`python3 -B -m unittest discover -s bringup/root-status/tests/command-phase -p test_client_phase.py`.
+This separate host test feeds generated `vrclient_vrstartup.txt` segments
+and typed command records to `client_phase.classify`. It assumes a successful
+selector `exec` preserves the command PID. The file has no boot or invocation
+field: the caller must independently establish fresh, complete coverage of
+one bracketed generation. A zeroed stop slot carries no shutdown evidence.
+
+The proof requires known English UTC timestamps and continuous bounds on
+realtime minus monotonic over the whole interval. It expands each timestamp
+by one unit of its displayed precision on either side before checking both
+command clocks. It returns only phase and response labels in file order, or
+unknown. It cannot authenticate user text, establish the deployed timezone
+or command forms, or measure how long records survive restart.
