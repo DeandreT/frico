@@ -78,6 +78,13 @@ def decode(lines: list[bytes]) -> list[Event]:
 
 def report_late(lines: list[bytes]) -> None:
     """Print the independent observations before applying qualification gates."""
+
+    def raw_slots(label: str) -> None:
+        for line in lines:
+            if line.startswith(b"TRACE-SLOT "):
+                fields = line.decode("ascii", "replace").split()
+                print(label, *fields[1:4], *fields[5:])
+
     for line in lines:
         if line.startswith(
             (
@@ -100,19 +107,13 @@ def report_late(lines: list[bytes]) -> None:
         print("Zero reservations; no recorded calls, recorder activity unconfirmed")
     if len(slots) == 1 and int(slots[0][1]) > 128:
         print("Overflow: retained prefix only; terminal outcomes unknown")
-        for line in lines:
-            if line.startswith(b"TRACE-SLOT "):
-                fields = line.split()
-                print("prefix", *(fields[1:4] + fields[5:]))
+        raw_slots("prefix")
         raise ValueError("Trace overflow")
     try:
         report(lines)
     except ValueError:
         print("Unqualified trace; raw slots without writer IDs:")
-        for line in lines:
-            if line.startswith(b"TRACE-SLOT "):
-                fields = line.split()
-                print("slot", *(fields[1:4] + fields[5:]))
+        raw_slots("slot")
         raise
     check_prestop(lines, late=True)
 
