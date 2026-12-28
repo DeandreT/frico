@@ -5,8 +5,16 @@ It needs a GNU C11 host compiler (`cc`), GNU coreutils, sed and curl. Pass the
 root of an extracted [pinned Linux tree](https://github.com/overpressure/linux/tree/dc26a086d9744a3fbc6f0adedd0927ea4422a67f)
 as the sole argument to run offline. The runner checks each full file's SHA-256
 before extracting the listed ranges with their notices into temporary storage.
-It builds and runs a host executable only. The upstream sources retain their
-original licenses; the Sharp driver is GPL-2.0-only.
+It builds and runs a host executable only.
+
+## Licensing
+
+Frico's original host code, test runner and documentation use the
+[MIT License](../../../LICENSE). The Linux excerpts in the temporary
+`pinned.h` and any portions derived from them retain their upstream licenses
+and notices. The Sharp driver is GPL-2.0-only, so distribution of the combined
+translation unit or executable must comply with GPL-2.0-only and preserve
+the applicable notices.
 
 ## Boundary
 

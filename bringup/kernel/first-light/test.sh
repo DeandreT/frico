@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT
 set -eu
 here=$(dirname "$(realpath "$0")")
 tmp=$(mktemp -d)

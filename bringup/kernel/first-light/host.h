@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT
 // Single-threaded kernel interfaces for the pinned callback bodies.
 #include <assert.h>
 #include <errno.h>

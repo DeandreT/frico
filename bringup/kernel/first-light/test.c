@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT
 #include "host.h"
 // Kernel loops compare signed indexes with ARRAY_SIZE.
 #pragma GCC diagnostic push
