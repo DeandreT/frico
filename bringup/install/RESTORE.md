@@ -37,8 +37,12 @@ original boot bytes and did not exercise this paired restore procedure.
 
 ## Verify the combined backup offline
 
-After transport ends, keep both owner-only directories unchanged. From the
-checkout root, use the [capture host environment](../ufs/README.md#prepare-on-the-trusted-host)
+This check verifies the [four installed images](../ufs/README.md) and
+the [full raw `userdata` backup](../ufs/BACKUP.md#what-the-five-images-cover).
+It excludes the separate `metadata` and `persist` partitions. Keep both
+owner-only directories unchanged.
+
+From the checkout root, use the [capture host environment](../ufs/README.md#prepare-on-the-trusted-host)
 and the original `images/` and `preserved/` paths. Retrieve the three
 lowercase SHA-256 digests from independent records: the original
 `installed.json` and `geometry.txt` pins approved before backup, and the
