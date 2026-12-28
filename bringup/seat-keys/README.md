@@ -60,8 +60,15 @@ vendor dump-info and migration jobs. Check for other activation paths,
 including user overrides, sockets and generators, before accepting the graph.
 Only the isolated virt initramfs creates `/run/seat-keys-virt` in the
 shared guest `/run` before switch-root. Preload uinput and evdev if modular.
-Use `frico.seat-keys=once systemd.unit=seat-keys-boot.service systemd.getty_auto=no`
-with the normal early boot and no graphical, getty, network, audio or other
+Append `virt.SEAT_CMDLINE` to this disposable guest's kernel arguments
+before any `--`. Keep `-nic none`. Phoenix builds the traffic equalizer
+into the kernel; [its default creates one virtual master even without a NIC](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/net/sched/sch_teql.c#L517-L549).
+`sch_teql.max_equalizers=0` prevents that registration for this boot.
+Keep both workers in the guest's network namespace. Neither a private
+service namespace nor an exception for a down interface establishes
+guest-wide loopback isolation.
+
+Use normal early boot and no graphical, getty, network, audio or other
 input clients. [Systemd 257](https://github.com/systemd/systemd/blob/v257.7/src/login/logind-session.h#L41-L65)
 permits device access for a regular `user` session and starts its user manager.
 Keep that manager idle with a guest-only empty user target selected through
@@ -91,6 +98,12 @@ lost session, missing handback, or incomplete observation invalidates the run.
 
 ## Evidence
 
+- Both workers must print `KEYS guest=ok` before their local socket setup.
+  A refusal prints `stage=guest reason=` with a fixed label for the virt
+  check, command-line access, missing opt-in, interface enumeration,
+  empty inventory, extra entries or a sole non-loopback entry. Do not log
+  raw arguments, interface names or network state. A refusal precedes
+  input discovery and cannot establish any delivery result.
 - Root owns the two uinput writers. It publishes only kernel sysnames to
   the local reader and accepts only successive step numbers. The fixed
   sequence never derives input from an observed event. `pm8941_resin` is

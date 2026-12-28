@@ -10,6 +10,12 @@ import time
 
 from qemu_fixture import read_guest
 
+# Disposable virt guest only. Keep the worker's exact one-interface test.
+SEAT_CMDLINE = (
+    "frico.seat-keys=once systemd.unit=seat-keys-boot.service "
+    "systemd.getty_auto=no sch_teql.max_equalizers=0"
+)
+
 
 def masks(basic_wants: Iterable[str]) -> dict[str, str]:
     """Supply the union of installed basic.target.wants basenames."""

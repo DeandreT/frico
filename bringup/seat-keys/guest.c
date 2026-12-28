@@ -2,6 +2,7 @@
 // One disposable ARM64 virt boot. No path or event supplied by the caller.
 #define _GNU_SOURCE
 #include "control.h"
+#include "guard.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -37,24 +38,6 @@ static uint64_t now(void)
     struct timespec t;
     REQUIRE(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
     return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
-}
-
-static void guest_only(void)
-{
-    char buf[4096] = {0};
-    int fd = open("/sys/firmware/devicetree/base/compatible", O_RDONLY);
-    REQUIRE(fd >= 0 && read(fd, buf, sizeof buf) >= 17 && !strcmp(buf, "linux,dummy-virt"));
-    close(fd);
-    FILE *cmd = fopen("/proc/cmdline", "r");
-    REQUIRE(cmd);
-    bool enabled = false;
-    while (fscanf(cmd, "%4095s", buf) == 1)
-        enabled |= !strcmp(buf, "frico.seat-keys=once");
-    fclose(cmd);
-    glob_t net = {0};
-    REQUIRE(enabled && !glob("/sys/class/net/*", GLOB_ERR, NULL, &net) &&
-            net.gl_pathc == 1 && !strcmp(net.gl_pathv[0], "/sys/class/net/lo"));
-    globfree(&net);
 }
 
 static const struct sockaddr_un address = {
@@ -549,7 +532,12 @@ int main(void)
 {
     setbuf(stdout, NULL);
     alarm(60);
-    guest_only();
+    const char *reason = guest_guard();
+    if (reason) {
+        printf("KEYS incomplete stage=guest reason=%s\n", reason);
+        return 1;
+    }
+    puts("KEYS guest=ok");
     int sock = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     REQUIRE(sock >= 0);
     if (getuid() == 0)

@@ -1,11 +1,47 @@
 // SPDX-License-Identifier: MIT
 // No device, libinput, login or bus calls.
 #include "control.h"
+#include "guard.h"
 #include <assert.h>
 #include <stdio.h>
 
+static void command(const char *line, const char *expected)
+{
+    FILE *cmd = fmemopen((void *)line, strlen(line), "r");
+    assert(cmd);
+    const char *result = opt_in(cmd);
+    assert(expected ? result && !strcmp(result, expected) : !result);
+    fclose(cmd);
+}
+
+static void guards(void)
+{
+    assert(!strcmp(opt_in(NULL), "cmdline-open"));
+    command("quiet frico.seat-keys=once systemd.getty_auto=no\n", NULL);
+    command("frico.seat-keys=once -- init\n", NULL);
+    command("quiet -- frico.seat-keys=once\n", "opt-in");
+    command("xfrico.seat-keys=once frico.seat-keys=once-more\n", "opt-in");
+    command("other=\"a frico.seat-keys=once b\"\n", "opt-in");
+    command("sch_teql.max_equalizers=0\n", "opt-in");
+    char long_word[4160];
+    memset(long_word, 'a', 4095);
+    strcpy(long_word + 4095, "frico.seat-keys=once");
+    command(long_word, "cmdline-length");
+
+    char *paths[] = {"/sys/class/net/lo", "/sys/class/net/teql0", NULL};
+    glob_t net = {.gl_pathc = 2, .gl_pathv = paths};
+    assert(!strcmp(loopback_only(GLOB_ABORTED, &net), "net-enumeration"));
+    assert(!strcmp(loopback_only(GLOB_NOMATCH, &net), "net-empty"));
+    assert(!strcmp(loopback_only(0, &net), "net-extra"));
+    net.gl_pathc = 1;
+    assert(!loopback_only(0, &net));
+    net.gl_pathv++;
+    assert(!strcmp(loopback_only(0, &net), "net-loopback"));
+}
+
 int main(void)
 {
+    guards();
     assert(isolated((struct holders){3,1,1}, true));
     assert(isolated((struct holders){2,1,1}, false));
     assert(!isolated((struct holders){3,1,1}, false));
