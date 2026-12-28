@@ -46,3 +46,13 @@ the mapped PID and executable match. The client has its own identity and
 wait status. Fault and teardown labels preserve order within each log,
 with at most two occurrences per label shown. A missing label cannot
 exclude an unlogged failure. Keep guest logs and sample data private.
+
+For a matched audio comparison, boot first without audio daemons. In a
+second fresh boot add only `$run/hand-pulse`. The native dispatch runs
+before the general `/run/audio` branch, so the hand guest starts its own
+PipeWire and pipewire-pulse processes. It checks their executable identities,
+the native socket and `pactl info` before starting the server. Require
+`AUDIO: Pulse context ready` while the matched server and client are live.
+Keep both daemons running through passive exit and check audio cleanup
+before releasing them. No WirePlumber or compositor is required. Compare
+the two exit statuses independently of whether input timing qualified.

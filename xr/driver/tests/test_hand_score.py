@@ -17,6 +17,27 @@ def pose(degrees: float = 0, speed: float = 0) -> list[float]:
 
 
 class HandTest(unittest.TestCase):
+    def test_pulse_labels(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            labels = guest["markers"](
+                "stdio",
+                "Assertion '!e->dead' failed at private/pulse/mainloop.c:42, function mainloop_defer_enable(). Aborting.\n"
+                "Assertion 'other' failed at private/pulse/mainloop.c:2, function mainloop_defer_enable().\n"
+                "Assertion '!e->dead' failed at private/other.c:2\n",
+            )
+            runtime = guest["markers"](
+                "runtime",
+                "AUDIO: Initializing Pulse Audio\nAUDIO: Pulse context ready\nUninitializing Pulse Audio\nFinished cleaning up audio defaults",
+            )
+        self.assertEqual(
+            labels, {"pulse-defer-dead": 1, "pulse-mainloop-assert": 1, "assertion": 1}
+        )
+        self.assertEqual(
+            list(runtime), ["pulse-init", "pulse-ready", "pulse-uninit", "audio-clean"]
+        )
+        self.assertNotIn("private", out.getvalue())
+
     def test_attribution(self) -> None:
         confirm = guest["confirmed"]
         self.assertTrue(confirm(50, 50, True))
