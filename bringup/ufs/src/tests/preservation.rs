@@ -8,6 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::process::Stdio;
 use std::time::Duration;
 
+mod capacity;
+
 const SMALL: usize = CHUNK + 860_160;
 const GEOMETRY: &[u8] = b"sda 1 2048 3728 userdata\n";
 
@@ -48,6 +50,7 @@ fn paced_preservation() -> io::Result<()> {
     let mut source = tempfile::tempfile()?;
     source.write_all(&data)?;
     for case in [
+        "ack-cut",
         "interrupt",
         "truncated",
         "geometry",
@@ -89,10 +92,12 @@ fn paced_preservation() -> io::Result<()> {
             credit: Some(WINDOW),
         };
         match case {
-            "interrupt" | "truncated" => {
+            "ack-cut" | "interrupt" | "truncated" => {
                 let mut wire = Vec::new();
                 preserve(&mut wire, &key, &mut source, || Ok(()))?;
-                let end = if case == "interrupt" {
+                let end = if case == "ack-cut" {
+                    CHUNK + WINDOW
+                } else if case == "interrupt" {
                     // Consume the next credit before closing so the receiver
                     // sees a short read instead of racing the last ACK.
                     CHUNK + WINDOW + 1
