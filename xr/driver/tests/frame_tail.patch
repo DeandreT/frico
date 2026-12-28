@@ -1,0 +1,95 @@
+--- a/build.sh
++++ b/build.sh
+@@ -51 +51 @@
+-[[ $(wc -l <shared) == 9 && $(grep -Ec '^(pico4_ctrack_|pico4_slam_get_head_pose|_ZN.*(predict_output|pose_at|push_imu|push_frames|publish))' shared) == 9 ]]
++[[ $(wc -l <shared) == 10 && $(grep -Ec '^(pico4_ctrack_|pico4_slam_get_head_pose|_ZN.*(predict_output|pose_at|push_imu|push_frames|publish|process_frame))' shared) == 10 ]]
+--- a/observe.cpp
++++ b/observe.cpp
+@@ -36 +36,4 @@
+-extern "C" bool pico4_slam_get_head_pose(void *, long, xrt_space_relation *out) {
++static thread_local long head_stamp, head_entry;
++extern "C" bool pico4_slam_get_head_pose(void *, long stamp, xrt_space_relation *out) {
++    head_stamp = stamp;
++    head_entry = now_ns();
+@@ -56 +59,10 @@
+-static Input inputs[250][2];
++static Input inputs[251][2];
++struct Bracket { long begin, end; };
++static Bracket radio[251][2], camera[25], after_push[25];
++struct Work { long stamp, head, begin, end, cpu, publish_begin, publish_end, observed; };
++static Work work[25];
++static long cpu_ns() {
++    timespec ts;
++    assert(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts));
++    return ts.tv_sec * 1000000000L + ts.tv_nsec;
++}
+@@ -66,0 +79,14 @@
++static void (*process)(void *, long, const Pose &, const Views &);
++#define PROCESS "_ZN5pico46ctrack7Tracker13process_frameElRKNS0_4PoseERKSt5arrayINS0_9ImageViewELm4EE"
++extern "C" void watch_process(void *, long, const Pose &, const Views &) asm(PROCESS);
++extern "C" void watch_process(void *self, long ns, const Pose &p, const Views &v) {
++    assert(solved < 25);
++    auto &w = work[solved];
++    w.stamp = ns;
++    w.head = head_stamp == ns ? head_entry : 0;
++    long cpu = cpu_ns();
++    w.begin = now_ns();
++    process(self, ns, p, v);
++    w.end = now_ns();
++    w.cpu = cpu_ns() - cpu;
++}
+@@ -76,0 +103,2 @@
++    auto &b = radio[feeding-1][h];
++    b.begin = now_ns();
+@@ -77,0 +106 @@
++    b.end = now_ns();
+@@ -82,0 +112,2 @@
++    auto &b = camera[images-1];
++    b.begin = now_ns();
+@@ -83,0 +115 @@
++    b.end = now_ns();
+@@ -84,0 +117 @@
++    after_push[images-1].begin = now_ns();
+@@ -88,0 +122,4 @@
++    if (ns) {
++        assert(solved < 25 && work[solved].stamp == ns);
++        work[solved].publish_begin = now_ns();
++    }
+@@ -90,0 +128,2 @@
++    auto &w = work[solved];
++    w.publish_end = now_ns();
+@@ -101,0 +141 @@
++    w.observed = now_ns();
+@@ -114,0 +155 @@
++    after_push[images-1].end = now_ns();
+@@ -228,0 +270 @@
++    process = (decltype(process))resolve(PROCESS, (void *)&watch_process);
+@@ -275,2 +317,5 @@
+-        for (auto &i : inputs[n])
+-            printf("INPUT %u %u %u %u %ld %ld %ld\n", n,i.device,i.counter,i.offset,i.packet,i.sample,i.entered);
++        for (unsigned h = 0; h < 2; ++h) {
++            auto &i = inputs[n][h];
++            printf("%s %u %u %u %u %ld %ld %ld %ld %ld\n", n==250 ? "TAIL" : "INPUT",
++                   n,i.device,i.counter,i.offset,i.packet,i.sample,i.entered,radio[n][h].begin,radio[n][h].end);
++        }
+@@ -279,0 +325 @@
++        printf("CAM %u %ld %ld %ld %ld\n",n,camera[n].begin,camera[n].end,after_push[n].begin,after_push[n].end);
+@@ -282,0 +329,3 @@
++        auto &w = work[n];
++        printf("WORK %ld %ld %ld %ld %ld %ld %ld %ld\n",w.stamp,w.head,w.begin,w.end,w.cpu,
++               w.publish_begin,w.publish_end,w.observed);
+--- a/transport.c
++++ b/transport.c
+@@ -22,0 +23,3 @@
++    // The analytic level payload is constant. Only counter and time advance.
++    assert(!memcmp(samples[0], samples[249], sizeof(samples[0])));
++    memcpy(samples[250], samples[249], sizeof(samples[0]));
+@@ -41 +44 @@
+-    assert(n < sets * 10 && p->imu_count == 2);
++    assert(n <= sets * 10 && p->imu_count == 2);
+@@ -61 +64 @@
+-    while (start && delivered < sets * 10 && n < count) {
++    while (start && delivered <= sets * 10 && n < count) {
+@@ -162 +165 @@
+-    assert(views == sets * 8 && delivered == sets * 10 && fgetc(images) == EOF);
++    assert(views == sets * 8 && delivered == sets * 10 + 1 && fgetc(images) == EOF);
