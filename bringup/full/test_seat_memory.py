@@ -23,11 +23,17 @@ class SeatMemoryTest(unittest.TestCase):
             self.assertEqual(cohort(key, pair, first, interrupted), label)
 
     def test_stop_command_is_insufficient(self) -> None:
-        unit = dict(
-            MainPID="0", ExecMainCode="1", ExecMainStatus="0",
-            Result="success", ActiveState="inactive", SubState="dead",
+        unit = {
+            "MainPID": "0",
+            "ExecMainCode": "1",
+            "ExecMainStatus": "0",
+            "Result": "success",
+            "ActiveState": "inactive",
+            "SubState": "dead",
+        }
+        self.assertTrue(
+            drained(0, unit, helper_status=0, remaining=0, cgroup_empty=True)
         )
-        self.assertTrue(drained(0, unit, helper_status=0, remaining=0, cgroup_empty=True))
         for rc, fields, helper, live, empty in (
             (1, unit, 0, 0, True),
             (0, {**unit, "Result": "timeout"}, 0, 0, True),
@@ -40,5 +46,7 @@ class SeatMemoryTest(unittest.TestCase):
             (0, unit, 0, 0, False),
         ):
             self.assertFalse(
-                drained(rc, fields, helper_status=helper, remaining=live, cgroup_empty=empty)
+                drained(
+                    rc, fields, helper_status=helper, remaining=live, cgroup_empty=empty
+                )
             )

@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Pure checks for the offline same-login memory observer."""
 
-from collections.abc import Mapping, Set
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 
 Object = tuple[int, int]  # (st_dev, st_ino), private to the observer
 
 
-def shared_pair(client: Set[Object], helper: Set[Object]) -> set[Object]:
+def shared_pair(
+    client: AbstractSet[Object], helper: AbstractSet[Object]
+) -> set[Object]:
     """Consider matching mappings only. The helper may hold additional files."""
     common = set(client & helper)
     return common if len(common) == 2 else set()
@@ -14,9 +17,9 @@ def shared_pair(client: Set[Object], helper: Set[Object]) -> set[Object]:
 
 def cohort(
     key: Object,
-    original_pair: Set[Object],
-    first_generation: Set[Object],
-    interrupted: Set[Object],
+    original_pair: AbstractSet[Object],
+    first_generation: AbstractSet[Object],
+    interrupted: AbstractSet[Object],
 ) -> str:
     if key in interrupted:
         return "ambiguous"
