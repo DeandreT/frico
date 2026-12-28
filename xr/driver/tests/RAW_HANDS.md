@@ -55,6 +55,17 @@ wait status. Fault and teardown labels preserve order within each log,
 with at most two occurrences per label shown. A missing label cannot
 exclude an unlogged failure. Keep guest logs and sample data private.
 
+For a passive shutdown diagnostic without audio daemons, omit both
+`/run/audio` and `/run/hand-pulse`. Install `passive_exit.py` as
+`/run/native_pose.py` and `hand_guest.py` as `/run/hand_guest.py`.
+Include both in the checksum file. Run `test_passive_exit.py` and
+`test_hand_score.py` with unittest discovery before booting. The wrapper
+runs the same observer and reports `PASSIVE` counts after it returns,
+including on an unqualified run. Interpret assertion labels as source
+hints from the same line only. A kernel process name alone cannot
+establish PID identity. Check the wait records separately. Worker stop
+messages show shutdown progress; they cannot prove a thread joined.
+
 For a matched audio comparison, boot first without audio daemons. In a
 second fresh boot add only `$run/hand-pulse`. The native dispatch runs
 before the general `/run/audio` branch, so the hand guest starts its own
