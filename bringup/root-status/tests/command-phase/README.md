@@ -60,3 +60,19 @@ that observation. The default fixture still reads all four synthetic phases.
 The slot controls separately check the packaged selector forms, uniqueness
 and failure policy. These tests neither contact a manager nor establish that
 a natural command record was retained.
+
+## Startup-client file order
+
+Run `python3 -B -m unittest discover -s bringup/root-status/tests/command-phase`
+from the repository root. `client_order.order` accepts one bounded startup-client
+file from a fresh home and up to two independently witnessed native commands
+from the same boot. The caller must verify the executable, process lifetime,
+unit, invocation and typed selector slot, and supply file stability and event
+coverage. A PID from a header alone cannot establish a witness.
+
+File totals include recognized responses outside accepted segments. A malformed
+record breaks attribution until a new supported header. Empty separators are
+counted. Duplicate identities, an incomplete tail, unstable source or lost
+events prevent affected joins. Counts saturate at 255. The result preserves
+response order within each accepted segment without exposing header contents
+or converting client timestamps. It cannot establish elapsed time or causality.
