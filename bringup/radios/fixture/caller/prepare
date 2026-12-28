@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Generate the observer overlay only, from the reviewed #1038 source."""
+
+from hashlib import sha256
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+BASE = "d5b927d3bd17f7f23dd16a12e9d9d799bc2627a2ba0cbc6a3d1abec8406ab14a"
+ORIGINAL = "269c8964ba33e4fb12eac8d47c2d325935bdb2f0e23b6cfa91e4d35a38461696"
+
+
+def caller(source: bytes) -> bytes:
+    if sha256(source).hexdigest() != BASE:
+        raise ValueError("unexpected welcome source")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "welcome_observer.py"
+        path.write_bytes(source)
+        subprocess.run(
+            ["patch", "--batch", "--fuzz=0", str(path), str(HERE / "welcome.patch")],
+            cwd=tmp,
+            check=True,
+            timeout=5,
+        )
+        old = path.read_bytes()
+    if sha256(old).hexdigest() != ORIGINAL:
+        raise ValueError("unexpected original caller")
+    text = old.decode()
+    for before, after in (
+        ("status=sp.run(", "masked_rc = sp.run("),
+        ('log("masked-stop",status)', 'log("masked-stop", masked_rc)'),
+        (
+            "            bridge.masked(USER,pids)\n            return",
+            '            bridge.masked(USER,pids)\n            check(masked_rc == 0, "masked-stop")\n            return',
+        ),
+        (
+            "            not rc\n            and empty",
+            '            not rc\n            and exit_status == "0"\n            and empty',
+        ),
+        (
+            '        rc = proc.wait(5)\n        u = unit("steam")',
+            """        try:
+            rc = proc.wait(5)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait(5)
+            raise
+        u = unit("steam")""",
+        ),
+        (
+            "                try:bridge.notify('after','done')\n                except OSError:log('station-after-failure')",
+            "                try:\n                    if not bridge.notify('after','done'):\n                        result = 1\n                except OSError:\n                    log('station-after-failure')\n                    result = 1",
+        ),
+        ("    bridge.report()", "    if not bridge.report():\n        result = 1"),
+    ):
+        if text.count(before) != 1:
+            raise ValueError("unexpected stop anchor")
+        text = text.replace(before, after)
+    return text.encode()
+
+
+def prepare(source: Path, dest: Path) -> None:
+    files = {
+        "welcome_observer.py": caller(source.read_bytes()),
+        "bridge.py": (HERE / "bridge.py").read_bytes(),
+        "radio": (HERE / "radio").read_bytes(),
+        "station-timeline": (HERE.parent / "station-timeline").read_bytes(),
+        "station-functions": (HERE.parent / "station-observer.md")
+        .read_bytes()
+        .split(b"```bash\n")[1]
+        .split(b"```")[0],
+        "observe-station": (HERE.parent / "observe-station").read_bytes(),
+    }
+    dest.mkdir(mode=0o700)
+    for name, data in files.items():
+        out = dest / name
+        out.write_bytes(data)
+        out.chmod(0o644 if name.endswith(".py") else 0o755)
+
+
+if __name__ == "__main__":
+    prepare(*map(Path, sys.argv[1:]))

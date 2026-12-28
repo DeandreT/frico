@@ -1,0 +1,57 @@
+--- welcome_observer.py
++++ welcome_observer.py
+@@ -4,0 +5 @@
++import bridge
+@@ -443,0 +445,3 @@
++    masked = Path("/usr/libexec/station-control").exists()
++    helper_seen = False
++    visual_seen = False
+@@ -525,0 +530,3 @@
++        if selected and not self.helper_seen:
++            self.helper_seen = True
++            bridge.notify('helper')
+@@ -580,0 +588,6 @@
++        bridge.notify('ready')
++        if self.masked:
++            screens()
++            bridge.masked(USER,pids)
++            log("visual-inapplicable")
++            return
+@@ -597,0 +611 @@
++        bridge.notify('paint')
+@@ -645,0 +660,4 @@
++            if not self.visual_seen or generation != getattr(self,'seen_generation',0):
++                self.visual_seen=True
++                self.seen_generation=generation
++                bridge.notify('visual')
+@@ -661,0 +680,9 @@
++    def hold(self) -> None:
++        if not self.original:return
++        while clock() < 1950:
++            time.sleep(min(30,max(0,1950-clock())))
++            seat(self.original)
++            if self.masked:bridge.masked(USER,pids)
++            elif self.helper:check(self.live(),"hold-live")
++        log("hold-complete")
++
+@@ -670,0 +698 @@
++        bridge.notify('stop','mark')
+@@ -671,0 +700,5 @@
++        if self.masked:
++            status=sp.run([*USER,"systemctl","--user","stop","steam.service"],stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=50).returncode
++            log("masked-stop",status)
++            bridge.masked(USER,pids)
++            return
+@@ -760,2 +793,2 @@
+-    for fn in (trial.observe, trial.stop, trial.handback):
+-        signal.alarm(1900 if fn == trial.observe else 120)
++    for fn in (trial.observe, trial.hold, trial.stop, trial.handback):
++        signal.alarm(1900 if fn == trial.observe else max(1,int(1980-clock())) if fn == trial.hold else 120)
+@@ -773,0 +807,5 @@
++        finally:
++            if fn == trial.stop:
++                signal.alarm(35)
++                try:bridge.notify('after','done')
++                except OSError:log('station-after-failure')
+@@ -774,0 +813 @@
++    bridge.report()
