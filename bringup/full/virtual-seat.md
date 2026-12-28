@@ -419,9 +419,17 @@ ExecStopPost=-/usr/bin/grep -Fo -e "XOpenDisplay failed" -e "unable to open disp
 
 Correlate the user journal with the Gamescope and Xwayland PIDs, Steam's
 main start timestamp and its exit status. A failed `vrstartup` pre-start
-skips `ExecStop=…vrstartup -shutdown`. `ExecStopPost` still runs, starting
-with health tracking. A timeout there does not prove that the subsequent
-`displays_turn_off_drm_master` command ran. That helper targets MSM DSI.
+skips `ExecStop=…vrstartup -shutdown`. The `ExecStopPost` sequence starts
+with health tracking. If that command times out, systemd can skip the next
+command, `/usr/bin/displays_turn_off_drm_master`.
+
+In the [standard Phoenix assembly](ASSEMBLY.md), the PICO board overlay
+supplies an executable no-op at that path. It exits successfully without
+touching DRM. The [mount order](src/main.rs) puts it ahead of Frame's
+`modetest` script. If the layers differ, check which file the path resolves
+to. Check the command's own start and exit records for the same SteamVR
+invocation. Assess DRM master ownership, visible display changes and
+Gamescope teardown separately.
 
 On this image, `gamescope-session.service` declares `PartOf=steamvr.service`.
 When systemd retries SteamVR, it stops Gamescope and its X servers. Steam
