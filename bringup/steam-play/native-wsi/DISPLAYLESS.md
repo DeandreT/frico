@@ -74,10 +74,19 @@ the open file, the symbol owner's identity and pinned Frame bytes.
 
 `STOP` uses the [fixed phases and reasons](README.md#reading-the-evidence).
 The map bits compare device then inode. `owner` compares symbol-owner
-stat with the opened path. `bytes` classifies that file only. A mismatch
+stat with the opened path. `address` independently reports whether exactly
+one executable loader range contains the symbol, even on device or inode
+disagreement. `bytes` classifies that file only. A mismatch
 never qualifies mapped bytes. `policy` records the shared inventory
 check; `listed` is the separate enumeration result. A dash means
 unobserved. A valid discovery result requires exactly one enumerated
 match and clean child and wrapper exits. No socket is remapped and no
 graphics driver is exercised. This cannot establish layer insertion,
 surface creation, presentation, or the cause of an earlier refusal.
+
+`loader-open`, `lookup` (including symbol ownership lookup and stat),
+`enum-count` and `enum-fill` require a matching private child marker,
+exit status and owner-event order. EOF or inconsistent evidence yields
+`early-unproven`. The outer observer distinguishes `layout`, `verifier-pin`,
+`verifier` and `entry`. Missing or contradictory wrapper evidence yields
+`STOP entry unproven`. No raw address, path or exception crosses that boundary.

@@ -17,10 +17,12 @@ CLIENT = seat.HERE / "discover"
 LOADER = Path("usr/lib/libvulkan.so.1.4.309")
 VERIFY = "29141b8bf4c02ffd4380c77782a43a8c842d1ecdf41fa80bc245333514f6b634"
 DRIVER = "259c8429101181162aef45ed2ca3423adaa9b622e6c3660da09ebe56908b75f2"
-SUCCESS = "DISCOVERY frame map=exact owner=exact policy=exact listed="
+SUCCESS = "DISCOVERY frame map=exact owner=exact address=1 policy=exact listed="
+EARLY = {1: "loader-open", 2: "lookup", 3: "enum-count", 4: "enum-fill"}
 FAILURE = (
-    rf"STOP ({seat.PHASES}) ({'|'.join(seat.REASONS.values())}|other) "
-    r"map=([01-]{2}) owner=([01-]) bytes=(none|frame|steamrt4|unknown) "
+    rf"STOP ({seat.PHASES}|{'|'.join(EARLY.values())}|early-unproven) "
+    rf"({'|'.join(seat.REASONS.values())}|exit|other) "
+    r"map=([01-]{2}) owner=([01-]) address=([01-]) bytes=(none|frame|steamrt4|unknown) "
     r"policy=([01]) listed=([01-])"
 )
 
@@ -60,6 +62,7 @@ class Check:
         self.trace = Trace(0)
         self.mapping = "--"
         self.owner = "-"
+        self.address = "-"
         self.pin = "none"
         self.listed = "-"
 
@@ -67,9 +70,13 @@ class Check:
         reason = next(
             (v for k, v in seat.REASONS.items() if isinstance(error, k)), "other"
         )
+        if self.trace.phase in EARLY.values() or isinstance(
+            error, sp.CalledProcessError
+        ):
+            reason = "exit"
         return (
             f"STOP {self.trace.phase} {reason} map={self.mapping} owner={self.owner} "
-            f"bytes={self.pin} policy={int(self.trace.manifest_ok)} listed={self.listed}"
+            f"address={self.address} bytes={self.pin} policy={int(self.trace.manifest_ok)} listed={self.listed}"
         )
 
     def loader(self, maps: str, address: int) -> None:
@@ -97,6 +104,7 @@ class Check:
                 device &= os.makedev(major, minor) == st.st_dev
                 inode &= int(ino) == st.st_ino
             self.mapping = f"{int(device)}{int(inode)}"
+            self.address = str(int(hits == 1))
             self.owner = str(int(t.loader == f"{st.st_dev}:{st.st_ino}"))
             # A path hash on disagreement is diagnostic only, never mapped proof.
             self.pin = seat.LOADER_PINS.get(
@@ -163,6 +171,18 @@ class Check:
                 address = 0
                 for _ in range(8192):
                     raw = child.stdout.readline(4097)
+                    if not raw or raw.startswith(b"EARLY "):
+                        t.phase = "early-unproven"
+                        marker = re.fullmatch(rb"EARLY ([1-4])\n", raw)
+                        status = child.wait(timeout=10)
+                        if (
+                            marker
+                            and status == int(marker[1])
+                            and bool(t.loader) == (status >= 3)
+                            and not child.stdout.read(1)
+                        ):
+                            t.phase = EARLY[status]
+                        raise ValueError("early exit")
                     require(raw.endswith(b"\n") and len(raw) <= 4096, "event")
                     line = raw[:-1].decode(errors="replace")
                     if owner := re.fullmatch(
@@ -275,11 +295,12 @@ def relay(line: str, status: int) -> bool:
     if status and line.endswith("\n") and re.fullmatch(FAILURE, line[:-1]):
         print(line[:-1])
     else:
-        print("STOP wrapper")
+        print("STOP entry unproven")
     return False
 
 
-def outside() -> bool:
+def outside(check: Check) -> bool:
+    check.trace.phase = "layout"
     require(
         Path("/run/frico-displayless").is_file()
         and b"linux,dummy-virt\0"
@@ -287,6 +308,7 @@ def outside() -> bool:
         "virtual guest",
     )
     layout()
+    check.trace.phase = "verifier-pin"
     require(
         seat.digest(seat.RUNTIME / "pressure-vessel/bin/pv-verify") == VERIFY,
         "verifier",
@@ -299,6 +321,7 @@ def outside() -> bool:
         "XDG_RUNTIME_DIR": "/run/user/1000",
         "LIBGL_ALWAYS_SOFTWARE": "true",
     }
+    check.trace.phase = "verifier"
     sp.run(
         ["pressure-vessel/bin/pv-verify"],
         cwd=seat.RUNTIME,
@@ -308,6 +331,7 @@ def outside() -> bool:
         stderr=sp.DEVNULL,
         check=True,
     )
+    check.trace.phase = "entry"
     cmd = [
         "timeout",
         "-k",
@@ -341,7 +365,7 @@ if __name__ == "__main__":
             "guest",
         )
         if len(sys.argv) == 1:
-            raise SystemExit(int(not outside()))
+            raise SystemExit(int(not outside(check)))
         inside(check, *sys.argv[1:])
         print(SUCCESS + check.listed)
     except Exception as error:  # noqa: BLE001 - never export runtime output
