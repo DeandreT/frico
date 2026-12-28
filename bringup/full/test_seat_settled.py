@@ -5,10 +5,10 @@ from contextlib import redirect_stdout
 import ctypes as c
 import io
 from pathlib import Path
-import subprocess as sp
+import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import seat_settled as arm
 import seat_welcome as vis
@@ -301,6 +301,108 @@ class SettledFixture(unittest.TestCase):
         )
         self.assertIsNone(self.seq.start)
 
+    def test_private_capture_comparison(self) -> None:
+        self.sample(0)
+        self.sample(30)
+        self.request.return_value = self.frame[0], self.frame[1][::-1]
+        self.assertEqual(self.sample(60), 0)
+        self.event(22)
+        self.sample(65)
+        self.sample(70)
+        rows = [
+            line.split("capture-region ")[1]
+            for line in self.output.getvalue().splitlines()
+            if "capture-region " in line
+        ]
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(
+            rows[3], "1 continue spread 131 paired-equal True previous-equal True"
+        )
+        self.assertEqual(
+            rows[5], "1 continue spread 131 paired-equal False previous-equal False"
+        )
+        self.assertEqual(
+            rows[7],
+            "2 continue spread 131 paired-equal False previous-equal unobserved",
+        )
+        self.assertEqual(self.request.call_count, 4)
+
+    def test_ambiguous_graphical_selection(self) -> None:
+        self.x.connections = {":0": 7, ":1": 8}
+        self.x.watched = ":1", 42
+        self.x.inventory = {42: [(":0", "unclassified"), (":1", "steam-class")]}
+        with patch.object(self.x, "cardinal", side_effect=[42, 1234, None]):
+            self.x.selection()
+        self.assertIn("selection ambiguous", self.output.getvalue())
+        self.assertNotIn("1234", self.output.getvalue())
+        self.assertNotIn("watched", self.output.getvalue())
+
+    def test_role_on_other_server_without_titles(self) -> None:
+        self.x.connections = {":0": 7, ":1": 8}
+        self.x.watched = ":0", 43
+        with (
+            patch.object(
+                vis.sp,
+                "check_output",
+                side_effect=[
+                    b"",
+                    b'  0x2a "private title": ("steam" "Steam")  42x20+0+0  +0+0\n',
+                ],
+            ),
+            patch.object(self.x, "cardinal", side_effect=[42, 0, None]),
+        ):
+            self.assertEqual(vis.Surfaces.candidates(self.x), [])
+            self.x.selection()
+        self.assertIn(
+            "selection :1 other steam-class gfx empty", self.output.getvalue()
+        )
+        self.assertNotIn("private", self.output.getvalue())
+
+    def test_missing_or_competing_publishers(self) -> None:
+        self.x.connections = {":0": 7, ":1": 8}
+        self.x.inventory = {}
+        for values, expected in [
+            ([None, None], "unknown"),
+            ([0, None, None], "empty"),
+            ([42, 1, 42, 1], "ambiguous"),
+            ([-1, None, None], "ambiguous"),
+        ]:
+            with (
+                patch.object(self.x, "cardinal", side_effect=values),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.x.selection()
+            self.assertIn("selection " + expected, output.getvalue())
+
+    def test_cardinal_shape_and_release(self) -> None:
+        self.x.atom = Mock(return_value=15)
+        self.x.release = Mock()
+        value = vis.U(42)
+        for kind, width, count, tail, expected in (
+            (6, 32, 1, 0, 42),
+            (6, 32, 0, 0, 0),
+            (0, 0, 0, 0, None),
+            (6, 8, 1, 0, -1),
+            (6, 32, 1, 4, -1),
+            (33, 32, 1, 0, -1),
+        ):
+
+            def read(
+                *args: object, fields: tuple[int, ...] = (kind, width, count, tail)
+            ) -> int:
+                for dest, number, ty in zip(
+                    args[-5:],
+                    (*fields, c.addressof(value)),
+                    (vis.U, vis.I, vis.U, vis.U, vis.P),
+                    strict=True,
+                ):
+                    c.cast(dest, c.POINTER(ty))[0] = number
+                return 0
+
+            self.x.get_property = read
+            self.assertEqual(self.x.cardinal(7, b"GENERATED"), expected)
+        self.assertEqual(self.x.release.call_count, 6)
+
     def test_generation_isolation_and_no_replay(self) -> None:
         a = self.mismatch()
         self.sample(0)
@@ -485,46 +587,73 @@ class SettledFixture(unittest.TestCase):
 
 class Transfer(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(patch.object(vis, "pending", False))
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
-        self.cmd = Mock()
-        self.cmd.poll.return_value = None
-        self.cmd.wait.return_value = -9
-        self.enterContext(
-            patch.object(arm.select, "select", return_value=([7], [], []))
-        )
-        self.read = self.enterContext(
-            patch.object(arm.os, "read", return_value=b"private")
-        )
-        self.now = self.enterContext(
-            patch.object(arm, "clock", side_effect=[1, 2, 22, 22])
-        )
+        self.helper = Mock()
+        self.enterContext(patch.dict(sys.modules, seat_capture=self.helper))
+        self.record = {
+            "request": 1.0,
+            "first": None,
+            "completion": 3.0,
+            "exit": 3.1,
+            "cleanup": 3.2,
+            "returncode": 0,
+            "forced": False,
+            "bytes": 9,
+            "outcome": "ok",
+        }
+        self.error: Exception | None = None
+        self.helper.capture.side_effect = self.capture
 
-    def test_incomplete(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "composition-timeout"):
-            arm.transfer(7, self.cmd, 0)
-        self.cmd.kill.assert_called_once()
-        self.cmd.wait.assert_called_once()
+    def capture(self, runtime: Path, timeout: float, *, report: object) -> bytes:
+        self.assertEqual(runtime, Path("/run/user/1000"))
+        self.assertEqual(timeout, 22)
+        assert callable(report)
+        report(self.record)
+        if self.error:
+            raise self.error
+        return b"generated"
+
+    def test_shared_budget_and_decode(self) -> None:
+        with patch.object(vis, "png") as decode:
+            self.assertIs(arm.composition(), decode.return_value)
+            self.helper.capture.assert_called_once_with(
+                Path("/run/user/1000"), timeout=22, report=ANY
+            )
+            decode.assert_called_once_with(b"generated")
         self.assertIn(
-            "timeout bytes 7 first 2 terminal None elapsed 22 exit -9",
+            "request 1.0 first None completion 3.0 exit 3.1 cleanup 3.2",
             self.output.getvalue(),
         )
+        self.assertNotIn("terminal", self.output.getvalue())
+
+    def test_no_fallback(self) -> None:
+        self.record.update(
+            first=2.1, completion=None, forced=True, returncode=-9, outcome="timeout"
+        )
+        self.error = TimeoutError("private")
+        with self.assertRaises(TimeoutError):
+            vis.request()
+        with self.assertRaisesRegex(RuntimeError, "composition-unresolved"):
+            arm.composition()
+        self.helper.capture.assert_called_once()
+        self.assertIn("first 2.1 completion None", self.output.getvalue())
+        self.assertIn("returncode -9 forced True", self.output.getvalue())
         self.assertNotIn("private", self.output.getvalue())
 
-    def test_late_terminal_cannot_extend_wait(self) -> None:
-        self.read.return_value = arm.END
-        self.now.side_effect = [21, 21.75, 22]
-        self.cmd.wait.side_effect = [sp.TimeoutExpired("hidden", 0.25), -9]
-        with self.assertRaisesRegex(RuntimeError, "composition-exit-timeout"):
-            arm.transfer(7, self.cmd, 0)
-        self.cmd.wait.assert_any_call(timeout=0.25)
-        self.assertIn("terminal 21.75", self.output.getvalue())
-        self.assertNotIn("hidden", self.output.getvalue())
+    def test_event_does_not_override_failure(self) -> None:
+        self.record.update(outcome="failed")
+        self.error = RuntimeError("initial-failure")
+        with self.assertRaisesRegex(RuntimeError, "initial-failure"):
+            arm.composition()
+        self.assertIn("typed-transfer failed", self.output.getvalue())
 
-    def test_failed_command(self) -> None:
-        self.cmd.poll.return_value = self.cmd.wait.return_value = 4
-        with self.assertRaisesRegex(RuntimeError, "composition-command"):
-            arm.transfer(7, self.cmd, 0)
-        self.assertIn(
-            "bytes 0 first None terminal None elapsed 2 exit 4", self.output.getvalue()
-        )
-        self.cmd.kill.assert_not_called()
+    def test_missing_event(self) -> None:
+        self.record.update(completion=None)
+        with self.assertRaisesRegex(RuntimeError, "composition-receipt"):
+            vis.request()
+
+    def test_bad_decode(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "png-header"):
+            arm.composition()
+        self.helper.capture.assert_called_once()

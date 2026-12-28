@@ -4,10 +4,7 @@
 import ctypes as c
 import os
 from pathlib import Path
-import select
-import subprocess as sp
 import sys
-import tempfile
 
 import seat_welcome as visual
 from seat_welcome import Attributes, Sequence, Surfaces, clock, log, score
@@ -16,110 +13,10 @@ from welcome_observer import Trial, check, run
 MARKER = "frico.settled=once"
 MISMATCH = "frico.mismatch=once"
 Frame = tuple[bytes | None, ...]
-LIMIT = 6_000_000
-END = b"\0\0\0\0IEND\xaeB`\x82"
-
-
-def transfer(fd: int, cmd: sp.Popen[bytes], start: float) -> bytes:
-    """One deadline for reading the FIFO and obtaining successful command exit."""
-    buf = bytearray()
-    first = terminal = None
-    reason = "io"
-    deadline = start + 22
-    try:
-        while True:
-            remaining = deadline - clock()
-            if remaining <= 0:
-                reason = "timeout"
-                break
-            if cmd.poll() not in (None, 0):
-                reason = "command"
-                break
-            if not select.select([fd], [], [], min(remaining, 0.2))[0]:
-                continue
-            block = os.read(fd, min(65536, LIMIT - len(buf)))
-            now = clock()
-            if not block:
-                reason = "eof"
-                break
-            if first is None:
-                first = round(now - start, 3)
-            buf.extend(block)
-            if buf.endswith(END):
-                terminal = round(now - start, 3)
-                if now >= deadline:
-                    reason = "timeout"
-                    break
-                try:
-                    status = cmd.wait(timeout=min(3.0, deadline - now))
-                except sp.TimeoutExpired:
-                    reason = "exit-timeout"
-                    break
-                if status or clock() > deadline:
-                    reason = "command" if status else "timeout"
-                    break
-                reason = "complete"
-                return bytes(buf)
-            if len(buf) >= LIMIT:
-                reason = "byte-limit"
-                break
-        raise RuntimeError("composition-" + reason)
-    finally:
-        elapsed = round(clock() - start, 3)
-        killed = cmd.poll() is None
-        if killed:
-            cmd.kill()
-        log(
-            "composition",
-            reason,
-            "bytes",
-            len(buf),
-            "first",
-            first,
-            "terminal",
-            terminal,
-            "elapsed",
-            elapsed,
-            "exit",
-            cmd.wait(),
-            "cleanup-kill",
-            killed,
-        )
 
 
 def composition() -> tuple[bytes, ...]:
-    with tempfile.TemporaryDirectory(dir="/run/user/1000") as folder:
-        fifo = Path(folder) / "frame.png"
-        os.mkfifo(fifo, 0o600)
-        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            start = clock()
-            try:
-                cmd = sp.Popen(
-                    ["gamescopectl", "screenshot", str(fifo), "3"],
-                    stdout=sp.DEVNULL,
-                    stderr=sp.DEVNULL,
-                )
-            except OSError:
-                log(
-                    "composition",
-                    "spawn",
-                    "bytes",
-                    0,
-                    "first",
-                    None,
-                    "terminal",
-                    None,
-                    "elapsed",
-                    round(clock() - start, 3),
-                    "exit",
-                    None,
-                )
-                raise
-            with cmd:
-                return visual.png(transfer(fd, cmd, start))
-        finally:
-            os.close(fd)
+    return visual.png(visual.request())
 
 
 class Comparison:
@@ -272,6 +169,7 @@ class Settled(Surfaces):
             assert probe is not None
             # A mismatch breaks strict continuity even if the transfer fails.
             seq.sample(frames, clock())
+            self.selection()
             log("mismatch-request", seq.generation)
             try:
                 composed = composition()
@@ -282,6 +180,7 @@ class Settled(Surfaces):
             log("composition-skipped", *matches, "paired", window == pixmap)
             return seq.sample(frames, clock())
         else:
+            self.selection()
             log("composition-request", seq.generation)
             composed = composition()
         same = self.candidates() == [self.watched]
@@ -312,12 +211,16 @@ class Settled(Surfaces):
             label = probe.classify(frames, after, composed, start, clock())
             if paired:
                 probe.history.add(after[0])
+            if composed is not None and label in ("current", "prior", "different"):
+                seq.describe(composed, frames)
             print("MISMATCH", label, flush=True)
             return 0
         check(frames == after, "post-region-drift")
         if changed:
             seq.reset("configure-during-post-read")
             return 0
+        assert composed is not None
+        seq.describe(composed, frames)
         return seq.sample([*frames, composed], clock())
 
 

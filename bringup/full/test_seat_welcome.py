@@ -2,6 +2,8 @@
 import binascii
 from contextlib import redirect_stdout
 import io
+import os
+import shlex
 import struct
 import unittest
 from unittest.mock import patch
@@ -129,7 +131,7 @@ class Welcome(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "invocation"):
                 trial.live()
 
-    def test_png(self) -> None:
+    def generated_png(self) -> bytes:
         def chunk(name: bytes, data: bytes) -> bytes:
             return (
                 struct.pack(">I", len(data))
@@ -143,12 +145,44 @@ class Welcome(unittest.TestCase):
             for r in range(h):
                 start = (r + y) * (1280 * 3 + 1) + 2 + x * 3
                 rows[start : start + w * 3 : 3] = region[r * w : (r + 1) * w]
-        data = (
+        return (
             b"\x89PNG\r\n\x1a\n"
             + chunk(b"IHDR", struct.pack(">IIBBBBB", 1280, 800, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(rows))
             + chunk(b"IEND", b"")
         )
-        self.assertEqual(visual.png(data), self.frame)
+
+    def test_png(self) -> None:
+        self.assertEqual(visual.png(self.generated_png()), self.frame)
         with self.assertRaisesRegex(RuntimeError, "png-header"):
             visual.png(b"bad")
+
+    @unittest.skipUnless(os.getenv("SEAT_CAPTURE_CLIENT"), "supply shared typed client")
+    def test_typed_welcome(self) -> None:
+        import seat_capture
+        import seat_settled
+        import test_seat_capture as shared
+
+        peer = shared.Wire()
+        self.addCleanup(peer.doCleanups)
+        peer.setUp()
+        with (
+            patch.object(visual, "RUNTIME", peer.runtime),
+            patch.object(visual, "pending", False),
+            patch.object(shared, "PNG", self.generated_png()),
+            patch.object(
+                seat_capture, "CLIENT", shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
+            ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            for caller in (
+                lambda: visual.png(visual.request()),
+                seat_settled.composition,
+            ):
+                worker = peer.pool.submit(peer.serve, "ok")
+                self.assertEqual(caller(), self.frame)
+                worker.result(timeout=6)
+                self.assertEqual(list(peer.runtime.iterdir()), [])
+            self.assertEqual(output.getvalue().count("typed-transfer ok"), 2)
+            self.assertNotIn("frame.png", output.getvalue())
+            self.assertNotIn("completion None", output.getvalue())

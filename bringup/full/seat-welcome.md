@@ -17,6 +17,46 @@ to `frico-compressed-home.service` before home initialization. Run
 Also install `seat_foreground.py` beside the observer. Use the ordinary
 paired serial reboot even on an observation failure.
 
+## Match the typed capture helper
+
+Use the [matched helper and build instructions from #1119](https://github.com/DeandreT/frico/blob/44987bc32d6a3ad7c9fe2ce61196cb685ca3a556/bringup/full/seat-capture.md).
+Build `seat-capture` from that revision's `seat_capture.c` and pinned
+protocol with the guest ARM64 sysroot including Linux UAPI. Stage the corresponding
+`seat_capture.py` beside it in `/usr/libexec`, along with this branch's
+`seat_welcome.py` and `seat_settled.py`. Verify both helper files against
+their staged originals in the packed layer. Do not mix versions or fall
+back to the stock command-line client. In generated host controls, use
+that same revision's `bringup/full` on `PYTHONPATH` for the shared module
+and test peer. Set `SEAT_CAPTURE_CLIENT` to the matching native build
+to exercise both callers against the generated peer.
+
+Both callers use `capture(Path("/run/user/1000"), timeout=22, report=records.append)`. The shared
+client owns request type, path, bounded PNG framing and completion. Decode
+only the two approved regions at 1280×800. Keep historical CLI base-plane
+observations separate. A requester timeout cannot cancel a compositor paint.
+After a launch without matched completion, issue no further requests in
+this observer. Use only one observer per boot.
+
+The helper reports once after cleanup, including errors. Record absolute
+monotonic seconds for local launch, first positive memfd size observed
+before completion, matching event, observed reap and resource retirement.
+Leave missing times as `None`. The event gives no frame timestamp or FIFO
+terminal time. Record observed size, kill request, return code and outcome
+independently. A matched event cannot override a failed transfer.
+
+At an existing request, read `GAMESCOPE_FOCUSED_WINDOW` and the presence
+of `GAMESCOPE_FOCUSED_APP_GFX` on the publishing root. Resolve the window
+only against a unique entry across both existing Xwayland tree inventories.
+Report the watched/other relationship and a coarse class label. Equal IDs
+across servers are ambiguous. These sequential observations cannot identify
+the keyboard target, prove actionability or show what reached a display.
+Do not use `GAMESCOPE_FOCUS_DISPLAY` to resolve a collision.
+
+For each stable capture, report green-channel range and exact equality
+with the paired drawables and the previous accepted capture in this
+generation. Keep region bytes in memory only. Neither equality nor the
+selection sample dates a frame. These observations do not change scoring.
+
 Bracket the session read with seat0 ActiveSession. Require the same active
 local steamos session (UID 1000), user manager, notified Gamescope and
 Xwaylands through handback. Check both live screen sizes and the effective
@@ -45,8 +85,8 @@ Keep the broader user-wide check for survivors after stop: a process
 that escaped the service group would be invisible to a group-only check.
 
 Read each approved rectangle independently. Results are in window,
-named pixmap, then Gamescope order. Request a fresh full PNG through a
-private FIFO only once both drawable controller regions match. Discard
+named pixmap, then Gamescope order. Request a typed composition through
+the shared helper only once both drawable controller regions match. Discard
 the PNG after scoring. Compare earlier matching drawable bytes privately
 against later composition samples to identify stale art. A mismatch,
 incomplete sample, change during capture or gap over 30 guest seconds
