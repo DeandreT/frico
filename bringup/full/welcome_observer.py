@@ -284,6 +284,10 @@ class Trial:
                 "steamwebhelper",
                 "e291a18ef998062e2ad0fc2af48ef3f77848db648594992ad09e251e70237b4d",
             )
+            verify_binary(
+                "steamui.so",
+                "430a393aa6133fefe03154a6b14c73b643b84198c22027b3f65835c615b39a3f",
+            )
             log("stock-client-helper", u["TimeoutStartUSec"], u["TimeoutStopUSec"])
         helpers = []
         for pid in pids("steamwebhelper"):

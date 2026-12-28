@@ -165,6 +165,7 @@ class Surfaces:
             c.CDLL("libXcomposite.so.1"), "XCompositeNameWindowPixmap", U, P, U
         )
         self.connections = {}
+        self.window_depth = None
         for display in (":0", ":1"):
             conn = function(x, "XOpenDisplay", P, c.c_char_p)(display.encode())
             if not conn:
@@ -224,17 +225,23 @@ class Surfaces:
                 continue
             try:
                 v = im.contents
-                if (v.width, v.height, v.bpp, v.order, v.stride, v.green) != (
+                # XGetImage has no Visual for a pixmap. Use the naming
+                # window's verified layout only at the same depth.
+                green = v.green == 0xFF00 or (
+                    label == "pixmap" and v.green == 0 and self.window_depth == v.depth
+                )
+                if not green or (v.width, v.height, v.bpp, v.order, v.stride) != (
                     w,
                     h,
                     32,
                     0,
                     w * 4,
-                    0xFF00,
                 ):
                     log(label, x, "format", v.depth, v.bpp, v.stride)
                     result.append(b"")
                 else:
+                    if label == "window":
+                        self.window_depth = v.depth
                     result.append(c.string_at(v.data, w * h * 4)[1::4])
             finally:
                 self.destroy(im)
@@ -254,6 +261,7 @@ class Surfaces:
         self.sync(conn, 0)
         seq.bind(found[0], self.errors or self.pending(conn))
         log("window-read", display)
+        self.window_depth = None
         window = self.regions(conn, win, "window")
         pix = self.name(conn, win)
         self.sync(conn, 0)
