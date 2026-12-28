@@ -95,7 +95,6 @@ def serial_errors(data: bytes, count: int) -> list[str]:
                     or not records
                     or records[-1] != b"FULL isolated"
                     or (body == b"verifier" and samples)
-                    or (body == b"entry-request" and samples - {b"verifier"})
                 ):
                     errors.append("sample-order")
                 samples.add(body)

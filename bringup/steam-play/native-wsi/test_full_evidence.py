@@ -117,6 +117,26 @@ class Full(unittest.TestCase):
                 observer.receipt(bad, pattern), "missing-or-invalid-receipt"
             )
 
+    def test_coexisting_samples(self) -> None:
+        pair = b"FULL 3.000000 verifier\nFULL 4.000000 entry-request"
+        for first, second in (
+            (b"client", b"entry-request"),
+            (b"entry-request", b"client"),
+        ):
+            samples = b"FULL 3.000000 " + first + b"\nFULL 4.000000 " + second
+            for prefix in (b"", b"FULL 2.500000 verifier\n"):
+                self.assertFalse(
+                    full_evidence.serial_errors(
+                        GOOD.replace(pair, prefix + samples), 7252
+                    )
+                )
+            for late in (b"verifier", first, second):
+                bad = samples + b"\nFULL 5.000000 " + late
+                self.assertIn(
+                    "sample-order",
+                    full_evidence.serial_errors(GOOD.replace(pair, bad), 7252),
+                )
+
     def test_serial(self) -> None:
         self.assertFalse(full_evidence.serial_errors(GOOD, 7252))
         self.assertTrue(full_evidence.serial_errors(GOOD, 7251))
@@ -132,7 +152,6 @@ class Full(unittest.TestCase):
             (b"FULL 4.000000 entry-request", b"FULL 4.000000 entry"),
             (b"FULL 4.000000", b"FULL 2.999999"),
             (b"FULL 2.000000", b"FULL 0.000000"),
-            (b"FULL 3.000000 verifier", b"FULL 3.000000 client"),
             (b"FULL 3.000000 verifier", b"FULL 3.000000 CONTROL_READY"),
             (b"FULL 782.100000", b"FULL 781.999999"),
             (b"CONTROL_END 790.0", b"CONTROL_END 782.9"),
