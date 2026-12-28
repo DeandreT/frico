@@ -316,8 +316,9 @@ def main() -> None:
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--init", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--battery", action="store_true")
-    parser.add_argument("--cooling", action="store_true")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--battery", action="store_true")
+    suite.add_argument("--cooling", action="store_true")
     args = parser.parse_args()
     if args.battery or args.cooling:
         phases = (
