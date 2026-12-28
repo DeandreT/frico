@@ -55,6 +55,7 @@ class TransferCliTests(unittest.TestCase):
         self.assertIn("--feed-only", result.stdout)
         self.assertIn("--login-samples COUNT", result.stdout)
         self.assertIn("--return-on-unavailable", result.stdout)
+        self.assertIn("--sharp-panel", result.stdout)
         for name in ("--steamvr", "--platform", "--vkd3d", "--audio", "--hands"):
             self.assertIn(name, result.stdout)
         self.assertNotIn("--pair", result.stdout)
@@ -174,6 +175,8 @@ class HandsWindowTests(RootAcmFixture):
         if tracking:
             args.append("--tracking")
             windows[1] = (b"1011", 24)
+        if case == "tracking-panel":
+            args.extend(["--steamvr", "--platform", "--sharp-panel"])
         now = [0.0]
         observed = []
 
@@ -255,6 +258,20 @@ class HandsWindowTests(RootAcmFixture):
             self.reply(b"FRICO_POWER_V1 " + self.token(b"POWER") + b" ? ? ? ? ? ???")
             if fallback:
                 hands()
+            if case == "tracking-panel":
+                self.reply(
+                    b"FRICO_STEAMVR_V1 "
+                    + self.token(b"STEAMVR")
+                    + b" boot-tail ?1?????"
+                )
+                self.reply(
+                    b"FRICO_PLATFORM_V1 "
+                    + self.token(b"PLATFORM")
+                    + b" virt virt virt virt tail 0 0 0 ? ? ?"
+                )
+                self.reply(
+                    b"FRICO_PANEL_V1 " + self.token(b"PANEL") + b" 1 2 0 empty ? ? ? ?"
+                )
             token = self.token(b"STATUS_BOOTLOADER")
             self.reply(
                 b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=degraded"
@@ -344,6 +361,9 @@ class HandsWindowTests(RootAcmFixture):
     def test_tracking_after_hands_and_budget_gap(self) -> None:
         self.trial("tracking")
 
+    def test_panel_after_timed_hands_tracking_and_platform(self) -> None:
+        self.trial("tracking-panel")
+
     def test_tracking_malformed_stops(self) -> None:
         self.trial("tracking-bad")
 
@@ -384,7 +404,7 @@ class RootAcmTests(RootAcmFixture):
             "--hands",
         )
         if case in ("complete", "incomplete"):
-            args.append("--platform")
+            args.extend(["--platform", "--sharp-panel"])
         if samples is not None:
             args.extend(["--login-samples", str(samples)])
         elapsed: list[int] = []
@@ -489,6 +509,17 @@ class RootAcmTests(RootAcmFixture):
             )
             if case == "station":
                 return
+            if case in ("complete", "incomplete"):
+                self.reply(
+                    b"FRICO_PANEL_V1 "
+                    + self.token(b"PANEL")
+                    + b" 100 101 0 "
+                    + (
+                        b"limited 70/80/read ? ? 90/95/short"
+                        if case == "complete"
+                        else b"unavailable ? ? ? ?"
+                    )
+                )
             challenge = self.token(b"STATUS_BOOTLOADER")
             self.assertNotEqual(challenge, status)
             if case == "replacement":
@@ -530,6 +561,19 @@ class RootAcmTests(RootAcmFixture):
             fd = sender.call_args.args[0]
             self.assertTrue(all(c.args[0] == fd for c in queries.call_args_list))
         self.assertEqual("root USB detached" in output.getvalue(), returned)
+        if case in ("complete", "incomplete"):
+            (sample,) = [
+                json.loads(line.removeprefix("sharp-panel "))
+                for line in output.getvalue().splitlines()
+                if line.startswith("sharp-panel ")
+            ]
+            self.assertIs(sample["dsi_enabled"], False)
+            self.assertEqual((sample["before_us"], sample["after_us"]), (100, 101))
+            if case == "complete":
+                self.assertEqual(sample["latest"]["prepare0"]["source_us"], 70)
+                self.assertEqual(sample["latest"]["wake1"]["result"], "short")
+            else:
+                self.assertEqual(sample["journal"], "unavailable")
         if samples is not None:
             self.assertEqual(elapsed, [30] * (samples - 1))
             self.assertIn(f"login {samples} ", output.getvalue())
@@ -544,7 +588,7 @@ class RootAcmTests(RootAcmFixture):
             self.assertIn("login 2", output.getvalue())
         if returned and case != "complete":
             missing = (
-                "steamvr, platform, turnip, vkd3d, hands"
+                "steamvr, platform, turnip, vkd3d, hands, sharp-panel"
                 if case == "incomplete"
                 else "steamvr, vkd3d, hands"
             )
@@ -557,6 +601,55 @@ class RootAcmTests(RootAcmFixture):
 
     def test_optional_return_complete(self) -> None:
         self.trial("complete")
+
+    def panel_trial(self, payload: bytes, *, tolerate: bool, success: bool) -> str:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--sharp-panel", "--reboot-bootloader")
+        if tolerate:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_PANEL_V1 " + self.token(b"PANEL") + b" " + payload)
+            if success:
+                token = self.token(b"STATUS_BOOTLOADER")
+                self.reply(
+                    b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=running"
+                )
+                request = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+                self.assertEqual(self.read(len(request)), request)
+                self.link.unlink()
+
+        with (
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            code = transfer.main(args)
+            future.result()
+        self.assertEqual(code, int(not success), error.getvalue())
+        self.assertEqual("root USB detached" in output.getvalue(), success)
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+        return output.getvalue()
+
+    def test_panel_empty_history_allows_return_without_login(self) -> None:
+        text = self.panel_trial(b"1 2 ? empty ? ? ? ?", tolerate=False, success=True)
+        self.assertIn('"journal": "empty"', text)
+
+    def test_panel_unavailable_keeps_dsi_before_stopping(self) -> None:
+        text = self.panel_trial(
+            b"1 2 1 unavailable ? ? ? ?", tolerate=False, success=False
+        )
+        self.assertIn('"dsi_enabled": true', text)
+        self.assertIn('"journal": "unavailable"', text)
+
+    def test_invalid_panel_blocks_even_optional_return(self) -> None:
+        text = self.panel_trial(b"2 1 0 tail ? ? ? ?", tolerate=True, success=False)
+        self.assertNotIn("sharp-panel ", text)
 
     def display_trial(self, malformed: bool) -> None:
         (self.device / "devnum").write_text("17\n")
@@ -1146,6 +1239,8 @@ class RootAcmTests(RootAcmFixture):
                     transfer.main([*args[:3], "--login-samples", count])
             with self.assertRaises(SystemExit):
                 transfer.main([*args[:4], "--login-samples", "2"])
+            with self.assertRaises(SystemExit):
+                transfer.main([*args[:3], "--direct", "--sharp-panel"])
             for extra in (
                 ["--display"],
                 ["--hands"],
@@ -1163,6 +1258,7 @@ class RootAcmTests(RootAcmFixture):
             for flag in (
                 "--reboot-bootloader",
                 "--steamvr",
+                "--sharp-panel",
                 "--vkd3d",
                 "--audio",
                 "--hands",

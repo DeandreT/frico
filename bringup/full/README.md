@@ -241,6 +241,15 @@ VKD3D `unavailable` can still report the loader check. VKD3D `unknown`,
 an unavailable station or a failed journal query stops the command with a
 nonzero exit before return. Earlier results remain printed.
 
+On a matching normal image, append `--sharp-panel` for one strict
+[Sharp history and DSI sample](../root-status/README.md#optional-sharp-panel-history)
+on the same port (4.5 s deadline). It adds no login samples and runs after
+the timed windows, `--steamvr --platform` and any pending HANDS, before
+capture or a fresh return challenge. `sharp-panel` JSON retains the DSI
+sample even if the journal is `unavailable`. `empty` means the query returned
+no records and succeeds. Neither result establishes illumination or scanout.
+Do not combine with `--direct` or `--feed-only`.
+
 For a [prepared V2 UFS recipient](../ufs/README.md#receive-in-the-existing-operator-process),
 add `--capture-ufs "$CAPTURE"` to this same invocation. It implies login
 sampling, excludes `--feed-only` and runs once after the selected probes.
@@ -260,7 +269,7 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--display --steamvr --turnip --vkd3d --hands`. A display journal
+more of `--display --steamvr --sharp-panel --turnip --vkd3d --hands`. A display journal
 `unavailable` or unavailable startup helper then permits later samples.
 After all login samples,
 explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
