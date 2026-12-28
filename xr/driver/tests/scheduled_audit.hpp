@@ -19,21 +19,10 @@ static Mode mode(const OutputPose &o) {
     return Other;
 }
 
-// Independently rotate/convert with the frozen oracle. Only the translation
-// offset changes; the signed angular interval and one-second cutoff do not.
-static Pose signed_replay(const OutputPose &o, int64_t at, Vec3 lever) {
-    const double dt = (at - o.t_ns) * 1e-9;
-    Pose p = o.T_WM;
-    if (dt <= 1.) {
-        p.t += o.v * (dt + o.startup_seconds);
-        const double w = o.omega.norm();
-        if (w > .001)
-            p.q = (p.q * Turn(w * dt, o.omega / w)).normalized();
-    }
-    return aim_truth(p, lever);
-}
+#include "publication_oracle.hpp"
+#include "publication_controls.hpp"
 
-static void report_hand(Hand h, Vec3 lever) {
+static bool report_hand(Hand h, Vec3 lever) {
     std::map<int64_t, int> ids;
     int accepted[6]{}, sets[6]{}, locks[6]{}, order = 0;
     int64_t consumed_anchor = -1, current_accept = -1;
@@ -44,6 +33,9 @@ static void report_hand(Hand h, Vec3 lever) {
     int credited[3500]{};
     int64_t first_call[3500]{}, last_call[3500]{};
     int64_t max_anchor_age = 0;
+    bool ok = used[h] > 0 && obs::solved == 350 && obs::counts[h] == 3500;
+    double terms[3500]{}, published_terms[7351]{};
+    int ramp = 0, ramp_bad = 0, source_bad = 0;
     for (int j = 0; j < obs::solved; ++j) {
         const auto t = obs::solves[j].stamp - origin;
         const int k = t < 4 * epoch ? t / epoch : t < 6 * epoch ? 4 : 5;
@@ -51,12 +43,20 @@ static void report_hand(Hand h, Vec3 lever) {
         accepted[k] += frames[h][j].accepted;
         locks[k] += frames[h][j].tracked;
     }
-    for (int k = 0; k < 6; ++k)
+    for (int k = 0; k < 6; ++k) {
+        ok &= sets[k] == (k == 4 ? 100 : 50);
+        ok &= (h == kLeft && k == 4) ? accepted[k] == 0 : accepted[k] * 10 >= 9 * sets[k];
         std::printf("accept hand=%d phase=%d accepted=%d sets=%d locked=%d\n", int(h), k, accepted[k],
                     sets[k], locks[k]);
+    }
     Mode last = Absent;
     for (int n = 0; n < 3500; ++n) {
         while (order < obs::solved && obs::solves[order].before[h] <= n) {
+            const auto &f = frames[h][order];
+            if (f.was_tracking && !f.tracked)
+                ramp = 0;
+            else if (f.initialized || f.accepted || (f.was_tracking && f.tracked && f.body))
+                ramp = std::min(ramp + 1, 1000);
             current_accept = frames[h][order].accepted ? obs::solves[order].stamp : -1;
             ++order;
         }
@@ -65,6 +65,13 @@ static void report_hand(Hand h, Vec3 lever) {
         const auto t = converted(origin + n * tick);
         ids.emplace(t, n);
         const Mode m = mode(o);
+        ramp_bad += r.ramp != ramp;
+        source_bad += sent[h][n] - (origin + n * tick) > 25 * ms || r.rate || !std::isfinite(r.confidence) ||
+                      m == Other || (n && o.t_unpredicted_ns != t);
+        const int64_t prev = n ? converted(origin + (n - 1) * tick) : -1;
+        if (r.had_prev != (n > 0) || (n && r.previous != prev) || (r.prior != -1 && r.prior != prev) ||
+            r.next != ((!o.is_3dof && !o.still && o.valid && o.t_ns - t == 41 * ms) ? t : -1))
+            ++discontinuities;
         if (r.consumed)
             consumed_anchor = r.trusted ? r.anchor : -1;
         const auto age = t - r.anchor;
@@ -85,10 +92,8 @@ static void report_hand(Hand h, Vec3 lever) {
             ++discontinuities;
         if (h == kRight && n >= 950 && n <= 1006)
             ++windows[m];
-        const double term = m == Moving && safe[n] && o.status == OutputStatus::kTracked
-                                ? (1 - r.ramp) * std::min((o.t_ns - t) * 1e-9, r.kv * o.v_unpredicted.norm())
-                                : 0.;
-        wrong_term += std::abs(term - o.startup_seconds) > 1e-12;
+        terms[n] = expected_term(o, r, ramp, obs::consumed[h][n].sample.status & 1, safe[n]);
+        wrong_term += !matches_term(o, terms[n]);
         if (m != last) {
             std::printf("edge hand=%d source=%d %s->%s prior_step_ms=%.3f anchor_age_ms=%.3f fresh=%d\n",
                         int(h), n, names[last], names[m], PositionHistory::step(r.prior, t) * 1000,
@@ -99,42 +104,56 @@ static void report_hand(Hand h, Vec3 lever) {
 
     Error parity;
     Summary by_mode[Modes], region;
-    int positive = 0, cleared = 0, bad_age = 0, region_calls = 0;
-    std::vector<int64_t> latency, region_times;
+    ok &= validate_publications(h, terms, published_terms);
+    int positive = 0, bad_age = 0, region_calls = 0, last_sequence = 0, last_source = -1;
+    std::vector<int64_t> latency, region_times, times, distinct;
+    std::set<int> sources;
     int64_t first = 0, last_time = 0;
     for (int i = 0; i < used[h]; ++i) {
         const auto &q = queries[h][i];
         latency.push_back(q.end - q.request);
+        const int j = q.generation;
+        if (j < 0 || j > generations[h] || q.sequence <= last_sequence)
+            return false;
+        last_sequence = q.sequence;
+        const auto *next = j < generations[h] ? &logbook[h][j + 1] : nullptr;
+        if (!j) {
+            ok &= !q.ok && !q.input.valid && !eligible[h][i] && q.owner == logbook[h][1].owner && next &&
+                  next->sequence > q.sequence && same_snapshot(q.input, q.copied) &&
+                  same_snapshot(q.input, OutputPose{});
+        } else
+            mismatched += !selected_exactly(q, h, logbook[h][j], next);
+        const auto &o = q.input;
+        const auto t = q.request - origin, age = q.request - o.t_unpredicted_ns;
+        const auto m = mode(o);
+        const bool credit = (m == Moving || m == Quiet) && fresh(age) && visible(h, t);
+        ok &= eligible[h][i] == credit && q.ok == (o.valid && o.has_position);
         if (!q.ok)
             continue;
-        const auto &o = q.input;
         int n = ids.at(o.t_unpredicted_ns);
-        auto m = mode(o);
-        const auto &src = obs::consumed[h][n];
-        if (src.output.startup_seconds != o.startup_seconds) {
-            // An intervening negative solve can clear the field on the same IMU.
-            bool found = false;
-            for (int j = 0; j < obs::solved; ++j)
-                if (obs::solves[j].before[h] == n + 1 && obs::solves[j].end <= q.end &&
-                    frames[h][j].source == o.t_unpredicted_ns && !frames[h][j].term && !o.startup_seconds)
-                    found = true;
-            cleared += found;
-            mismatched += !found;
-        }
+        ok &= j > 0 && n + 1 == logbook[h][j].samples && n >= last_source;
+        last_source = n;
+        if (m == Moving || m == Quiet)
+            ok &= age >= 0;
         positive += o.startup_seconds > 0;
         const Pose a = returned(q);
-        parity.add(a, signed_replay(o, q.request, lever));
+        const auto expected = signed_replay(o, q.request, lever, published_terms[j]);
+        ok &= close_pose(a, expected);
+        parity.add(a, expected);
         if (h == kRight && n >= 950 && n <= 1006)
             ++calls[m];
         if (!eligible[h][i])
             continue;
-        const auto t = q.request - origin, age = q.request - o.t_unpredicted_ns;
+        times.push_back(t);
+        if (sources.insert(n).second)
+            distinct.push_back(t);
         bad_age += age < 0 || age > 25 * ms;
         if (!credited[n]++)
             first_call[n] = t;
         last_call[n] = t;
         unsafe += !safe[n] || (m != Quiet && m != Moving);
         const auto target = aim_truth(input(h, t).pose, lever);
+        ok &= finite_pose(target) && (a.t - target.t).norm() < .005 && angle(a.q, target.q) < 2;
         by_mode[m].add(n, a, target, age);
         if (h == kRight && n >= 950 && n <= 1006) {
             if (!region_calls++)
@@ -156,11 +175,11 @@ static void report_hand(Hand h, Vec3 lever) {
                     hi < 3500 ? hi : -1, lo >= 0 && hi < 3500 ? first_call[hi] - last_call[lo] : -1L);
     }
     std::sort(latency.begin(), latency.end());
-    std::printf("audit hand=%d signed_mm_deg=%.9f/%.9f agrees=%d positive=%d cleared=%d "
+    std::printf("audit hand=%d signed_mm_deg=%.9f/%.9f agrees=%d positive=%d "
                 "field_mismatch=%d term_mismatch=%d unsafe_credit=%d age_credit=%d "
                 "quiet_new=%d chain=%d quiet_bad=%d predecessor_bad=%d max_anchor_ns=%ld\n",
-                int(h), parity.mm, parity.deg, int(agrees(parity)), positive, cleared, mismatched, wrong_term,
-                unsafe, bad_age, quiet_new, quiet_chain, quiet_bad, discontinuities, max_anchor_age);
+                int(h), parity.mm, parity.deg, int(agrees(parity)), positive, mismatched, wrong_term, unsafe,
+                bad_age, quiet_new, quiet_chain, quiet_bad, discontinuities, max_anchor_age);
     if (!latency.empty())
         std::printf("wrapper_ns hand=%d median=%ld p99=%ld max=%ld\n", int(h), latency[latency.size() / 2],
                     latency[latency.size() * 99 / 100], latency.back());
@@ -180,9 +199,25 @@ static void report_hand(Hand h, Vec3 lever) {
             if (windows[m] || calls[m])
                 std::printf("right interval %s sources=%d calls=%d\n", names[m], windows[m], calls[m]);
     }
+    int64_t gap = 0, unique_gap = 0;
+    auto coverage = [&](const std::vector<int64_t> &v, int64_t &g) {
+        return h == kRight
+                   ? covered(v, 8 * frame, duration, g)
+                   : covered(v, 8 * frame, 4 * epoch, g) && covered(v, 6 * epoch + 8 * frame, duration, g);
+    };
+    const bool required =
+        h == kRight ? contains_sources(sources, 950, 1006, 1) : contains_sources(sources, 3089, 3169, 10);
+    ok &= !ramp_bad && !source_bad;
+    std::printf("source_errors hand=%d ramp=%d state=%d\n", int(h), ramp_bad, source_bad);
+    ok &= coverage(times, gap) && coverage(distinct, unique_gap) && required && positive > 0 &&
+          !times.empty() && agrees(parity) && !mismatched && !wrong_term && !unsafe && !bad_age &&
+          !quiet_bad && !discontinuities;
+    std::printf("enforced hand=%d pass=%d gap_ns=%ld distinct_gap_ns=%ld required_sources=%d\n", int(h),
+                int(ok), gap, unique_gap, int(required));
+    return ok;
 }
-static void report(const Levers &xyz) {
-    for (Hand h : {kLeft, kRight})
-        report_hand(h, xyz[h]);
+static void report(const Levers &xyz, bool delivery, bool frozen) {
+    const bool left = report_hand(kLeft, xyz[kLeft]), right = report_hand(kRight, xyz[kRight]);
+    std::printf("qualification frozen=%d candidate=%d\n", int(!frozen), int(!(delivery && left && right)));
 }
 } // namespace audit
