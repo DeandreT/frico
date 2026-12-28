@@ -806,16 +806,18 @@ def score(path: str, models: str) -> None:
             and set(callbacks[h]) == {(1, 1, 200)}
         )
     print(
-        "Pose comparison",
-        "qualified inputs" if passed else "diagnostic only; acquisition gates failed",
+        "Provisional acquisition", passed, "literal spacing", not errors,
+        "accuracy pending independent clock replay"
+        if passed and not errors and lifecycle
+        else "accuracy diagnostic only; original input or lifecycle gate failed",
     )
     if any(visits):
         rc = subprocess.run(
             ["./native", models, "0"], input=replay, check=False
         ).returncode
-        print("Native criteria exit", rc)
+        print("Provisional pose criteria exit", rc)
         passed &= rc == 0
-    print("Delivery and pose", passed, "literal spacing", not errors, "strict unload", strict)
+    print("Provisional delivery and pose", passed, "before independent clock replay")
     sys.exit(0 if passed and not errors and lifecycle and strict else 1)
 
 
