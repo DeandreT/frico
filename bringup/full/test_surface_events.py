@@ -66,6 +66,7 @@ class Events(unittest.TestCase):
                     str(write),
                     "-nolisten",
                     "tcp",
+                    "-noreset",
                     "-screen",
                     "0",
                     "1280x800x24",
@@ -77,12 +78,16 @@ class Events(unittest.TestCase):
             self.addCleanup(vm.terminate)
             os.close(write)
             self.assertTrue(select.select([read], [], [], 5)[0])
-            return ":" + str(int(os.read(read, 32)))
+            with os.fdopen(os.dup(read), "rb") as ready:
+                display = int(ready.readline(32))
+            self.assertIsNone(vm.poll())
+            return ":" + str(display)
         finally:
             os.close(read)
 
     def test_structure_and_errors(self) -> None:
         out = self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.dict(os.environ, XAUTHORITY=os.devnull))
         a, b = self.server(), self.server()
         x = vis.Surfaces((a, b))
         lib = c.CDLL("libX11.so.6")
