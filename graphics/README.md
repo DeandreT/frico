@@ -46,6 +46,39 @@ For device-free unit tests use `cargo +nightly nextest run --offline --locked
 with an isolated target directory. These checks cover policy, pixel content
 and result sequencing. They never open a graphics device.
 
+## Packaged DXVK prerequisites
+
+`frico-gfx-check --dxvk-status` prints one JSON report for the first
+matching Turnip Adreno 650. `--mode gpu-only` selects the same adapter;
+`--mode lavapipe-test` selects Mesa Lavapipe instead. The query follows
+the caller's Vulkan loader and ICD settings. It needs no login or UI and
+creates no logical device, surface or swapchain.
+
+This checks the [adapter requirements](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_device_info.cpp#L692-L716)
+of `v2.7.1-498-ga6764047e587178` in the
+[ARM64 UMU-Proton 11.0-2e package](https://github.com/DeandreT/frico/issues/544#issuecomment-8100754346).
+The revision identifies the rules, not any locally installed DLL.
+The helper checks Vulkan 1.3, a nonempty queue family supporting both
+graphics and compute, and the [required features](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_device_info.cpp#L748-L1009).
+It uses core features through 1.3. This revision still looks up the
+extension names for maintenance5 and maintenance6 even on Vulkan 1.4.
+
+`required.checks` uses true, false and null for observed support, absence
+and unavailable evidence. A missing extension leaves its feature bits
+unqueried. Check `selected_device` and `error` first. Exit zero means the
+report was produced. `observed` covers only these default adapter checks;
+WineVulkan exposure, DXVK initialization, D3D feature levels, presentation
+and game compatibility remain untested.
+
+- Without an enabled descriptor heap, DXVK needs
+  [256 bytes of push constants](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_limits.h#L22).
+  The [default option](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_options.cpp)
+  disables heaps even on [automatically preferred drivers](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_device_info.cpp#L462-L475).
+  `VK_EXT_descriptor_heap` reports the name alone. The helper does not
+  evaluate overrides or establish that a heap can be enabled.
+- `selected_device.storageBuffer8BitAccess` is informational for this
+  revision. Other DXVK releases can have different requirements.
+
 ## Packaged vkd3d-proton prerequisites
 
 `frico-gfx-check --vkd3d-status` queries the selected Linux adapter without

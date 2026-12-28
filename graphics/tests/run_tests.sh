@@ -145,6 +145,13 @@ PY
 done
 
 checker="${TMPD}/frico-gfx-check-dlopen"
+run_lavapipe_isolated "$checker" --dxvk-status --mode lavapipe-test > "$TMPD/dxvk.json"
+run_lavapipe_isolated "$TMPD/frico-gfx-check" --dxvk-status --mode lavapipe-test > "$TMPD/dxvk-linked.json"
+run_lavapipe_isolated "$checker" --dxvk-status > "$TMPD/dxvk-hardware.json"
+run_lavapipe_isolated "$checker" --dxvk-status --mode gpu-only > "$TMPD/dxvk-gpu.json"
+run_with_icd "$TMPD/absent.json" "$checker" --dxvk-status > "$TMPD/dxvk-empty.json"
+run_lavapipe_isolated "$checker" --dxvk-status --probe-vk-display >/dev/null 2>&1 && exit 1 || test "$?" -eq 2
+test "$(run_lavapipe_isolated "$checker" --turnip-status)" = 'manifest ?????????????'
 run_lavapipe_isolated "$checker" --vkd3d-status --mode lavapipe-test > "$TMPD/vkd.json"
 run_lavapipe_isolated "$checker" --vkd3d-status > "$TMPD/vkd-other.json"
 run_with_icd "$TMPD/absent.json" "$checker" --vkd3d-status > "$TMPD/vkd-empty.json"
@@ -166,6 +173,29 @@ if (dev["index"] != ref["selected_device_index"] or dev["path_class"] != "softwa
         or "hardware_ready" in report or "render" in report):
     raise SystemExit(report)
 print("Selected Lavapipe:", json.dumps(report, sort_keys=True))
+dxvk = json.loads((root / "dxvk.json").read_text())
+adapter = dxvk["selected_device"]
+required = dxvk["required"]
+flags = required["checks"]
+if (dxvk != json.loads((root / "dxvk-linked.json").read_text())
+        or dxvk["revision"] != "a6764047e587178283fcde4073ae6e1410af594f"
+        or adapter["index"] != dev["index"] or adapter["device_name"] != dev["device_name"]
+        or adapter["storageBuffer8BitAccess"] != ref["devices"][dev["index"]]["storage_buffer_8bit_access"]
+        or "storageBuffer8BitAccess" in flags or len(flags) != 53
+        or not flags["graphicsComputeQueue"] or flags["descriptorIndexing"] != checks["descriptorIndexing"]
+        or flags["pushConstantsWithoutHeap"] != (dxvk["push_constants"]["maxPushConstantsSize"] >= 256)
+        or required["missing"] != sorted(k for k, v in flags.items() if v is False)
+        or required["unavailable"] != sorted(k for k, v in flags.items() if v is None)
+        or "hardware_ready" in dxvk or "render" in dxvk):
+    raise SystemExit(dxvk)
+print("DXVK adapter prerequisites:", required["status"], required["missing"], required["unavailable"],
+      dxvk["push_constants"], "storageBuffer8BitAccess:", adapter["storageBuffer8BitAccess"])
+for name in ("dxvk-hardware.json", "dxvk-gpu.json", "dxvk-empty.json"):
+    result = json.loads((root / name).read_text())
+    if (result["selected_device"] is not None or not result["error"]
+            or result["required"]["status"] != "unavailable"
+            or result["push_constants"]["maxPushConstantsSize"] is not None):
+        raise SystemExit(result)
 for name in ("vkd-other.json", "vkd-empty.json"):
     result = json.loads((root / name).read_text())
     if (result["selected_device"] is not None or not result["error"]

@@ -2,49 +2,13 @@
 //! Read-only subset of the packaged vkd3d-proton device and bindless checks.
 use super::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use status::version;
 
 const REVISION: &str = "212991fc2c266bc0d59f4c4ce8f80f7126508d71";
 const MIN_VIEWS: u32 = 1_000_000;
 
-#[derive(Default)]
-pub(super) struct Extensions {
-    pub push: bool,
-    pub buffer: bool,
-}
-
-#[derive(Default)]
-pub(super) struct Probe {
-    loader: Option<u32>,
-    adapter: Value,
-    required: BTreeMap<&'static str, Option<bool>>,
-    limits: BTreeMap<&'static str, u32>,
-}
-
-fn version(v: u32) -> String {
-    format!(
-        "{}.{}.{}",
-        vk::api_version_major(v),
-        vk::api_version_minor(v),
-        vk::api_version_patch(v)
-    )
-}
-
 impl Probe {
-    pub(super) fn instance_api(&mut self, entry: &Entry) -> Result<u32, String> {
-        let loader = unsafe { entry.try_enumerate_instance_version() }
-            .map_err(|e| format!("vkEnumerateInstanceVersion: {e}"))?
-            .unwrap_or(vk::API_VERSION_1_0);
-        self.loader = Some(loader);
-        self.required
-            .insert("loaderVulkan1.3", Some(loader >= vk::API_VERSION_1_3));
-        if loader < vk::API_VERSION_1_2 {
-            return Err("loader below graphics checker's Vulkan 1.2 query path".into());
-        }
-        Ok(loader.min(vk::API_VERSION_1_3))
-    }
-
-    pub(super) fn inspect(
+    fn inspect_vkd3d(
         &mut self,
         instance: &Instance,
         gpu: vk::PhysicalDevice,
@@ -180,53 +144,23 @@ impl Probe {
     }
 
     fn report(&self, mode: FricoRunMode, error: Option<String>) -> Value {
-        let missing: Vec<_> = self
-            .required
-            .iter()
-            .filter_map(|(k, v)| (*v == Some(false)).then_some(k))
-            .collect();
-        let unknown: Vec<_> = self
-            .required
-            .iter()
-            .filter_map(|(k, v)| v.is_none().then_some(k))
-            .collect();
         let below: Vec<_> = self
             .limits
             .iter()
             .filter_map(|(k, v)| (*v < MIN_VIEWS).then_some(k))
             .collect();
-        let status = if !missing.is_empty() {
-            "missing"
-        } else if self.adapter.is_null() || !unknown.is_empty() {
-            "unavailable"
-        } else {
-            "observed"
-        };
-        json!({
-            "scope": "vkd3d_proton_vulkan_prerequisites", "revision": REVISION,
-            "mode": policy::mode_name(mode).to_string_lossy(),
-            "loader_api_version": self.loader.map(version), "selected_device": self.adapter,
-            "error": error,
-            "required": {"status": status, "checks": self.required, "missing": missing, "unavailable": unknown},
-            "descriptor_set_path": {
-                "status": if self.limits.is_empty() { "unavailable" } else if below.is_empty() { "observed" } else { "below_minimum" },
-                "minimum": MIN_VIEWS, "limits": self.limits, "below_minimum": below,
-            }
-        })
+        let mut report = self.summary(mode, "vkd3d_proton_vulkan_prerequisites", REVISION, error);
+        report["descriptor_set_path"] = json!({
+            "status": if self.limits.is_empty() { "unavailable" } else if below.is_empty() { "observed" } else { "below_minimum" },
+            "minimum": MIN_VIEWS, "limits": self.limits, "below_minimum": below,
+        });
+        report
     }
 }
 
 pub fn vkd3d_status(mode: FricoRunMode) -> Value {
-    let cfg = FricoGfxConfig {
-        mode,
-        ..Default::default()
-    };
-    let mut report = FricoGfxReport::default();
-    let mut probe = Probe::default();
-    let mut error = run_inner(&cfg, &mut report, Some(&mut probe)).err();
-    if error.is_none() && probe.adapter.is_null() {
-        error = Some("no adapter matched the selected graphics mode".into());
-    }
+    let mut probe = Probe::new(Probe::inspect_vkd3d);
+    let error = probe.run(mode);
     probe.report(mode, error)
 }
 
@@ -236,7 +170,7 @@ mod tests {
 
     #[test]
     fn per_stage_threshold_excludes_uniform_buffers() {
-        let mut probe = Probe::default();
+        let mut probe = Probe::new(Probe::inspect_vkd3d);
         let mut limits = vk::PhysicalDeviceVulkan12Properties {
             max_per_stage_descriptor_update_after_bind_sampled_images: MIN_VIEWS,
             max_per_stage_descriptor_update_after_bind_storage_images: MIN_VIEWS,
@@ -260,7 +194,7 @@ mod tests {
 
     #[test]
     fn unavailable_is_not_missing() {
-        let mut probe = Probe::default();
+        let mut probe = Probe::new(Probe::inspect_vkd3d);
         probe.core(None);
         probe.extensions(false, false, None);
         let report = probe.report(0, None);
@@ -276,7 +210,7 @@ mod tests {
 
     #[test]
     fn extension_names_do_not_imply_features() {
-        let mut probe = Probe::default();
+        let mut probe = Probe::new(Probe::inspect_vkd3d);
         let robust = vk::PhysicalDeviceRobustness2FeaturesEXT::default()
             .robust_buffer_access2(true)
             .robust_image_access2(true);
