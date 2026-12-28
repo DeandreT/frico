@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import struct
 import subprocess
 import time
@@ -82,6 +83,12 @@ def inspect_display() -> None:
 
 
 def main(*, trace: bool = False) -> None:
+    clocks: dict[str, tuple[int, int, int]] = {}
+
+    def mark(label: str) -> None:
+        if trace:
+            clocks[label] = time.monotonic_ns(), time.time_ns(), time.monotonic_ns()
+
     if (
         os.getuid() != 1000
         or Path.cwd() != HOME
@@ -103,6 +110,7 @@ def main(*, trace: bool = False) -> None:
             raise RuntimeError("Stale lead file")
         print("TRACE-START", time.monotonic_ns(), time.time_ns())
     with open("startup.log", "xb") as out:
+        mark("launch")
         launch = subprocess.run(
             ["timeout", "-k", "5", "110", *SELECTOR],
             check=False,
@@ -110,6 +118,7 @@ def main(*, trace: bool = False) -> None:
             stdout=out,
             stderr=subprocess.STDOUT,
         )
+        mark("returned")
     print("FRAME-STARTUP", launch.returncode)
     if trace:
         print(
@@ -118,14 +127,17 @@ def main(*, trace: bool = False) -> None:
             lead.is_file() and lead.read_bytes() == b"5000\n",
         )
     if "vrserver" in running():
+        mark("shutdown")
         stop = subprocess.run(
             ["timeout", "-k", "4", "40", *SELECTOR, "-shutdown"],
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
         )
+        mark("stopped")
         print("FRAME-SHUTDOWN", stop.returncode)
     time.sleep(4)
+    mark("snapshot")
     pattern = re.compile(
         r"DIRECT-WSI|FIXTURE SSC|Window Bounds|display frequency|4320|"
         r"direct (mode|display)|selected display|HMD swapchain|WSI|"
@@ -135,6 +147,8 @@ def main(*, trace: bool = False) -> None:
         re.IGNORECASE,
     )
     logs = STEAM / "logs"
+    if trace:
+        runpy.run_path("/run/bootstrap.py")["report"](logs, clocks)
     for path in [
         Path("startup.log"),
         *(logs / f"{name}.txt" for name in ("vrserver", "vrcompositor", "vrstartup")),

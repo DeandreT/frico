@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 int main(void) {
@@ -39,6 +40,9 @@ int main(void) {
             name[strcspn(name, "\n")] = 0;
         }
         if (!strcmp(name, "vrserver") || !strcmp(name, "vrcompositor")) {
+            struct timespec now;
+            if (access("/run/trace-display", F_OK) == 0 && !clock_gettime(CLOCK_MONOTONIC, &now))
+                printf("BOOT-REAP %s %lld%09ld\n", name, (long long)now.tv_sec, now.tv_nsec);
             if (access("/run/selection.py", F_OK) == 0)
                 printf("FRAME-CHILD %s pid=%d\n", name, event.si_pid);
             printf("FRAME-REAP %s code=%d status=%d\n", name, event.si_code, event.si_status);
