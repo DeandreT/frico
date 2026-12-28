@@ -45,3 +45,52 @@ The second boot must find a root-owned mode `0600` profile before testing
 connectivity and reconnect without a connect command.
 This test cannot establish QCA6390 probing, RF behavior, physical calibration,
 Steam UI behavior, Internet access or account sign-in.
+
+## Check discovery from the graphical session
+
+To separate Steam startup from connection setup, start with the
+[offline graphical seat](../../full/virtual-seat.md) and its
+[headless setup controls](../../full/seat-memory.md). Use the temporary
+profile, an empty home, the Phoenix radio layer and no external NIC.
+Keep the following changes in the disposable guest only.
+
+1. Add `ccm`, `cmac`, `gcm` and `mac80211_hwsim` with their dependencies to
+   the early module list. Append `wifi.phase=seat` to the guest command
+   line. Keep the normal graphical login. Omit the console station and
+   probe units, their scripts and the Wi-Fi fixture's `/init`.
+2. In the guest copy of `frico-pico4-persist.service`, clear the UFS
+   condition and replace its start command with a helper gated on QEMU
+   `linux,dummy-virt`, `wifi.phase=seat` and the loaded hwsim module.
+   Mount a tmpfs at `/var/mnt/vendor/persist`, write only
+   `Intf0MacAddress=025000001234` to `wlan_mac.bin` and remount it read-only.
+   Retain the board address helper and NetworkManager policy.
+3. Install [ap](ap) as `/usr/libexec/ap` and [wifi-ap.service](wifi-ap.service)
+   in the guest. Add `Wants=wifi-ap.service` and `After=wifi-ap.service`
+   to the `[Unit]` section of a NetworkManager drop-in. Confirm the lab
+   namespace has an AP advertising `FricoLab`.
+4. Confirm that the active local `seat0` session belongs to `steamos`.
+   Sample permissions and cached discovery in the Steam user service
+   before launch, for example with a guest-only `ExecCondition` helper
+   that exits successfully after recording the observations:
+
+   ```bash
+   nmcli -t general permissions |
+       grep -E '^org\.freedesktop\.NetworkManager\.(wifi\.scan|network-control|settings\.modify\.system):'
+   nmcli -t -f SSID device wifi list ifname wlan0 --rescan no |
+       grep -Fx FricoLab
+   ```
+
+   Record whether each permission is `yes`. Check for a pre-existing
+   wireless profile, associated link or AP lease before attributing any
+   later connection to Steam. Do not request a scan or a connection.
+5. Sample `nmcli -t -f GENERAL.STATE device show wlan0`, the cached
+   `SSID,SECURITY` list with `--rescan no`, `iw dev wlan0 link` and the
+   presence of a lease in `/run/lab.leases` at startup and at handback.
+   Distinguish a disconnected station with a cached WPA2 AP from an
+   unavailable station. Check the supplicant separately; a running AP
+   does not establish continued station availability.
+
+These observations establish what the graphical user can discover through
+NetworkManager. A visible Steam network list requires separate evidence
+from the client. Check the stop command, unit result, exit status, helper
+drainage, unmounts and reboot independently.
