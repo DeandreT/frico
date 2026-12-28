@@ -60,7 +60,7 @@ def preflight() -> None:
         path = Path("/dev") / name
         route.device(path)
         login.check(os.access(path, mode), name)
-        log("access", name)
+        log("permission", name)
     for name in ("libX11.so.6", "libXRes.so.1", "libdrm.so.2", "libxcb.so.1"):
         c.CDLL(name)
     for path in (
@@ -130,69 +130,54 @@ def tags(bound: route.Binding) -> None:
         )
 
 
-def surface_owner(window: int, pid: int) -> None:
-    """Read the :0 client PID through XRes 1.2 and inspect mapped geometry."""
+def wait_x(
+    game: sp.Popen[bytes],
+    pair: tuple[int, int],
+    starts: tuple[int, ...],
+    deadline: float,
+    surface: sp.Popen[bytes] | None = None,
+    window: int = 0,
+    born: int = 0,
+    *,
+    once: bool = False,
+) -> None:
+    """Retry only normal X startup states. Keep both original server identities."""
 
-    class Spec(c.Structure):
-        _fields_ = [("client", c.c_ulong), ("mask", c.c_uint)]
-
-    class Value(c.Structure):
-        _fields_ = [("spec", Spec), ("length", c.c_long), ("value", c.c_void_p)]
-
-    x = c.CDLL("libX11.so.6")
-    res = c.CDLL("libXRes.so.1")
-    x.XOpenDisplay.restype = c.c_void_p
-    x.XDefaultRootWindow.restype = c.c_ulong
-    for display in (b":1", b":0"):
-        d = c.c_void_p(x.XOpenDisplay(display))
-        require(bool(d))
-        try:
-            if display == b":1":
-                continue
-            values = c.POINTER(Value)()
-            count = c.c_long()
+    def current() -> None:
+        require(game.poll() is None and servers() == pair)
+        require(scanout.servers(game.pid, pair) == starts)
+        if surface is not None:
             require(
-                res.XResQueryClientIds(
-                    d,
-                    c.c_long(1),
-                    c.byref(Spec(window, 2)),
-                    c.byref(count),
-                    c.byref(values),
-                )
-                == 0
+                window > 0 and surface.poll() is None and ticks(surface.pid) == born
             )
-            try:
-                require(
-                    count.value == 1
-                    and values[0].spec.mask == 2
-                    and res.XResGetClientPid(values) == pid
-                )
-            finally:
-                res.XResClientIdsDestroy(count, values)
-            root = c.c_ulong(x.XDefaultRootWindow(d))
-            children = c.POINTER(c.c_ulong)()
-            n, r, parent = c.c_uint(), c.c_ulong(), c.c_ulong()
-            require(
-                x.XQueryTree(
-                    d, root, c.byref(r), c.byref(parent), c.byref(children), c.byref(n)
-                )
-            )
-            visible = []
-            for child in children[: n.value]:
-                # AArch64 LP64 XWindowAttributes: class at 40, map_state at 92.
-                attr = (c.c_int * 64)()
-                require(x.XGetWindowAttributes(d, c.c_ulong(child), attr))
-                if (
-                    attr[10] == 1
-                    and attr[23] == 2
-                    and attr[2] >= 1024
-                    and attr[3] >= 768
-                ):
-                    visible.append((child, *attr[:5]))
-            x.XFree(children)
-            require(visible == [(window, 0, 0, 1024, 768, 0)])
-        finally:
-            x.XCloseDisplay(d)
+
+    while True:
+        current()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        result = sp.run(
+            [
+                sys.executable,
+                "-IB",
+                ROOT / "ready.py",
+                str(game.pid),
+                str(window),
+                str(surface.pid if surface else 0),
+            ],
+            stdin=sp.DEVNULL,
+            timeout=remaining,
+            check=False,
+        )
+        current()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        if result.returncode == 0:
+            return
+        if once or result.returncode != 75:
+            result.check_returncode()
+        time.sleep(min(0.5, remaining))
 
 
 def helper(mode: str) -> sp.Popen[bytes]:
@@ -256,7 +241,7 @@ def main() -> int:
         sp.run(["/usr/bin/udevadm", "settle", "--timeout=10"], timeout=15, check=True)
         binding = route.bind(producer, *nodes[1:])
         tags(binding)
-        log("producer-ready")
+        log("producer-ready", "uinput=created", "udmabuf-use=unmeasured")
         stage = "compositor"
         login.validate(sd, os.environ, sid)
         env = dict(
@@ -272,9 +257,9 @@ def main() -> int:
             require(game.poll() is None and time.monotonic() < until)
             time.sleep(0.5)
         stage = "servers"
-        time.sleep(4)
         pair = servers()
         starts = scanout.servers(game.pid, pair)
+        wait_x(game, pair, starts, until)
         log("servers-ok")
         stage = "descriptors"
         held = route.snapshot(game.pid, start, binding)
@@ -286,6 +271,9 @@ def main() -> int:
         require(len(event) == 2 and event[0] == "WINDOW")
         window = int(event[1])
         log("WINDOW", window)
+        stage = "mapping"
+        wait_x(game, pair, starts, time.monotonic() + 40, surface, window, born)
+        log("viewable", window)
         for index, pattern in enumerate((mask, mask ^ 65535), 1):
             stage = f"draw{index}"
             send(surface, f"{pattern:x}")
@@ -306,7 +294,16 @@ def main() -> int:
                 require(servers() == pair and scanout.servers(game.pid, pair) == starts)
                 require(route.snapshot(game.pid, start, binding) == held)
                 tags(binding)
-                surface_owner(window, surface.pid)
+                wait_x(
+                    game,
+                    pair,
+                    starts,
+                    time.monotonic() + 15,
+                    surface,
+                    window,
+                    born,
+                    once=True,
+                )
                 state = sp.check_output(
                     [ROOT / "idle", "observe"],
                     env=dict(os.environ, FRICO_IDLE_DRM="once"),
