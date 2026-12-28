@@ -18,6 +18,12 @@ session attributes and owned private runtime directory before filling
 missing XDG fields. Repeat the checks before Gamescope and at both ends
 of each capture. Keep the first failing stage and operation or errno.
 
+After validating the calling session, the UID 1000 worker waits for
+`/usr/bin/udevadm settle --timeout=10` before checking devices. It waits
+again after the producer announces both nodes. Each call has a 15-second
+process limit within the original observation deadline. A failure at
+`coldplug-settle` or `producer-settle` stops the observation.
+
 Use `frico.drm-session=once` and the virtual-seat marker. Start with
 no input nodes, an empty temporary home and only loopback. Preserve
 the original seat isolation, stock device rules and service masks.
@@ -77,3 +83,5 @@ The controller reads PID 1's unit state after the worker start job and
 again in `ExecStopPost` before cleanup. This also covers failed dependencies
 and a timed-out start. It never probes the login1 interface. These are
 snapshots at the named phases, not proof of the state during PAM login.
+The separate root `retirement-settle` action follows both reports and can
+ping or activate udevd. Its result cannot establish earlier service readiness.

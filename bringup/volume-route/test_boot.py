@@ -27,6 +27,12 @@ class Manager(unittest.TestCase):
         self.assertIn("DefaultDependencies=no", controller)
         self.assertNotIn("Requires=", controller)
         self.assertIn("ExecStopPost=/usr/bin/bash /opt/idle/boot retire", controller)
+        retire = (HERE / "boot").read_text().split("retire() {", 1)[1]
+        self.assertLess(
+            retire.index("report retire"),
+            retire.index("/usr/bin/udevadm settle --timeout=6"),
+        )
+        self.assertIn("DRMBOOT retirement-settle=", retire)
 
     def test_manager_receipts(self) -> None:
         # Source only the functions, with no live systemctl or service probes.

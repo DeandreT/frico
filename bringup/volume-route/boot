@@ -45,7 +45,11 @@ retire() {
     local rc=0 unit st
     report retire || rc=1
     timeout -k 2 25 systemctl stop idle-observe.service user-1000.slice || rc=1
-    timeout -k 1 8 udevadm settle --timeout=6 || rc=1
+    # This root cleanup action can ping udevd. Both passive reports precede it.
+    local settled=0
+    timeout -k 1 8 /usr/bin/udevadm settle --timeout=6 || settled=$?
+    echo "DRMBOOT retirement-settle=$settled"
+    [[ $settled == 0 ]] || rc=1
     for unit in idle-observe.service user-1000.slice user@1000.service; do
         st=$(systemctl show "$unit" -p ActiveState --value) || rc=1
         [[ $st == inactive || $st == failed ]] || rc=1
