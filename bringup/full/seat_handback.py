@@ -95,10 +95,12 @@ def archive(work: Path) -> bytes:
             )
         ):
             raise ValueError(f"unexpected runtime member: {rel}")
-        entries.append(CpioEntry(f"tree/{rel}", 0o100755, path.read_bytes()))
+        mode = 0o100644 if rel.parent == Path("usr/lib/systemd/system") else 0o100755
+        entries.append(CpioEntry(f"tree/{rel}", mode, path.read_bytes()))
     for name, dest in {
         "bin": "usr/bin",
         "sbin": "usr/bin",
+        "usr/sbin": "bin",
         "lib": "usr/lib",
         "lib64": "usr/lib",
         "usr/bin/sh": "bash",
