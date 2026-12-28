@@ -51,9 +51,23 @@ the reference files on the host.
 `receive` requires `--boot-sha256` from preparation and `--port` for the
 [direct connector](../full/README.md) with scoped access. It reconstructs
 the archive and checks the prepared image, recipient and plan before opening
-a port. Allow 113,885,650,944 bytes plus 1 GiB free. The check reserves no
-space. The `attempted` marker consumes this preparation even on discovery
-failure. Never remove it to retry.
+a port.
+
+By default, received files go under `--root`. To write directly to another
+volume, pass `--output` to `receive` only. Create that directory first with
+mode 0700. Use an absolute physical path without symlinks, separate from the
+kit, checkout and original `images/` directory in both directions. For
+example, use a new sibling of `images/`. Keep the paths and mounts stable
+throughout the operation. Existing `preserved`, `observation`, `attempted`
+or `owner.pem` entries in an explicit output cause refusal before acquisition.
+
+Allow 113,885,650,944 bytes plus 1 GiB free on the selected output filesystem.
+The check reserves no space. The receiver stages, syncs, rereads and publishes
+`preserved/` there without overwriting an existing backup. Optional
+`observation/` goes alongside it. Keep the original kit writable for the
+`attempted` marker. The key, boot image and plan stay in that kit. The marker
+consumes this preparation even on discovery failure or a change of output.
+Never remove it to retry.
 
 Arm before a separately authorized temporary boot. Wait for the transition
 message. Start with the port absent or in Fastboot. Stop other clients first.
