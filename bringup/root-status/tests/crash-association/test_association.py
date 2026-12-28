@@ -89,6 +89,37 @@ class Controls(unittest.TestCase):
         self.core["__MONOTONIC_TIMESTAMP"] = "33"
         self.assertEqual(self.result(), "compatible")
 
+    def test_victim_invocation(self) -> None:
+        self.core["_SYSTEMD_INVOCATION_ID"] = self.next.before
+        self.assertNotIn("COREDUMP_INVOCATION_ID", self.core)
+        self.assertEqual(self.result(), "compatible-late")
+        self.core["COREDUMP_INVOCATION_ID"] = self.a.before
+        self.assertEqual(self.result(), "compatible-late")
+        self.core["_SYSTEMD_INVOCATION_ID"] = self.a.before
+        for bad in (self.next.before, "", "0" * 32, "malformed", None, [self.a.before]):
+            with self.subTest(value=bad):
+                self.meta[-1] = dict(self.core, COREDUMP_INVOCATION_ID=bad)
+                self.assertEqual(self.result(), "unknown")
+
+    def test_reuse_either_target(self) -> None:
+        for target, anchor in enumerate((self.a, self.next)):
+            with self.subTest(target=target):
+                for row in self.out:
+                    row["_SYSTEMD_INVOCATION_ID"] = anchor.before
+                    row["__MONOTONIC_TIMESTAMP"] = str(anchor.witnessed)
+                self.main["_PID"] = self.core["COREDUMP_PID"] = str(anchor.main)
+                self.exit["USER_INVOCATION_ID"] = anchor.before
+                self.exit["__MONOTONIC_TIMESTAMP"] = str(anchor.end)
+                out, meta = encode(self.out), encode(self.meta)
+                anchors = [self.a, self.next]
+                self.assertEqual(
+                    c.classify(out, meta, anchors, target, 40), "compatible-late"
+                )
+                anchors[1 - target] = anchors[1 - target]._replace(
+                    main=anchor.main, exec_main=anchor.main
+                )
+                self.assertEqual(c.classify(out, meta, anchors, target, 40), "unknown")
+
     def test_no_guesses(self) -> None:
         for w in [
             self.a._replace(after=self.next.before),
@@ -97,10 +128,6 @@ class Controls(unittest.TestCase):
             self.a._replace(start=30),
         ]:
             self.assertEqual(self.result([w]), "unknown")
-        self.assertEqual(
-            self.result([self.a, self.next._replace(main=101, exec_main=101)]),
-            "unknown",
-        )
         self.assertEqual(self.result([]), "unknown")
 
     def test_competing_and_forwarded(self) -> None:

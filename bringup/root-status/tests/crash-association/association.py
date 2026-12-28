@@ -136,6 +136,8 @@ def associate(
             # The reporter's _PID and _SYSTEMD_INVOCATION_ID are irrelevant.
             if number(r["COREDUMP_PID"]) != a.main:
                 continue
+            if "COREDUMP_INVOCATION_ID" in r:
+                check(identity(r["COREDUMP_INVOCATION_ID"]) == a.before)
             check(r["COREDUMP_SIGNAL"] == "6" and t >= a.witnessed)
             wall = number(r["COREDUMP_TIMESTAMP"])
             check(wall % 1000000 == 0 and wall <= a.wall_end < 2**63)

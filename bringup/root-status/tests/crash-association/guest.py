@@ -228,7 +228,7 @@ def inspect(
         sum("COREDUMP_INVOCATION_ID" in r for r in cores),
         sum(r.get("COREDUMP_PID") == str(anchors[1].main) for r in cores),
     )
-    assert c.classify(out, meta, anchors[:1], 0, manager) == "unknown"
+    assert c.classify(out, meta, anchors, 0, manager) == "unknown"
     print("ASSOC association", c.classify(out, meta, anchors, 1, manager))
     print(
         "ASSOC fields",
