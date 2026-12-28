@@ -23,7 +23,7 @@ SHORT = 8 * MIB
 
 
 def image(
-    work: Path, kernel: Path, init: Path
+    work: Path, kernel: Path, init: Path, *, fs_bytes: int = SIZE
 ) -> tuple[bytes, set[int], set[int], set[int]]:
     identity = uuid.uuid4()
     seed = work / "seed"
@@ -31,6 +31,8 @@ def image(
     frame = seed / "frame.btrfs"
     frame.write_bytes(b"F" * (SHORT + PAGE))
     spec = f"{identity.hex}\n{verity_digest(frame)}\n"
+    require(fs_bytes in (SIZE, SIZE - PAGE), "unexpected fixture size")
+    (work / "fixture.spec").write_text(spec)
     with frame.open("r+b") as f:
         f.truncate(SHORT)
     state = work / "generated.ext4"
@@ -49,12 +51,12 @@ def image(
             "-d",
             seed,
             state,
-            str(SIZE // PAGE),
+            str(fs_bytes // PAGE),
         ],
         check=True,
     )
     data = state.read_bytes()
-    require(len(data) == SIZE and data[1128:1144] == identity.bytes, "wrong state")
+    require(len(data) == fs_bytes and data[1128:1144] == identity.bytes, "wrong state")
 
     def blocks(name: str) -> set[int]:
         listing = subprocess.check_output(["debugfs", "-R", "blocks " + name, state])
@@ -67,7 +69,7 @@ def image(
     (group,) = [line for line in groups.splitlines() if line[:1].isdigit()]
     bitmap = int(group.split(":")[4]) * PAGE
     allocated = {
-        i for i in range(SIZE // PAGE) if data[bitmap + i // 8] & (1 << (i % 8))
+        i for i in range(fs_bytes // PAGE) if data[bitmap + i // 8] & (1 << (i % 8))
     }
     require(
         bool(journal)
@@ -75,7 +77,7 @@ def image(
         and len(body) == SHORT // PAGE
         and journal.isdisjoint(body)
         and min(journal | body) > 0
-        and max(journal | body) < SIZE // PAGE
+        and max(journal | body) < fs_bytes // PAGE
         and all(data[i * PAGE : (i + 1) * PAGE] == b"F" * PAGE for i in body),
         "invalid extent map",
     )

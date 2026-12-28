@@ -1,0 +1,33 @@
+--- a/src/storage.rs
++++ b/src/storage.rs
+@@ -94,6 +94,7 @@
+     require(
+         uuid.len() == 32
+             && expected.len() == 64
++            && lines.next() == Some("generated-prefix-v1 67108864 67104768 4096")
+             && lines.next().is_none()
+             && uuid
+                 .bytes()
+@@ -102,6 +103,22 @@
+         "invalid state specification",
+     )?;
+     let disk = partition(uuid)?;
++    // Private synthetic guest only. Check the declared 64 MiB prefix,
++    // including the last page outside the one-group ext4 filesystem.
++    require(
++        fs::read_to_string("/proc/cmdline")?.split_whitespace()
++            .any(|arg| arg == "frico.fixture=interrupted"),
++        "guest fixture only",
++    )?;
++    let file = File::open(&disk)?;
++    let mut sb = [0; 1024];
++    file.read_exact_at(&mut sb, 1024)?;
++    require(sb[4..8] == 16383u32.to_le_bytes() && sb[0x150..0x154] == [0; 4]
++        && sb[24..28] == 2u32.to_le_bytes(), "wrong generated extent")?;
++    let mut unit = [0; 4096];
++    file.read_exact_at(&mut unit, (64 << 20) - 4096)?;
++    require(unit == [b'G'; 4096], "generated return excluded")?;
++    eprintln!("generated guard admitted");
+     mount(
+         &disk,
+         "/ram",
