@@ -93,11 +93,27 @@ def initramfs(
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
         (tree / path).mkdir()
     modules(inputs / "kernel", tree / "modules", steamrt, pico)
+    (tree / "epoch").write_text(str(int(time.time())))
+    (tree / "frico-virt-initrd").touch()
     selection = direct == "pico-selection"
     for source, target in (
         (inputs / "busybox", "bin/busybox"),
-        (inputs / "reap", "reap"),
         (HERE / "frame_kms_init.sh", "init"),
+    ):
+        shutil.copyfile(source, tree / target)
+        (tree / target).chmod(0o755)
+    if not pico:
+        shutil.copyfile(inputs / "lvp.json", tree / "lvp.json")
+        (tree / "lvp.json").chmod(0o644)
+        shutil.copytree(inputs / "extra", tree / "extra", symlinks=True)
+    if direct and not selection:
+        shutil.copyfile(inputs / "direct", tree / "direct")
+        (tree / "direct").chmod(0o755)
+        (tree / direct).touch()
+        if direct == "multi-client":
+            return archive_tree(temp, tree)
+    for source, target in (
+        (inputs / "reap", "reap"),
         (HERE / "frame_kms_session.sh", "session"),
     ):
         shutil.copyfile(source, tree / target)
@@ -106,10 +122,6 @@ def initramfs(
         probe = HERE / "steamrt_openvr.sh" if steamrt else inputs / "probe"
         shutil.copyfile(probe, tree / "probe")
         (tree / "probe").chmod(0o755)
-    if not pico:
-        shutil.copyfile(inputs / "lvp.json", tree / "lvp.json")
-        (tree / "lvp.json").chmod(0o644)
-        shutil.copytree(inputs / "extra", tree / "extra", symlinks=True)
     shutil.copytree(inputs / "board", tree / "board", symlinks=True)
     if actions and not steamrt:
         raise ValueError("Action fixture requires SteamRT server-only mode")
@@ -122,8 +134,6 @@ def initramfs(
         or hashlib.sha256(plugin.read_bytes()).hexdigest() != expected
     ):
         raise ValueError("Expected the private guest's pinned driver")
-    (tree / "epoch").write_text(str(int(time.time())))
-    (tree / "frico-virt-initrd").touch()
     if server:
         (tree / "server-only").touch()
     if steamrt:
@@ -143,10 +153,10 @@ def initramfs(
         (tree / "selection.py").chmod(0o644)
         if not (tree / "board/run/sensors.so").is_file():
             raise ValueError("Missing guest sensor transport")
-    elif direct:
-        shutil.copyfile(inputs / "direct", tree / "direct")
-        (tree / "direct").chmod(0o755)
-        (tree / direct).touch()
+    return archive_tree(temp, tree)
+
+
+def archive_tree(temp: Path, tree: Path) -> Path:
     archive = temp / "initrd"
     paths = b"".join(os.fsencode(p.relative_to(tree)) + b"\0" for p in tree.rglob("*"))
     with archive.open("xb") as out:
@@ -247,7 +257,7 @@ def boot(
         "virt,gic-version=3",
         "-cpu",
         "cortex-a76,cntfrq=19200000"
-        if pico or direct == "pico-selection"
+        if pico or direct in ("pico-selection", "multi-client")
         else "cortex-a76"
         if steamrt
         else "max",
@@ -283,6 +293,8 @@ def boot(
     ]
     if direct == "pico-selection":
         cmd.extend(["-device", "virtio-gpu-pci,xres=4320,yres=2160"])
+    elif direct == "multi-client":
+        cmd.extend(["-device", "virtio-gpu-pci,xres=1280,yres=720,edid=off"])
     elif not pico:
         cmd.extend(
             ["-device", f"virtio-gpu-pci,xres=1280,yres={720 if direct else 800}"]
@@ -333,7 +345,12 @@ def boot(
     expected = b"FRAME-SERVER-CONTROL-PASS" if server else b"FRAME-LAUNCH-RETURNED"
     if direct and b"DIRECT released" not in lines:
         raise SystemExit("Incomplete Vulkan display test")
-    if direct == "direct-only":
+    if (
+        direct == "multi-client"
+        and b"NESTED master available after release" not in lines
+    ):
+        raise SystemExit("Incomplete nested client check")
+    if direct in ("direct-only", "multi-client"):
         if b"FRAME finish 0" not in lines:
             raise SystemExit("Guest shutdown failed")
         print("Direct display passed")
@@ -364,7 +381,8 @@ if __name__ == "__main__":
     modes.add_argument("--steamrt-pico", action="store_true")
     modes.add_argument("--steamrt-pico-haptics", action="store_true")
     modes.add_argument(
-        "--direct", choices=["direct-only", "direct-compositor", "pico-selection"]
+        "--direct",
+        choices=["direct-only", "direct-compositor", "pico-selection", "multi-client"],
     )
     args = parser.parse_args()
     pico = args.steamrt_pico or args.steamrt_pico_haptics

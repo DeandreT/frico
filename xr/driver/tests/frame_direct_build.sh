@@ -9,6 +9,12 @@ sys=$(realpath "${2:?private ARM64 sysroot}")
 mesa=$(realpath "${3:?mesa-26.3.3.tar.xz}")
 llvm=$(realpath "${4:?llvm-21-dev ARM64 deb}")
 jobs=${JOBS:-4}
+platforms=x11
+case ${5:-} in
+    '') ;;
+    --multi-client) platforms=x11,wayland ;;
+    *) exit 2 ;;
+esac
 [[ $jobs =~ ^[1-9][0-9]*$ && $sys != / && $i != / ]]
 [[ -f $i/extra/libLLVM.so.21.1 && ! -e $i/direct && ! -e $i/extra/libvulkan_lvp.so ]]
 sha256sum -c - <<EOF
@@ -22,6 +28,9 @@ cd "$w"
 export TMPDIR=$w
 tar -xf "$mesa" --strip-components=1
 patch -p1 --fuzz=0 <"$here/frame_direct.patch"
+if [[ $platforms == x11,wayland ]]; then
+    patch -p1 --fuzz=0 <"$here/frame_multiclient.patch"
+fi
 ar p "$llvm" data.tar.xz | tar -xJf - --wildcards './usr/include/llvm*'
 mkdir -p subprojects/llvm
 cat >subprojects/llvm/meson.build <<EOF
@@ -50,7 +59,7 @@ cpu='aarch64'
 endian='little'
 EOF
 meson setup out --cross-file cross --wrap-mode=nodownload --force-fallback-for=llvm \
-    -Dplatforms=x11 -Dvulkan-drivers=swrast -Dgallium-drivers=llvmpipe \
+    -Dplatforms="$platforms" -Dvulkan-drivers=swrast -Dgallium-drivers=llvmpipe \
     -Dglx=disabled -Degl=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
     -Dgbm=disabled -Dllvm=enabled -Dshared-llvm=enabled -Dxlib-lease=enabled \
     -Dbuildtype=release -Doptimization=1 -Db_ndebug=true -Dvideo-codecs= \

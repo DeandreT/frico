@@ -1,0 +1,13 @@
+--- a/src/gallium/frontends/lavapipe/lvp_wsi.c
++++ b/src/gallium/frontends/lavapipe/lvp_wsi.c
+@@ -65,3 +65,9 @@
+-   int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
++   /* A nested WSI client must not take master during device enumeration. */
++   int fd = -1;
++   if (lvp_instance->vk.enabled_extensions.KHR_display)
++      fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
++   fprintf(stderr, "DIRECT-WSI pid=%d display=%d opened=%d master=%d\n",
++           getpid(), (int)lvp_instance->vk.enabled_extensions.KHR_display,
++           fd >= 0, fd >= 0 && drmIsMaster(fd));
+    if (fd >= 0 && !virtio_card(fd)) {
+       close(fd);

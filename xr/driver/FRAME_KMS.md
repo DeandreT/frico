@@ -203,6 +203,37 @@ python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/direct.log" --direct direct-
 python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/compositor.log" --direct direct-compositor
 ```
 
+### Qualify a shared ICD before a packaged OpenVR seat
+
+For this optional build, include Wayland client development files and
+protocols in the sysroot and `wayland-scanner` on the host. In a fresh
+input directory supply only the kernel, BusyBox, read-only `rootfs-A`,
+`lvp.json` and the LLVM runtime with its dependencies in `extra`. The
+preflight needs neither a board overlay nor a SteamVR installation in the
+ramdisk.
+
+```bash
+bash "$tests/frame_direct_build.sh" "$I" "$SYS" "$MESA_TAR" "$LLVM_DEB" --multi-client
+python3 -IB "$tests/frame_kms_guest.py" "$I" "$WORK/clients.log" --direct multi-client
+```
+
+This variant builds Wayland and X11 WSI. Only instances enabling
+`VK_KHR_display` open the virtio primary node in the driver. An ordinary
+client enables Wayland, XCB and Xlib surfaces and keeps its enumerated
+device alive while a separate process runs the direct check below on
+1280×720 virtio with EDID off. The child opens the card before creating
+its display instance. It must already have master without a takeover.
+After the child exits, the first client checks a fresh master open.
+This tests extension availability and coexistence, not window creation.
+
+For the [packaged seat](../../bringup/full/virtual-seat.md), use that same
+ICD for all three units with the seat's software GL dependencies. Keep
+the stock readiness helper and inspect the environment it actually
+exports. Correlate `DIRECT-WSI` PID, display request, open and master
+state with service logs. The driver reports its own descriptor at
+initialization only. Another display-enabled instance can still take
+master first.
+
 ### Read the two results separately
 
 `direct-only` runs before X or SteamVR. UID 1000 opens the connected
