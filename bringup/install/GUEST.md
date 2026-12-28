@@ -177,6 +177,37 @@ unwritten tail and GPT. The ready and acknowledgment diagnostics exist
 only in this fixture. PL011 cannot establish USB enumeration, ACM flow
 control, cable behavior or UFS compatibility.
 
+## Full-size RAM installer wire
+
+Use the `wire-fixture` binary above with a fresh ordinary `storage.prepare`
+106 GiB directory (`state.ext4` and `state.spec`). Use the Debian ARM64
+kernel tree from the six-LUN check with BusyBox and the matching `nvme-auth`,
+`nvme-core` and `nvme` modules. Budget for a fully allocated target even
+when the host supports reflinks and hole punching. Run under a bounded
+external supervisor with enough time for delivery and full readback.
+
+```sh
+umask 077
+python3 -B bringup/install/full_wire_guest.py --work "$WORK" --media "$MEDIA" \
+  --kernel "$KERNEL" --init "$WORK/wire-target/aarch64-unknown-linux-musl/release/phoenix-install"
+```
+
+The fixture creates an ephemeral plan and key, a private PTY and a synthetic
+NVMe GPT with the measured boot and userdata capacities. A guest-only marker
+selects a virtio console for bulk data. The installer uses the same raw tty
+settings, session, checked partition write, sync, cache flush and full
+readback as the serial fixture. QEMU can unmap zero writes below the guest
+block layer. The receiver still submits every zero byte to the block device.
+The host checks the receipt, guest acknowledgment, poweroff and guards
+including the entire nonzero userdata tail.
+
+Each intervening 4 MiB zero block delays the receiver's next data read.
+The feeder waits up to 180 seconds for each writable event. Buffered data
+can make this wait differ from the time to write the gap. Trailing zeros,
+sync and readback instead contribute to the 7,200-second receipt wait.
+The reported waits measure this virtual transport only. They give no
+physical ACM or UFS throughput guarantee.
+
 ## Full paired system and boot readback
 
 Use only test media. The `guest-fixture` executable accepts QEMU `virt`,

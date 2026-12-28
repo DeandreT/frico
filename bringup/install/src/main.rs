@@ -102,7 +102,13 @@ fn run() -> io::Result<()> {
     let mut tty = {
         use std::io::Write;
         check_virt()?;
-        let mut port = transport::raw_tty("/dev/ttyAMA0")?;
+        // The full-size fixture uses a bulk virtual console instead of
+        // emulating a UART interrupt for every few bytes.
+        let mut port = transport::raw_tty(if Path::new("/bulk-wire").exists() {
+            "/dev/hvc0"
+        } else {
+            "/dev/ttyAMA0"
+        })?;
         port.write_all(b"READY\n")?;
         port
     };
@@ -116,7 +122,7 @@ fn run() -> io::Result<()> {
             Ok(()) => tty.write_all(b"ACKED\n")?,
             Err(e) => writeln!(tty, "FAILED: {:?}", e.kind())?,
         }
-        // SAFETY: live PL011 descriptor; drain fixture diagnostics before poweroff.
+        // SAFETY: live tty descriptor; drain fixture diagnostics before poweroff.
         unsafe {
             libc::tcdrain(tty.as_raw_fd());
         }
