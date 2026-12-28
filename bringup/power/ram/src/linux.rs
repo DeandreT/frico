@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT AND Unlicense
 // Frico worker and adapters: MIT. UART and zone behavior follows pico4-fan
 // (overpressure/packages a78867170d00, Unlicense).
-use crate::{Controller, Link, PERIOD, Report};
+use crate::{CHANNELS, Controller, Link, PERIOD, Report, channel};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -30,11 +30,11 @@ impl Worker {
         let (stop, cancel) = mpsc::channel();
         let mut port = Port::new(tty, cancel)?;
         let mut zones = Zones::new(thermal);
-        let mut controller =
-            Controller::discover(zones.types.iter().map(|(i, t)| (*i, t.as_str())));
+        let mut controller = Controller::default();
         let thread = thread::Builder::new().spawn(move || {
             let mut next = Instant::now();
             while !port.stopping() {
+                zones.refresh(&mut controller, port.elapsed());
                 let sample = controller.cycle(port.elapsed(), |id| zones.read(id), &mut port);
                 if port.stopping() {
                     break;
@@ -55,14 +55,41 @@ impl Worker {
 
 struct Zones {
     root: PathBuf,
-    types: Vec<(usize, String)>,
+    known: [bool; CHANNELS.len()],
+    scan: Option<fs::ReadDir>,
+    next_scan: Duration,
     files: HashMap<usize, File>,
 }
 
 impl Zones {
     fn new(root: &Path) -> Self {
-        let mut types = Vec::new();
-        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        Self {
+            root: root.to_owned(),
+            known: [false; CHANNELS.len()],
+            scan: None,
+            next_scan: Duration::ZERO,
+            files: HashMap::new(),
+        }
+    }
+
+    fn refresh(&mut self, controller: &mut Controller, now: Duration) {
+        if controller.zones.len() == CHANNELS.len() {
+            return;
+        }
+        if self.scan.is_none() {
+            if now < self.next_scan {
+                return;
+            }
+            self.next_scan = now + Duration::from_secs(1);
+            self.scan = fs::read_dir(&self.root).ok();
+        }
+        // Keep the cursor across ticks so a large class cannot hide later IDs.
+        for _ in 0..64 {
+            let Some(entry) = self.scan.as_mut().and_then(Iterator::next) else {
+                self.scan = None;
+                return;
+            };
+            let Ok(entry) = entry else { continue };
             let name = entry.file_name();
             let Some(id) = name
                 .to_str()
@@ -71,15 +98,27 @@ impl Zones {
             else {
                 continue;
             };
-            if let Ok(kind) = fs::read_to_string(entry.path().join("type")) {
-                types.push((id, kind));
+            if name != format!("thermal_zone{id}").as_str()
+                || controller.zones.iter().any(|(known, _)| *known == id)
+            {
+                continue;
             }
-        }
-        types.sort_by_key(|(id, _)| *id);
-        Self {
-            root: root.to_owned(),
-            types,
-            files: HashMap::new(),
+            let mut kind = [0; 64];
+            if let Ok(n) = File::open(entry.path().join("type")).and_then(|mut f| f.read(&mut kind))
+                && n < kind.len()
+                && let Ok(name) = std::str::from_utf8(&kind[..n])
+                && let Some(slot) = channel(name)
+                && !self.known[slot]
+            {
+                self.known[slot] = true;
+                controller
+                    .zones
+                    .push((id, std::collections::VecDeque::with_capacity(50)));
+                if controller.zones.len() == CHANNELS.len() {
+                    self.scan = None;
+                    return;
+                }
+            }
         }
     }
 

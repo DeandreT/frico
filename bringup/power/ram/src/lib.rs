@@ -29,17 +29,27 @@ const TABLE: [(i32, u8); 6] = [
     (50_000, 30),
 ];
 
-fn watched(name: &str) -> bool {
-    matches!(name.trim().as_bytes(),
-        [b'c', b'p', b'u', b'0'..=b'3', tail @ ..] if tail == b"-thermal"
-    ) || matches!(name.trim().as_bytes(),
-        [b'c', b'p', b'u', b'4'..=b'7', tail @ ..] | [b'g', b'p', b'u', tail @ ..]
-        if tail == b"-top-thermal" || tail == b"-bottom-thermal"
-    ) || matches!(name.trim().as_bytes(),
-        [b'c', b'p', b'u', b'-', b'0', b'-', b'0'..=b'3', tail @ ..]
-        | [b'c', b'p', b'u', b'-', b'1', b'-', b'0'..=b'7', tail @ ..]
-        | [b'g', b'p', b'u', b's', b's', b'-', b'0'..=b'1', tail @ ..] if tail == b"-usr"
-    )
+// Each Phoenix TSENS channel has a mainline and a stock name (pico4-fan).
+const CHANNELS: [[&str; 2]; 14] = [
+    ["cpu0-thermal", "cpu-0-0-usr"],
+    ["cpu1-thermal", "cpu-0-1-usr"],
+    ["cpu2-thermal", "cpu-0-2-usr"],
+    ["cpu3-thermal", "cpu-0-3-usr"],
+    ["cpu4-top-thermal", "cpu-1-0-usr"],
+    ["cpu5-top-thermal", "cpu-1-1-usr"],
+    ["cpu6-top-thermal", "cpu-1-2-usr"],
+    ["cpu7-top-thermal", "cpu-1-3-usr"],
+    ["cpu4-bottom-thermal", "cpu-1-4-usr"],
+    ["cpu5-bottom-thermal", "cpu-1-5-usr"],
+    ["cpu6-bottom-thermal", "cpu-1-6-usr"],
+    ["cpu7-bottom-thermal", "cpu-1-7-usr"],
+    ["gpu-top-thermal", "gpuss-0-usr"],
+    ["gpu-bottom-thermal", "gpuss-1-usr"],
+];
+
+fn channel(name: &str) -> Option<usize> {
+    let name = name.trim();
+    CHANNELS.iter().position(|pair| pair.contains(&name))
 }
 
 fn table(mean: i32, last: Option<u8>) -> u8 {
@@ -103,7 +113,7 @@ impl Controller {
         Self {
             zones: zones
                 .into_iter()
-                .filter(|(_, name)| watched(name))
+                .filter(|(_, name)| channel(name).is_some())
                 .map(|(index, _)| (index, VecDeque::with_capacity(50)))
                 .collect(),
             ..Self::default()
