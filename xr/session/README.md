@@ -74,6 +74,21 @@ user drop-in can shadow a vendor file; later assignments, `EnvironmentFile=`
 or `UnsetEnvironment=` can change the result. The seed report identifies the
 file only. `inspect` does not evaluate the effective Steam client environment.
 
+On the reviewed Frame recovery image, `disable_bootstrapper.conf` sorts after
+`60-pico4-env.conf`, so the generic export leaves only `-skipinitialbootstrap`
+in `STEAM_EXTRA_ARGS`. To keep that flag **and** request `-cef-use-vulkan`,
+use `--frame-recovery-steam-client-env` instead of `--steam-client-env`, with
+`--base-root` pointing to the unmodified recovery root. This private option
+checks the pinned Steam unit, bootstrap fragment, Mesa defaults, selector and
+launcher. It writes four settings at `60-pico4-env.conf` and shadows only the
+reviewed `disable_bootstrapper.conf` at its original sort position.
+
+Use a fresh seed only. Do not overwrite owner fragments or carry the shadow
+across image changes. Later owner overrides still win. The optional
+[one-launch updater](../../bringup/full/STORAGE.md) temporarily removes only
+`-skipinitialbootstrap`. Neither export runs Steam or verifies rendering,
+CPU placement or volume handling.
+
 ## Offline PICO 4 Proton mapping (opt-in, Linux)
 
 The [PICO session report](https://github.com/overpressure/phoenix/blob/169450331e82f1b1ace576a5bbea493fa1e5df18/docs/internals/session.md#the-steam-client)
