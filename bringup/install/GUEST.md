@@ -92,8 +92,8 @@ python3 -B bringup/install/lun_guest.py --source-only --kernel "$KERNEL" --work 
 ```
 
 Each 2 MiB partition has a different byte pattern in each half. The guest
-checks SCSI addresses and geometry, uses the plan selector with locally
-generated layouts and reads through the exporter's chunk and digest helper.
+checks SCSI addresses and geometry, uses the fixed-role preservation
+selector and reads through the exporter's chunk and digest helper.
 Missing and duplicate roles, overlap, wrong node, short extent and a changed
 final inventory use altered in-memory observations. The opens and competing
 partition and whole-disk claims use real guest block devices.
@@ -123,7 +123,10 @@ holders. These observations depend on the isolated guest. An ordinary
 writable open can coexist with the exclusive claim.
 
 The fixture substitutes only the 2 MiB expected capacity for the receiver
-call. It supplies the six expected geometry rows independently and retains
+call. Linux can assign disk letters asynchronously. The guest reads the
+letter-to-LUN permutation separately from SCSI addresses and reports it
+on PL011. Both sides build the six expected geometry rows from that mapping
+and fixed fixture roles, offsets and lengths. The receiver retains
 the space margin, exact extent check, pacing, record verification and local
 publication code. A virtio serial port carries the records and credits.
 PL011 carries diagnostics and the synthetic temperature stimulus separately.
