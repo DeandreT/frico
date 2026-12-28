@@ -77,7 +77,7 @@ actor = f"/usr/bin/bash {work}/actors"
 
 
 def install(unit: str, body: str) -> None:
-    # Project only relationships among these four units. Never pull in a
+    # Project only relationships among these five units. Never pull in a
     # vendor unit, its hooks or a graphical session.
     props = graph[unit]
     text = "[Unit]\n"
@@ -195,13 +195,28 @@ def stop(unit: str) -> None:
 
 def teardown() -> None:
     # Observe target stop independently. Explicit cleanup is not SDDM.
-    print("LIFE remaining", *(u for u in graph if show(u, "ActiveState") != "inactive"))
+    remaining = [u for u in graph if show(u, "ActiveState") != "inactive"]
+    print("LIFE remaining", *remaining)
     ctl("stop", target, client, vr, display)
     assert all(show(unit, "ActiveState") == "inactive" for unit in graph)
     before = len(history)
     while select.select([events], [], [], 1)[0]:
         until("account")
+    assert not remaining, ("survived stop", remaining)
     assert all(e[0] in ("shutdown", "account") for e in history[before:])
+
+
+def check_startup(start: int) -> None:
+    # Include intervening records consumed while waiting for each milestone.
+    trace = [e[0] for e in history[start:]]
+    assert trace == [
+        "display",
+        "account",
+        "display",
+        "usable",
+        "shutdown",
+        "account",
+    ], trace
 
 
 ctl("--no-block", "start", target)
@@ -234,15 +249,53 @@ stop(vr)
 assert not recover(second)
 teardown()
 
+startup = len(history)
 Path("reject").touch()
 ctl("--no-block", "start", vr)
-until("display")
+rejected = until("display")[1]
 os.write(gates["notify"], b"go\n")
 assert until("account")[3].startswith("exit-code:")
-until("display")
-os.write(gates["notify"], b"go\n")
-until("usable")
-assert not recover(first)
+retried, _ = ready()
+assert retried != rejected
+assert not recover(rejected)
 stop(vr)
 teardown()
+check_startup(startup)
+print("LIFE startup retry without client verified")
+
+# Negative controls are separate from the measured scenarios. Leave VR
+# running on purpose; explicit cleanup must still run before rejection.
+print("LIFE begin negative controls")
+ctl("--no-block", "start", vr)
+ready()
+try:
+    teardown()
+except AssertionError as exc:
+    reason, survivors = exc.args[0]
+    assert reason == "survived stop" and vr in survivors
+    assert all(show(unit, "ActiveState") == "inactive" for unit in graph)
+else:
+    raise AssertionError("cleanup masked an active service")
+
+# Replay through the same FIFO, slipping a client between retry milestones.
+replay = len(history)
+for kind in (
+    "display",
+    "account",
+    "display",
+    "client",
+    "usable",
+    "shutdown",
+    "account",
+):
+    os.write(events, f"{kind} synthetic 0 -\n".encode())
+until("usable")
+until("account")
+try:
+    check_startup(replay)
+except AssertionError as exc:
+    assert "client" in exc.args[0]
+else:
+    raise AssertionError("retry consumed an unexpected client")
+print("LIFE both negative controls rejected")
 print("LIFE PASS")

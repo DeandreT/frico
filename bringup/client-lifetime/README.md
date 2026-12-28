@@ -30,9 +30,9 @@ replacement display.
 Keep `graphical-session.target` in the projection. The Gamescope target
 binds to both that target and the display service, and propagates stop to
 the graphical target. All three services are part of the graphical target.
-Only the display is also part of SteamVR. Inspect `remaining` before
-explicit fixture cleanup: a service that survives a requested stop must
-not be credited as stopped by logout. The test observes the user-manager
+Only the display is also part of SteamVR. The fixture records `remaining`
+before explicit cleanup and fails after cleanup if any unit survived.
+The test observes the user-manager
 transaction, not SDDM relogin.
 
 During preparation the controller holds the same invocation across loss
@@ -41,6 +41,9 @@ This does not cover an extractor that finishes before replacement.
 The separate startup control rejects VR pre-start once with status 23
 and allows the manager to retry without a client. It exercises the VR
 dependency chain alone, not admission of Steam after startup failure.
+The verdict checks the entire event sequence through teardown, including
+records consumed between milestones. Separate negative controls omit a
+stop and replay an intervening client event through the same FIFO.
 
 Kill only the generated compositor child. The waiter deliberately exits
 zero and the simulated shutdown fails with 255. This combines two
@@ -50,8 +53,10 @@ alone cannot distinguish a clean quit from a lost compositor.
 
 The controller tests one `try-restart` with conflicting jobs refused. It
 requires a recorded client launch against the replaced display, the same
-running client invocation and active replacement services. It checks
-retirement of the old main and helper and repeats the normal client gates.
+running client invocation and active replacement services. The old main
+and helper PIDs must be absent when synchronous `try-restart` returns.
+This check cannot establish when they exited relative to the new launch.
+The replacement must repeat the client gates.
 The controller knows when it injected the loss. A real session would need
 independent evidence of usable launch, unexpected loss and replacement
 readiness. Reading state and submitting a job are separate operations;
