@@ -14,6 +14,23 @@ the adapted scripts, Steam user unit, helper and archive directory list.
 The original selector, client, archive, user drop-ins and SteamVR unit stay
 in place. Do not mix the layer with another Frame revision.
 
+## Experimental login ordering
+
+Pass `--early-pending` to `stage.py` only for the isolated ordering
+experiment. The default overlay is unchanged. `gamescope-session.target`
+wants a oneshot after Gamescope and before SteamVR and Steam. It checks
+for pending intent at activation. A blank or healthy home skips it, and
+the helper still honors the selected sideload. A SteamVR restart alone
+does not pull in the oneshot.
+
+Ordering waits for the job to finish. A failure remains visible on
+`frico-steam-pending.service`; the weak dependency lets normal health
+and restart handling continue. Inspect that unit separately from the
+target. Steam still runs mandatory preparation and checks admission,
+including after an interrupted replay or a new request. This can cost
+an additional 90-second attempt on failure. It does not extend any
+individual deadline or prevent later overlap.
+
 ## Request and replay
 
 The stock health policies still decide when to repair. Missing installation,

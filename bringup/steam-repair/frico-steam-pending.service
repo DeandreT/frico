@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Replay pending Steam repair at graphical login
+ConditionPathExists=%h/.local/share/.frico-steam-repair/pending
+After=gamescope-session.service
+Before=steamvr.service steam.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=90s
+TimeoutStopSec=20s
+ExecStart=/usr/libexec/frico/steam-repair prepare

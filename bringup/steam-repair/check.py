@@ -12,8 +12,9 @@ import select
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repair
@@ -236,11 +237,66 @@ class Controls(unittest.TestCase):
                 job.result(timeout=5)
             replay.assert_called_once()
 
+    def test_request_boundaries(self) -> None:
+        i = self.install
+        i.prepare()
+        i.request()
+        entered, release = Event(), Event()
+        run = subprocess.run
+
+        def blocked(argv: list[str], **kwargs: object) -> object:
+            if argv[0] == "/usr/bin/tar":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError
+            return DEFAULT
+
+        with (
+            patch.object(repair, "replay", wraps=repair.replay) as replay,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            # Hold the actual replay at tar, after sentinel invalidation.
+            with patch.object(repair.subprocess, "run", wraps=run, side_effect=blocked):
+                job = pool.submit(i.prepare)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertFalse(i.sentinel.exists())
+                    pool.submit(i.request).result(timeout=5)
+                    self.assertTrue(i.pending.exists())
+                finally:
+                    release.set()
+                job.result(timeout=5)
+            self.assertFalse(i.needed())
+            i.prepare()
+            replay.assert_called_once()
+            i.request()
+            for desktop in (False, True):
+                with self.assertRaisesRegex(ValueError, "repair required"):
+                    i.launch(["/never"], desktop)
+            i.prepare()
+            self.assertEqual(replay.call_count, 2)
+            self.assertFalse(i.needed())
+
     @unittest.skipUnless(BASE, "needs private stock root")
     def test_staging(self) -> None:
         assert BASE
         output = self.home / "overlay"
         stage.stage(BASE, output)
+        units = Path(stage.UNIT).parent
+        name = "frico-steam-pending.service"
+        self.assertFalse((output / units / name).exists())
+        ordered = self.home / "ordered"
+        stage.stage(BASE, ordered, early_pending=True)
+        link = ordered / units / "gamescope-session.target.wants" / name
+        self.assertEqual(link.readlink(), Path("..") / name)
+        self.assertEqual(
+            link.read_bytes(), Path(stage.__file__).with_name(name).read_bytes()
+        )
+        for item in output.glob("**/*"):
+            if item.is_file():
+                other = ordered / item.relative_to(output)
+                self.assertEqual(item.read_bytes(), other.read_bytes())
+                self.assertEqual(item.stat().st_mode, other.stat().st_mode)
         with self.assertRaises(ValueError):
             stage.stage(BASE, output)
         for name in (
