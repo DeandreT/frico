@@ -108,6 +108,9 @@ mod final_boot;
 mod final_transition;
 mod prefix;
 mod restart;
+mod whole;
+#[path = "../src/whole_return.rs"]
+mod whole_return;
 
 struct Fixture {
     tmp: tempfile::TempDir,
