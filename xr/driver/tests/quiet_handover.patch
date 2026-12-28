@@ -1,0 +1,32 @@
+--- a/pico4_ctrack_imu.cpp
++++ b/pico4_ctrack_imu.cpp
+@@ -1179 +1179,12 @@
+-	if (optical_new_ && (!still3dof_ || (still_resume_ && lock_198c_))) {
++	// Gyro stillness need not imply stationary position. Require an accepted
++	// tracking report (not initialization or lost-frame prediction), the
++	// existing high quality lock, and continuity through this camera period.
++	const bool quiet_position = still3dof_ && !complete_still_ && !still_resume_ &&
++	                            tracked_ && !lost_ && optical_state_ == 1 && local_valid_ &&
++	                            lock_198c_ && hq_lock_ && yaw_pending_ && !ssf_.restricted &&
++	                            !strike_ && !hit_ && last_good_.valid && has_out_p_ &&
++	                            s.t - prev_.t <= kHighRateMaxDt && optical_.t <= s.t &&
++	                            raw.t_ns - std::llround(optical_.t * 1e9) <= 40000000 &&
++	                            (optical_new_ ? s.t - optical_.t <= kHighRateMaxDt
++	                                          : running_.t == prev_.t && running_.state == 1);
++	if (optical_new_ && (!still3dof_ || quiet_position || (still_resume_ && lock_198c_))) {
+@@ -1200 +1211 @@
+-	if (optical_state_ != 0 && ((!still3dof_ && !complete_still_) || still_resume_)) {
++	if (optical_state_ != 0 && ((!still3dof_ && !complete_still_) || still_resume_ || quiet_position)) {
+@@ -1233 +1244 @@
+-		if (new_opt && yaw_pending_) {
++		if (new_opt && yaw_pending_ && !quiet_position) {
+@@ -1243 +1254,8 @@
+-	sample_output(s, c, out, six);
++	if (quiet_position) {
++		// Preserve the still output attitude without changing the propagation basis.
++		PoseInfo published = out;
++		published.q = last_good_.T_WM.q;
++		sample_output(s, c, published, six);
++	} else {
++		sample_output(s, c, out, six);
++	}
