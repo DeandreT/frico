@@ -159,7 +159,7 @@ launch when appropriate. Repeating state staging **erases later Linux
 changes too**. A failed boot write may need independent loader recovery.
 Power loss during a write is not atomic and there is no automatic rollback.
 
-### Emergency battery shutdown
+### Battery and blower protection
 
 Before setting up USB, the installer checks the same Phoenix compatible
 prefix as the UFS inventory and starts the [streamed root's battery
@@ -169,8 +169,19 @@ sync, readback and the receipt exchange. It checks once more on exit.
 A valid reading above 59.0 °C or 0% capacity requests immediate poweroff,
 even while charging. Missing or invalid readings neither block installation
 nor cancel a valid reading on the other channel. If the polling thread
-cannot start, only the initial and final checks remain. The kernel owns
-charging and caches temperature; the installer does not drive the blower.
+cannot start, PID 1 powers off before USB setup. The kernel owns charging
+and caches temperature.
+
+For state, paired boot and boot-only return, the [RAM cooling worker](../power/ram/README.md)
+looks for `ttyHS1` under `984000.serial` independently of USB and disk I/O.
+It accepts late CPU/GPU registration. Missing or mismatched UARTs and cooling
+thread startup failure leave cooling unavailable; recovery can still proceed.
+No duty or airflow can be assumed. The upstream F1-only wake writes **panel
+brightness 63**. A mean of at least 95.1 °C sustained for 120 seconds with
+silence or stall at the warning requests the same immediate poweroff as a
+battery emergency. On ordinary exit PID 1 stops and joins cooling without a
+final duty command, then finishes the battery monitor and powers off.
+The worker retains the [upstream Unlicense and Frico MIT attribution](../power/ram/README.md#licensing).
 
 Emergency shutdown does not wait for a blocked transfer, flush or write
 to finish. It can leave **torn userdata or boot**, including during boot

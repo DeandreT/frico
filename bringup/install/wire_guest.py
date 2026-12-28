@@ -23,6 +23,7 @@ HELLO = b"FRICO_INSTALL_V1\n"
 REPLY = len(HELLO) + 96
 # Host greeting and authenticator, one whole block, then a partial block.
 CUTOFF = 33 + 32 + BLOCK + 12345
+FAN = ("wrong", "late", "wake", "hot")
 
 
 def prepare(work: Path, init: Path, phase: str = "") -> None:
@@ -35,7 +36,9 @@ def prepare(work: Path, init: Path, phase: str = "") -> None:
     image.write_bytes(data)
     raw = plan(image, False, GEOMETRY, bytes(16))
     archive = entries(None, [])
-    if phase:
+    if phase in FAN:
+        archive.append(CpioEntry("fan-case", stat.S_IFREG | 0o444, phase.encode()))
+    elif phase:
         field, value = {
             "battery": ("temp", b"590"),
             "greeting": ("temp", b"591"),
@@ -92,7 +95,13 @@ def relay(
     while True:
         # For preflight rejection, supply authentication but no payload.
         limit = {"greeting": 0, "ack": 65 + 4096}.get(phase, 65 if reject else CUTOFF)
-        pause = cut or reject or phase in ("greeting", "ack")
+        if phase == "late":
+            limit = 65
+            if sent == limit:
+                # Leave the receiver waiting for data across the 10 s fan refresh.
+                time.sleep(14)
+                phase = ""
+        pause = cut or reject or phase in ("greeting", "ack", "late")
         interrupted = pause and sent == limit
         fds = [rx] if interrupted else [rx, master]
         remaining = deadline - time.monotonic()
@@ -221,6 +230,36 @@ def run(work: Path, kernel: Path, cut: bool, phase: str = "") -> None:
     ]
     sent, reply, code, out, err = exchange(work, kernel, command, cut, phase=phase)
     pin = sha((work / "install.plan").read_bytes())
+    if phase in FAN:
+        elapsed = time.monotonic() - start
+        if not reply.startswith(HELLO + pin):
+            raise RuntimeError("missing installer identity")
+        if phase in ("hot", "wake"):
+            marker = phase.upper().encode() + b"\n"
+            if not code or out or reply[REPLY:] != marker:
+                raise RuntimeError(f"{phase}: expected emergency without receipt")
+            if not (120 <= elapsed < 145 if phase == "hot" else elapsed < 15):
+                raise RuntimeError(f"unexpected emergency timing: {elapsed}")
+            after = disk.read_bytes()
+            if (
+                after[:START] != before[:START]
+                or after[START + BLOCK :] != before[START + BLOCK :]
+            ):
+                raise RuntimeError("changed bytes outside interrupted zero write")
+        else:
+            marker = b"BOOST JOIN\n" if phase == "late" else b"UNAVAILABLE JOIN\n"
+            if (
+                code
+                or out != b"Verified on target: userdata " + pin.hex().encode() + b"\n"
+                or reply[REPLY + 32 :] != b"ACKED\n" + marker
+            ):
+                raise RuntimeError(
+                    f"{phase}: missing receipt, acknowledgment or retirement"
+                )
+            if disk.read_bytes() != before[:START] + data + before[START + len(data) :]:
+                raise RuntimeError("unexpected disk contents")
+        print(f"{phase}: {marker.decode().strip()} poweroff={elapsed:.3f}s", flush=True)
+        return
     if phase and phase != "battery":
         prefix = 0 if phase == "greeting" else REPLY
         if prefix and not reply.startswith(HELLO + pin):
@@ -278,9 +317,15 @@ def main() -> None:
     parser.add_argument("--init", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--battery", action="store_true")
+    parser.add_argument("--cooling", action="store_true")
     args = parser.parse_args()
-    if args.battery:
-        for phase in ("battery", "greeting", "zero", "write", "verify", "ack"):
+    if args.battery or args.cooling:
+        phases = (
+            FAN
+            if args.cooling
+            else ("battery", "greeting", "zero", "write", "verify", "ack")
+        )
+        for phase in phases:
             with tempfile.TemporaryDirectory(dir=args.work) as directory:
                 work = Path(directory)
                 prepare(work, args.init, phase)

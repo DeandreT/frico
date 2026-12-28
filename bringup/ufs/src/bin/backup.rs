@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Dedicated RAM PID 1. No command dispatcher, block write or fallback boot.
-use phoenix_ram_cooling::{Worker, consume_reports};
+use phoenix_ram_cooling::{Worker, consume_reports, open_phoenix_uart};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -73,32 +73,9 @@ fn power_off(_: io::Result<()>) -> ! {
     }
 }
 
-fn uart_path(sys: &Path) -> io::Result<PathBuf> {
-    let controller = sys
-        .join("bus/platform/devices/984000.serial")
-        .canonicalize()?;
-    let tty = sys.join("class/tty/ttyHS1").canonicalize()?;
-    require(tty.starts_with(controller), "wrong fan UART")?;
-    Ok(tty)
-}
-
 fn fan() -> io::Result<Worker> {
-    let tty = uart_path(Path::new(SYS))?;
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_NONBLOCK)
-        .open("/dev/ttyHS1")?;
-    let meta = file.metadata()?;
-    let id = meta.rdev();
-    require(
-        meta.file_type().is_char_device()
-            && fs::read_to_string(tty.join("dev"))?.trim()
-                == format!("{}:{}", libc::major(id), libc::minor(id)),
-        "wrong fan device",
-    )?;
     Worker::start(
-        file.into(),
+        open_phoenix_uart(Path::new(SYS), Path::new("/dev/ttyHS1"))?,
         Path::new("/sys/class/thermal"),
         consume_reports(|_| power_off(Ok(())), |_, _| {}),
     )
@@ -227,10 +204,17 @@ mod tests {
         }
         let tty = sys.join("class/tty/ttyHS1");
         symlink(bus.join("980000.serial/tty/ttyHS1"), &tty)?;
-        assert!(uart_path(sys).is_err());
+        let node = sys.join("absent");
+        assert_eq!(
+            open_phoenix_uart(sys, &node).unwrap_err().to_string(),
+            "wrong fan UART"
+        );
         fs::remove_file(&tty)?;
         symlink(fan.join("tty/ttyHS1"), &tty)?;
-        assert_eq!(uart_path(sys)?, fan.join("tty/ttyHS1"));
+        assert_eq!(
+            open_phoenix_uart(sys, &node).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         symlink(dt.join("soc@0/ufshc@1d84000"), host.join("of_node"))?;
         fs::write(dt.join("compatible"), b"linux,dummy-virt\0")?;
         assert!(inventory::phoenix_controller(sys).is_err());

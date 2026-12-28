@@ -264,6 +264,17 @@ control, cable behavior or UFS compatibility.
 
 ### Emergency shutdown on the small disk
 
+Append `--cooling` to the small `wire_guest.py` invocation to exercise a
+separate guest PTY with synthetic sysfs identity and temperatures. It checks
+a mismatched device number, delayed UART registration, duty/RPM refresh
+while the host withholds data, late GPU boost and normal retirement. Two
+other guests hold a generated zero write while the real battery poll fires
+during unanswered brightness-63 wake or the real two-minute hot stall
+policy fires. Both require the emergency flag, poweroff without a receipt
+and unchanged bytes outside that write. The hold is inside the fixture
+writer after a successful write, not a simulated kernel hang. The ordinary
+guest has no fan device. None of these cases measures airflow or durability.
+
 Append `--battery` to the small `wire_guest.py` invocation above. The
 QEMU-only wire build reads fixture files under `/battery`. A 59.0 °C
 reading with no capacity must allow the normal authenticated exchange.
