@@ -8,6 +8,9 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::Worker;
 
+mod consumer;
+pub use consumer::consume_reports;
+
 mod wire;
 use wire::Fan;
 pub use wire::Link;
