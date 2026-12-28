@@ -53,6 +53,21 @@ Allow space for the runtime's writable `var`.
 
 ## Observe one invocation
 
+Install `seat_xlib_guest.py`, `seat_foreground.py` and `seat_xlib.py`
+together in the guest-only `/usr/libexec`. Run the first as root from a
+bounded system service with `frico813=1` on the dummy virt machine.
+Use payload serial `XLIB813`, `/etc/x813-uuid` for its filesystem UUID
+and `/etc/x813-pins` for SHA-256 checks relative to the extracted
+directory. Supply `input.tar` at the payload root. Record the observer
+status before requesting ordinary reboot, including on failure.
+
+Bracket each unfiltered `loginctl show-session` with seat0 ActiveSession
+reads. Require one matching value per required field, in any order.
+Use separate `-p` options when selecting individual loginctl properties;
+a comma-separated list can select a single nonexistent property.
+Report field verdicts only. Reject changes of session or compositor
+generation across staging, capture and handback.
+
 Check active local `steamos` on seat0, the existing user manager, the
 notified Gamescope executable, PID, start time, invocation and restart
 count before and after. Require both Steam units masked and inactive
