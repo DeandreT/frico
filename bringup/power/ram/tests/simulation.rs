@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use phoenix_ram_cooling::{Controller, Fault, Link, PERIOD};
+use phoenix_ram_cooling::{Controller, Fault, Link, PERIOD, consume_reports};
 use std::io;
 use std::time::Duration;
 
@@ -101,6 +101,130 @@ fn independent_emergency_precedes_unanswered_link() {
 
 fn controller() -> Controller {
     Controller::discover([(2, "cpu4-bottom-thermal")])
+}
+
+#[test]
+fn dispatch_while_sender_blocked_and_status_unavailable() {
+    use std::sync::mpsc::{self, TrySendError};
+    let (credit, waiting) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let limit = Duration::from_secs(5);
+    let sender = std::thread::spawn(move || {
+        ready.send(()).unwrap();
+        waiting.recv_timeout(limit).unwrap();
+    });
+    started.recv_timeout(limit).unwrap();
+    for silent in [false, true] {
+        for fail_first in [false, true] {
+            let (status, receiver) = mpsc::sync_channel(1);
+            status.try_send(false).unwrap();
+            let mut receiver = Some(receiver);
+            let mut fan = controller();
+            let mut link = Mock {
+                silent,
+                ..Mock::default()
+            };
+            let mut actions = 0;
+            let mut events = Vec::new();
+            let mut reports = 0;
+            {
+                let mut consume = consume_reports(
+                    |r| {
+                        assert!(!sender.is_finished());
+                        assert_eq!(
+                            r.fault,
+                            Some(if silent {
+                                Fault::Silent
+                            } else {
+                                Fault::Stalled
+                            })
+                        );
+                        actions += 1;
+                        if fail_first && actions == 1 {
+                            return Err(io::ErrorKind::WouldBlock.into());
+                        }
+                        Ok(())
+                    },
+                    |r, attempt| {
+                        if r.request_power_off {
+                            events.push((reports, attempt.map(|a| a.is_ok())));
+                        } else {
+                            assert!(attempt.is_none());
+                        }
+                        let expected = if reports <= 600 {
+                            TrySendError::Full(r.request_power_off)
+                        } else {
+                            TrySendError::Disconnected(r.request_power_off)
+                        };
+                        assert_eq!(status.try_send(r.request_power_off), Err(expected));
+                        reports += 1;
+                    },
+                );
+                for i in 0..=900 {
+                    consume(fan.cycle(PERIOD * i, |_| Some(95_100), &mut link));
+                    if i == 600 {
+                        drop(receiver.take());
+                    }
+                }
+            }
+            assert_eq!(reports, 901);
+            assert_eq!(actions, if fail_first { 2 } else { 1 });
+            assert_eq!(
+                events,
+                [
+                    (600, Some(!fail_first)),
+                    (750, fail_first.then_some(true)),
+                    (900, None),
+                ]
+            );
+        }
+    }
+    assert!(!sender.is_finished());
+    credit.send(()).unwrap();
+    sender.join().unwrap();
+}
+
+#[test]
+fn dispatch_does_not_create_new_shutdown_conditions() {
+    // Cold missing input, loss after one valid sample, healthy and hot healthy.
+    for (initial, later) in [
+        (None, None),
+        (Some(62_000), None),
+        (Some(62_000), Some(62_000)),
+        (Some(95_100), Some(95_100)),
+    ] {
+        let mut link = Mock {
+            rpm: 2317,
+            ..Mock::default()
+        };
+        let mut fan = controller();
+        let mut warnings = 0;
+        let mut last = None;
+        {
+            let mut consume = consume_reports(
+                |_| panic!("unexpected shutdown attempt"),
+                |r, attempt| {
+                    assert!(!r.request_power_off && attempt.is_none());
+                    warnings += usize::from(r.hot_warning);
+                    last = Some(r);
+                },
+            );
+            for i in 0..=750 {
+                consume(fan.cycle(
+                    PERIOD * i,
+                    |_| if i == 0 { initial } else { later },
+                    &mut link,
+                ));
+            }
+        }
+        let r = last.unwrap();
+        assert_eq!(r.fault, None);
+        assert_eq!(r.current_zones, usize::from(later.is_some()));
+        assert_eq!(r.hottest_now_mc, later);
+        assert_eq!(r.hottest_mean_mc, initial);
+        assert_eq!(r.target, if initial == Some(62_000) { 30 } else { 100 });
+        assert_eq!(warnings, if initial == Some(95_100) { 2 } else { 0 });
+    }
 }
 
 #[test]

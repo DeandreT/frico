@@ -36,6 +36,15 @@ for credit must not hold resources needed by cooling. The independent battery
 monitor must be free to act immediately, without joining this worker or
 waiting for a report. `request_power_off` records a cooling intent only.
 
+Pass `consume_reports(respond, observe)` as `on_report` to handle this intent
+on the cooling thread before optional status. Both hooks must be nonblocking.
+`respond(&report)` returns `Ok(())` only when the response takes responsibility
+for shutdown for the lifetime of this worker. On `Err`, the next qualifying
+report retries. `observe(report, attempt)` receives every report, including
+repeats, with `None` when no attempt occurred. Record anything essential
+locally before a best-effort status send. The adapter adds no shutdown
+criteria and performs no power action itself.
+
 * Only the matching CPU/GPU TSENS types contribute. Each mean retains 50
   valid readings (1–110000 m°C). `current_zones` counts valid inputs this
   cycle. Zero current inputs can coexist with a retained mean. With no mean,
