@@ -123,6 +123,21 @@ def build(root: Path, combined: bool) -> None:
     source += (
         "        collect(stage, candidate, pico4_dst, resolved_output, combined)\n"
     )
+    if combined and os.environ.get("FRAME_CALIBRATION") == "1":
+        # Reuse the same private build and exact build/strip commands only
+        # after the untouched combined driver passes its full identity check.
+        start = '        _run_checked(\n            [\n                tools["cmake"],\n                "--build",'
+        if source.count(start) != 1:
+            raise ValueError("review build boundary")
+        rebuild = source[source.index(start) : source.index("        collect(stage,")]
+        source += """
+        from frame_elapsed_check import verify, COMBINED_PIN
+        from frame_calibrate import instrument
+        verify(candidate, COMBINED_PIN)
+        instrument(pico4_dst)
+"""
+        source += rebuild.replace("driver_monado.repaired.so", "observed.so")
+        source += '        shutil.copyfile(candidate, root / "observed.so")\n'
     source += f"combined = {combined!r}\n"
     source += """
 from frame_elapsed import transition, collect
