@@ -12,6 +12,9 @@ request poweroff without binding a gadget. The three PMIC **die** sensors and
 the CPU/GPU TSENS zones do not supply pack temperature. Host audit success
 does not imply a successful headset boot, actual poweroff or USB enumeration.
 
+For a standalone host test of the pinned Sharp panel and DRM bridge lifecycle,
+see [First-light cancellation](first-light/README.md).
+
 ## Build
 
 Set `$WORK` to a caller-owned directory with mode `0700` outside the checkout,
