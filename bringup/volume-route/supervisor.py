@@ -24,7 +24,7 @@ ROOT = Path("/opt/idle")
 
 
 def log(*fields: object) -> None:
-    print("DRM1136", *fields, flush=True)
+    print("DRM1152", *fields, flush=True)
 
 
 def preflight() -> None:
@@ -232,7 +232,7 @@ def main() -> int:
     signal.alarm(540)
     try:
         sd = login.Login()
-        sid = login.validate(sd, os.environ)
+        sid = login.validate(sd, os.environ, report=log)
         log("session-ok", "census=incomplete")
         stage = "coldplug-settle"
         settle()
@@ -252,7 +252,7 @@ def main() -> int:
         tags(binding)
         log("producer-ready", "uinput=created", "udmabuf-use=unmeasured")
         stage = "compositor"
-        login.validate(sd, os.environ, sid)
+        login.validate(sd, os.environ, sid, report=log)
         env = dict(
             os.environ,
             LIBSEAT_BACKEND="logind",
@@ -294,7 +294,7 @@ def main() -> int:
             for side in range(2):
                 if side:
                     time.sleep(10)
-                login.validate(sd, os.environ, sid)
+                login.validate(sd, os.environ, sid, report=log)
                 require(
                     game.poll() is None
                     and surface.poll() is None

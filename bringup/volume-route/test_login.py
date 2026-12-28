@@ -11,6 +11,18 @@ import login
 import supervisor
 
 
+def status(**values: int) -> bytes:
+    fields = {
+        "CapInh": 0,
+        "CapPrm": 0,
+        "CapEff": 0,
+        "CapBnd": 0x1FFFFFFFFFF,
+        "CapAmb": 0,
+    }
+    fields.update(values)
+    return "".join(f"{k}:\t{v:016x}\n" for k, v in fields.items()).encode()
+
+
 class Session(unittest.TestCase):
     def setUp(self) -> None:
         self.env = {}
@@ -42,10 +54,9 @@ class Session(unittest.TestCase):
         self.node = self.paths.return_value
         self.node.resolve.return_value = self.node
         self.node.lstat.return_value = SimpleNamespace(st_uid=1000, st_mode=0o40700)
-        self.node.read_text.side_effect = [
-            "tty1\n",
-            "CapEff: 0\nCapPrm: 0\nCapAmb: 0\n",
-        ] * 40
+        self.node.read_text.return_value = "tty1\n"
+        self.node.read_bytes.return_value = status()
+        self.report = Mock()
 
     def assign(self, out: object, value: int | bytes | None) -> int:
         if isinstance(value, int) and value < 0:
@@ -70,7 +81,7 @@ class Session(unittest.TestCase):
     def refuse(self, original: str | None = None) -> None:
         before = self.env.copy()
         with self.assertRaises((ValueError, OSError)):
-            login.validate(self.sd, self.env, original)
+            login.validate(self.sd, self.env, original, report=self.report)
         self.assertEqual(before, self.env)
 
     def test_missing_or_matching_id(self) -> None:
@@ -79,7 +90,7 @@ class Session(unittest.TestCase):
             {"XDG_SESSION_ID": "c3", "XDG_RUNTIME_DIR": "/run/user/1000"},
         ):
             self.ids = [b"c3", b"c3"]
-            self.assertEqual(login.validate(self.sd, initial), "c3")
+            self.assertEqual(login.validate(self.sd, initial, report=self.report), "c3")
             self.assertEqual(initial["XDG_SESSION_ID"], "c3")
             self.assertEqual(initial["XDG_RUNTIME_DIR"], "/run/user/1000")
             self.assertEqual(initial["XDG_SEAT"], "seat0")
@@ -134,15 +145,114 @@ class Session(unittest.TestCase):
         login.os.access.return_value = False
         self.refuse()
         login.os.access.return_value = True
-        self.node.read_text.side_effect = ["tty2\n", "tty1\n", "CapEff: 1\n"]
+        self.node.read_text.side_effect = ["tty2\n", "tty1\n"]
         self.refuse()
+        self.node.read_bytes.return_value = b"CapEff: 1\n"
         self.refuse()
         self.api.sd_pid_get_session.assert_not_called()
+
+    def test_snapshot_rejects_missing_malformed_and_duplicate(self) -> None:
+        row = b"CapEff:\t0000000000000000\n"
+        for replacement, reason in (
+            (b"", "missing"),
+            (row * 2, "malformed"),
+            (b"CapEff: private\xff\n", "malformed"),
+            (b"CapEff:\t0\n", "malformed"),
+        ):
+            with self.subTest(reason=reason):
+                self.node.read_bytes.return_value = status(CapAmb=4).replace(
+                    row, replacement
+                )
+                with self.assertRaisesRegex(
+                    login.Failure, rf"^local\.CapEff\.{reason}$"
+                ):
+                    login.validate(self.sd, self.env, report=self.report)
+                self.report.assert_called_with(
+                    "capabilities",
+                    "entry",
+                    "CapEff=" + reason,
+                    "CapPrm=0000000000000000",
+                    "CapAmb=0000000000000004",
+                    "CapInh=0000000000000000",
+                    "CapBnd=000001ffffffffff",
+                )
+        self.api.cap_init.assert_not_called()
+        self.node.lstat.assert_not_called()
+
+    def test_drop_order(self) -> None:
+        events = Mock()
+        for name, method in (
+            ("read", self.node.read_bytes),
+            ("report", self.report),
+            ("apply", self.api.cap_set_proc),
+            ("runtime", self.node.lstat),
+            ("caller", self.api.sd_pid_get_session),
+        ):
+            events.attach_mock(method, name)
+        self.api.cap_init.return_value = 123
+        self.api.cap_set_proc.return_value = 0
+        self.node.read_bytes.side_effect = [
+            status(CapEff=1 << 35, CapPrm=1 << 35, CapInh=1 << 35, CapAmb=1 << 35),
+            status(),
+            status(),
+        ]
+        self.assertEqual(login.validate(self.sd, self.env, report=self.report), "c3")
+        self.assertEqual(
+            [c[0] for c in events.mock_calls][:7],
+            ["read", "report", "apply", "read", "report", "runtime", "caller"],
+        )
+        self.assertEqual(
+            self.report.call_args_list[0].args[2], "CapEff=0000000800000000"
+        )
+        self.assertEqual(
+            self.report.call_args_list[1].args[1:3],
+            ("after-drop", "CapEff=0000000000000000"),
+        )
+        self.ids = [b"c3", b"c3"]
+        login.validate(self.sd, self.env, "c3", report=self.report)
+        self.api.cap_set_proc.assert_called_once_with(123)
+        self.api.cap_free.assert_called_once_with(123)
+
+    def test_drop_errors(self) -> None:
+        self.node.read_bytes.return_value = status(CapPrm=1)
+        self.api.cap_set_proc.return_value = -1
+        for handle, op, err in (
+            (None, "cap_init", errno.ENOMEM),
+            (42, "cap_set_proc", errno.EPERM),
+        ):
+            self.api.cap_init.return_value = handle
+            with (
+                patch.object(login.c, "get_errno", return_value=err),
+                self.assertRaises(login.Failure) as caught,
+            ):
+                login.validate(self.sd, self.env, report=self.report)
+            self.assertEqual(
+                (caught.exception.operation, caught.exception.number),
+                ("local." + op, err),
+            )
+        self.api.cap_free.assert_called_once_with(42)
+        self.node.lstat.assert_not_called()
+
+    def test_residual_and_reappearing_caps(self) -> None:
+        self.api.cap_set_proc.return_value = 0
+        for field in ("CapEff", "CapPrm", "CapAmb", "CapInh"):
+            data = status(**{field: 2})
+            for original in (None, "c3"):
+                self.api.cap_set_proc.reset_mock()
+                self.node.read_bytes.return_value = data
+                with self.assertRaises(login.Failure) as caught:
+                    login.validate(self.sd, self.env, original, report=self.report)
+                self.assertEqual(caught.exception.operation, f"local.{field}.nonzero")
+                self.assertEqual(
+                    self.api.cap_set_proc.call_count, int(original is None)
+                )
+        self.node.lstat.assert_not_called()
+        self.assertFalse(self.env)
 
     def test_missing_runtime(self) -> None:
         self.node.lstat.side_effect = FileNotFoundError(errno.ENOENT, "private")
         with self.assertRaises(login.Failure) as caught:
-            login.validate(self.sd, self.env)
+            login.validate(self.sd, self.env, report=self.report)
         self.assertEqual(
             (caught.exception.operation, caught.exception.number),
             ("local.runtime_lstat", errno.ENOENT),
@@ -154,17 +264,13 @@ class Session(unittest.TestCase):
         for op, method, values in (
             ("local.ttyname", login.os.ttyname, []),
             ("local.foreground", self.node.read_text, []),
-            ("local.proc_status", self.node.read_text, ["tty1\n"]),
+            ("local.proc_status", self.node.read_bytes, []),
             ("local.runtime_resolve", self.node.resolve, []),
         ):
             with self.subTest(op=op):
-                self.node.read_text.side_effect = [
-                    "tty1\n",
-                    "CapEff: 0\nCapPrm: 0\nCapAmb: 0\n",
-                ]
                 method.side_effect = [*values, PermissionError(errno.EACCES, "private")]
                 with self.assertRaises(login.Failure) as caught:
-                    login.validate(self.sd, self.env)
+                    login.validate(self.sd, self.env, report=self.report)
                 self.assertEqual(
                     (caught.exception.operation, caught.exception.number),
                     (op, errno.EACCES),
@@ -179,7 +285,7 @@ class Session(unittest.TestCase):
                 self.ids = [b"c3"]
                 self.fields[field] = -errno.ENOENT
                 with self.assertRaises(login.Failure) as caught:
-                    login.validate(self.sd, self.env)
+                    login.validate(self.sd, self.env, report=self.report)
                 self.assertEqual(
                     (caught.exception.operation, caught.exception.number),
                     ("sd_session_" + field, errno.ENOENT),
@@ -302,6 +408,16 @@ class Session(unittest.TestCase):
                 "session",
                 "operation=sd_pid_get_session",
                 f"errno={errno.ENODATA}",
+            )
+            access.assert_not_called()
+            settle.assert_not_called()
+            spawn.assert_not_called()
+            self.api.cap_init.assert_not_called()
+            self.node.read_bytes.return_value = status(CapEff=1)
+            self.api.cap_set_proc.return_value = 0
+            self.assertEqual(supervisor.main(), 1)
+            log.assert_any_call(
+                "incomplete", "session", "operation=local.CapEff.nonzero", "errno=-"
             )
             access.assert_not_called()
             settle.assert_not_called()
