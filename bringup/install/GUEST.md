@@ -66,6 +66,43 @@ first may build the verity tree. After each exit the host checks a detached
 ext4 range with `dumpe2fs` and `e2fsck -fn`, compares boot again and checks
 all GPTs, partition tails and non-target bytes against their original values.
 
+## Interrupted mounted startup
+
+Use a separate **fresh 16 GiB guarded** pair with the same root, installed
+init, driver, Basalt and Debian guest inputs as above. Supply the retained
+specification digest from packing. Choose an absent `WORK` under private
+storage with range reflinks. This fixture writes only new synthetic LUNs
+and skips the loopback transfer. It needs e2fsprogs with `debugfs logdump`
+and the Python and systemd tools in the Frame image.
+
+```bash
+umask 077
+export PYTHONPATH="$PWD/bringup/install:$PWD/bringup/full:$PWD/vm"
+python3 -B -m unittest test_mounted_guest
+python3 -B bringup/install/mounted_guest.py --work "$WORK" --media "$MEDIA" \
+  --root "$ROOT" --kernel "$KERNEL" --state-spec-sha256 "$STATE_SPEC_SHA256"
+```
+
+The guest checks the live home binds and writable overlay. It creates
+unique home and `/var/lib` witnesses, fsyncs both files and their parent
+directories, reads them back and reports the boot ID while mounted. The
+host kills that QEMU process at the checkpoint. It checks the recovery
+flag and original internal journal, then uses a detached read-only view
+to require a descriptor, logged data and commit in the starting transaction.
+This establishes pending journal work without attributing a specific
+transaction to either file.
+
+Only a byte-compared clone of all six LUNs proceeds to the next cold start.
+Require another boot ID, guard admission, recovery on the selected volume,
+measurement without rebuilding, exact witnesses and owners, and a transient
+UID 1000 job under the user manager. The fixture explicitly starts the
+manager. Check ordinary reboot, loop release, detached journal and read-only
+filesystem results independently of reaching the graphical target.
+Keep disks and consoles private. Stop on a failed check; never repair or
+reuse a failed run. This exercises committed storage and service execution.
+It does not establish automatic login, graphics, uncommitted write survival
+or physical flash behavior.
+
 ## PCI UFS with six logical units
 
 This opt-in check needs QEMU `virt` with `ufs` and `ufs-lu`, util-linux
