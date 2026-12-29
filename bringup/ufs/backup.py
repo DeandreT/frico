@@ -4,6 +4,7 @@
 import argparse
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from hashlib import sha256
 import os
 from pathlib import Path
 import struct
@@ -89,6 +90,37 @@ def publish(root: Path, result: Result) -> None:
         preserve._publish(stage, root / "observation")
 
 
+def _references(args: argparse.Namespace) -> tuple[bytes, bytes, bytes | None]:
+    inputs = (args.media, args.frame, args.spec_sha256, args.final_sha256)
+    if not args.paired_linux:
+        if args.stock_suffix or any(value is not None for value in inputs):
+            raise ValueError("paired options require --paired-linux")
+        geometry, pins = backup_pack.references(
+            args.images, args.geometry_sha256, args.installed_sha256
+        )
+        return geometry, pins, None
+    if not all(inputs):
+        raise ValueError("missing installed pair")
+    for dest in (args.root, getattr(args, "output", None)):
+        if dest is not None:
+            for source in (args.media.resolve(), args.frame.resolve()):
+                if dest.is_relative_to(source) or source.is_relative_to(dest):
+                    raise ValueError("backup overlaps paired inputs")
+    # Keep the standalone stock command independent of the installer tools.
+    from measure import paired_references
+
+    geometry, pins, _ = paired_references(args)
+    binding = sha256(bytes([args.stock_suffix]))
+    for pin in (
+        args.geometry_sha256,
+        args.installed_sha256,
+        args.spec_sha256,
+        args.final_sha256,
+    ):
+        binding.update(bytes.fromhex(pin))
+    return geometry, pins, binding.digest()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = cli.add_subparsers(dest="action", required=True)
@@ -99,6 +131,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             cmd.add_argument("--" + name, type=Path, required=True)
         for name in ("init", "installed", "geometry"):
             cmd.add_argument("--" + name + "-sha256", required=True)
+        cmd.add_argument(
+            "--paired-linux",
+            action="store_true",
+            help="preserve installed Linux under its authenticated guarded pair",
+        )
+        cmd.add_argument("--media", type=Path)
+        cmd.add_argument("--frame", type=Path)
+        cmd.add_argument("--spec-sha256")
+        cmd.add_argument("--final-sha256")
+        cmd.add_argument("--stock-suffix", action="store_true")
     prepare.add_argument("--board", type=Path, required=True)
     receive.add_argument("--port", required=True)
     receive.add_argument("--boot-sha256", required=True)
@@ -118,16 +160,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             or args.images.resolve().is_relative_to(root)
         ):
             raise ValueError("use separate private directories outside the checkout")
-        geometry, pins = backup_pack.references(
-            args.images, args.geometry_sha256, args.installed_sha256
-        )
+        geometry, pins, paired = _references(args)
         if args.action == "prepare":
             backup_pack.prepare(
-                root, args.board, args.init, args.init_sha256, geometry, pins
+                root,
+                args.board,
+                args.init,
+                args.init_sha256,
+                geometry,
+                pins,
+                paired=paired,
             )
             return 0
         plan = backup_pack.verify(
-            root, args.boot_sha256, args.init, args.init_sha256, geometry, pins
+            root,
+            args.boot_sha256,
+            args.init,
+            args.init_sha256,
+            geometry,
+            pins,
+            paired=paired,
         )
         output: Path | None = args.output
         if output is not None:
@@ -152,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"Backup {args.action} unverified ({type(exc).__name__})", file=sys.stderr
         )
         return 1
+    if args.paired_linux:
+        print("Paired Linux preservation only; never use as the Android original.")
     print(
         "Verified local backup; retain manifest SHA-256 privately:", result.manifest_pin
     )

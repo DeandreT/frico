@@ -43,12 +43,21 @@ pub(crate) mod paired_io {
 #[ignore = "generated paired host, real ARM64 package, private file receiver"]
 fn paired_ram() -> io::Result<()> {
     for mode in ["canonical", "suffix"] {
-        exercise(mode)?;
+        exercise(mode, false)?;
     }
     Ok(())
 }
 
-fn exercise(mode: &str) -> io::Result<()> {
+#[test]
+#[ignore = "generated paired Linux backup and protected CAP1 exchange"]
+fn paired_backup() -> io::Result<()> {
+    for mode in ["canonical", "suffix"] {
+        exercise(mode, true)?;
+    }
+    Ok(())
+}
+
+fn exercise(mode: &str, backup: bool) -> io::Result<()> {
     let tmp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
@@ -57,7 +66,15 @@ fn exercise(mode: &str) -> io::Result<()> {
     let mut child = Command::new("python3")
         .current_dir(dir)
         .arg("-B")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../install/tests/paired_ram_peer.py"))
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../install/tests")
+                .join(if backup {
+                    "paired_backup_peer.py"
+                } else {
+                    "paired_ram_peer.py"
+                }),
+        )
         .arg(mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -104,7 +121,37 @@ fn exercise(mode: &str) -> io::Result<()> {
                     )
                     .map_err(|(_, e)| e)?;
             }
+            "capture" | "stock" | "bad-padding" | "bad-companion" => {
+                let live = || {
+                    let mut now = inventory_at(dir);
+                    match phase.as_str() {
+                        "stock" => {
+                            now.rows[0].node = dir.join("images/boot.img").to_str().unwrap().into()
+                        }
+                        "bad-padding" => {
+                            now.rows[0].node = dir.join("bad-padding").to_str().unwrap().into()
+                        }
+                        "bad-companion" => {
+                            now.rows[1].node = dir.join("changed-recovery").to_str().unwrap().into()
+                        }
+                        _ => (),
+                    }
+                    now
+                };
+                let result = capture::Request::new(geometry, &raw, &key, &live())?.run(
+                    &port,
+                    live(),
+                    || Ok(live()),
+                    |_| panic!("capture timeout"),
+                );
+                if phase.starts_with("bad-") {
+                    assert!(result.is_err());
+                } else {
+                    result.map_err(|(_, e)| e)?;
+                }
+            }
             _ => {
+                assert!(!backup);
                 let live = || {
                     let mut snapshot = inventory_at(dir);
                     if phase == "companion" {
@@ -130,6 +177,10 @@ fn exercise(mode: &str) -> io::Result<()> {
         child.stdin.as_mut().unwrap().write_all(b"+")?;
     }
     assert!(child.wait()?.success());
+    if backup {
+        assert!(!dir.join("claims").exists());
+        return Ok(());
+    }
     assert!(fs::read(dir.join("current"))? == fs::read(dir.join("preserved/userdata.img"))?);
     assert!(fs::read(dir.join("paired"))? == fs::read(dir.join("images/boot.img"))?);
     Ok(())
