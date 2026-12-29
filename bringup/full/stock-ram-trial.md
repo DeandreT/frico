@@ -32,6 +32,16 @@ on this service; the daemon also binds to the listener. Failure can leave
 the trial without tracking. It does not require SDDM or the USB responder
 to stop. No new dependencies point from login or early status to tracking.
 
+`pico4-slamd.service` orders itself `Before=user@1000.service`. When both
+start jobs are pending, the user manager can wait for tracker prerequisites
+and process launch, including the existing IMU wait and up to 15 seconds
+of state preparation. It can proceed on failure or a skipped start. The
+daemon starts without waiting for a driver or pose. On coordinated shutdown
+the order reverses: the user manager stops its session, including SteamVR,
+before the tracker, listener and state stop. This ordering neither starts
+the user manager nor propagates a tracker restart to Gamescope. A crash
+or independent stop can still interrupt tracking during an active session.
+
 The preparation service owns a fresh root-only `/run/frico-stock-trial`
 through launcher restarts. Both service namespaces bind it at
 `/var/lib/pico4-stock-slam`. Maps, boundary and station state disappear

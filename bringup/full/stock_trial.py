@@ -164,8 +164,10 @@ def add(archive: list[CpioEntry]) -> None:
     additions = {
         SYSTEM + STATE: PREPARE,
         SYSTEM + "pico4-cdsprpcd" + TRIAL: LAUNCH,
+        # Reverse on joint shutdown without pulling in or restarting the user manager.
         SYSTEM + "pico4-slamd" + TRIAL: LAUNCH.replace(
-            "[Unit]\n", "[Unit]\nBindsTo=pico4-cdsprpcd.service\n"
+            "[Unit]\n",
+            "[Unit]\nBefore=user@1000.service\nBindsTo=pico4-cdsprpcd.service\n",
         ),
         USER + GATE: READY,
         USER + "steamvr" + TRIAL: steamvr(),

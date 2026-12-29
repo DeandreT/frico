@@ -222,6 +222,37 @@ def fixture() -> list[CpioEntry]:
 
 
 class Profile(unittest.TestCase):
+    def test_joint_shutdown_orders_only(self) -> None:
+        archive = fixture()
+        trial.add(archive)
+        references = [
+            (entry.path, line)
+            for entry in archive
+            if entry.path.startswith((trial.SYSTEM, trial.USER))
+            for line in entry.data.splitlines()
+            if b"user@1000.service" in line
+        ]
+        self.assertEqual(
+            references,
+            [(trial.SYSTEM + "pico4-slamd" + trial.TRIAL, b"Before=user@1000.service")],
+        )
+        # Skipped or failed system prerequisites cannot be replaced by login.
+        tree = {entry.path: entry.data.splitlines() for entry in archive}
+        for child, parent in (
+            (
+                trial.STATE,
+                "frico-pico4-persist.service pico4-cdsp.service pico4-imu-ready.service",
+            ),
+            ("pico4-cdsprpcd" + trial.TRIAL, trial.STATE),
+            ("pico4-slamd" + trial.TRIAL, trial.STATE),
+        ):
+            for key in ("BindsTo=", "After="):
+                self.assertIn((key + parent).encode(), tree[trial.SYSTEM + child])
+        self.assertIn(
+            b"BindsTo=pico4-cdsprpcd.service",
+            tree[trial.SYSTEM + "pico4-slamd" + trial.TRIAL],
+        )
+
     def test_effective(self) -> None:
         archive = fixture()
         old = archive.copy()
