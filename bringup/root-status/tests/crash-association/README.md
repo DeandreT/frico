@@ -37,6 +37,28 @@ verify live invocation identity and phase before the boundary. The pair
 alone cannot establish who requested a stop, the status of a child, or
 that a successful main preceded a failed control command.
 
+## Coordinated reboot
+
+For `--reboot`, also copy the stock Frame files `reboot.target` and
+`systemd-reboot.service` from `usr/lib/systemd/system`, and
+`persistent-store.conf` and `system-max-use.conf` from
+`usr/lib/systemd/journald.conf.d`, beside `Image`. The launcher checks
+their combined manifest. All guest storage is RAM. The fixture includes
+the vendor journal settings but no persistent partition or flush job.
+
+The synthetic user manager uses plain `systemd --user` and must report
+`LogTarget=auto` and `LogLevel=info`. The request service captures the
+active invocation in `/run` and requests `systemctl --no-block reboot`.
+Normal service dependencies stop the observer during shutdown. Its
+`Before=user@1000.service` reverses on stop, so its 12-second stop hook
+can verify manager inactivity and PID disappearance before querying once.
+It neither holds journald open nor requests a flush.
+
+The host checks the failure pair and synthetic main status separately
+from QMP's guest reset under `-no-reboot`. Missing evidence stays unknown.
+This tests delivery before reset in a minimal service graph. It cannot
+show survival across boots, installed mount ordering or headset behavior.
+
 ## Crash association
 
 This test exercises a stock Frame manager and journal in a diskless ARM64

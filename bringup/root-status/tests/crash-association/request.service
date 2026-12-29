@@ -1,0 +1,12 @@
+[Unit]
+Wants=user@1000.service observe.service systemd-journald.service
+After=user@1000.service observe.service systemd-journald.service
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
+ExecStart=/usr/bin/python3.12 -IBu /fixture/reboot_probe.py arm
+ExecStart=/usr/bin/systemctl --no-block reboot

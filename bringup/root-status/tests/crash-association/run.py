@@ -2,10 +2,12 @@
 """One diskless boot. Accept only fixed labels and bounded counters."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -17,7 +19,7 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def pack(d: Path, late: bool = False) -> None:
+def pack(d: Path, late: bool = False, reboot: bool = False) -> None:
     assert (
         digest(Path("Image"))
         == "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65"
@@ -80,13 +82,49 @@ def pack(d: Path, late: bool = False) -> None:
             HERE / "association.service"
         ).read_text(),
     }
-    if late:
+    if late or reboot:
         files["etc/systemd/system/check.service"] = files[
             "etc/systemd/system/check.service"
         ].replace("/fixture/guest.py", "/fixture/late.py")
         files["etc/systemd/user/late@.service"] = (HERE / "late@.service").read_text()
         for name in ("late.py", "late.sh", "late_result.py"):
             files["fixture/" + name] = (HERE / name).read_text()
+    if reboot:
+        vendor = {}
+        for name in (
+            "reboot.target",
+            "systemd-reboot.service",
+            "persistent-store.conf",
+            "system-max-use.conf",
+        ):
+            vendor[name] = Path(name).read_bytes()
+        manifest = "".join(
+            f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+            for name, data in vendor.items()
+        )
+        assert (
+            hashlib.sha256(manifest.encode()).hexdigest()
+            == "340c86862c65e73e95cd79d79b6a356d4efd78ef333ac9babe331b88739f44eb"
+        )
+        (root / "usr/lib/systemd/journald.conf.d").mkdir(mode=0o755)
+        for name, data in vendor.items():
+            directory = "journald.conf.d" if name.endswith(".conf") else "system"
+            files[f"usr/lib/systemd/{directory}/{name}"] = data.decode()
+        del files["etc/systemd/journald.conf"]
+        manager = "etc/systemd/system/user@.service"
+        files[manager] = (
+            files[manager]
+            .replace(" --log-target=journal", "")
+            .replace("Requires=systemd-journald.service\n", "")
+            .replace("TimeoutSec=25", "TimeoutStopSec=120")
+        )
+        files["etc/systemd/system/check.service"] = (
+            HERE / "request.service"
+        ).read_text()
+        files["etc/systemd/system/observe.service"] = (
+            HERE / "observe.service"
+        ).read_text()
+        files["fixture/reboot_probe.py"] = (HERE / "reboot_probe.py").read_text()
     for path, text in files.items():
         (root / path).write_text(text)
         (root / path).chmod(0o644)
@@ -101,7 +139,63 @@ def pack(d: Path, late: bool = False) -> None:
         )
 
 
-def boot(d: Path, late: bool = False) -> None:
+def reboot_once(cmd: list[str]) -> None:
+    control, peer = socket.socketpair()
+    with control, peer:
+        cmd += [
+            "-chardev",
+            f"socket,id=qmp,fd={peer.fileno()}",
+            "-mon",
+            "chardev=qmp,mode=control",
+        ]
+        with sp.Popen(
+            cmd,
+            pass_fds=(peer.fileno(),),
+            stdin=sp.DEVNULL,
+            stdout=sp.PIPE,
+            stderr=sp.STDOUT,
+        ) as vm:
+            peer.close()
+            control.settimeout(5)
+            control.sendall(b'{"execute":"qmp_capabilities"}\n')
+            assert vm.stdout is not None
+            seen = []
+            for raw in vm.stdout:
+                line = raw.decode(errors="replace").strip()
+                if re.fullmatch(
+                    r"RETURN (?:logging (?:auto|journal|journal-or-kmsg|console|kmsg|other) (?:info|notice|warning|debug|other)|armed|inactive|main-zero|pair-255|unknown|error \d{1,3})",
+                    line,
+                ):
+                    print(line, flush=True)
+                    seen.append(line)
+            rc = vm.wait()
+            with control.makefile("rb") as stream:
+                events = [json.loads(line) for line in stream.read(65536).splitlines()]
+    verify_reboot(seen, events, rc)
+
+
+def verify_reboot(seen: list[str], events: list[dict[str, object]], rc: int) -> None:
+    resets = [e["data"] for e in events if e.get("event") == "SHUTDOWN"]
+    reset = (
+        rc == 0
+        and resets == [{"guest": True, "reason": "guest-reset"}]
+        and not any(
+            e.get("event") in ("RESET", "STOP", "GUEST_PANICKED") for e in events
+        )
+    )
+    print("RETURN reset", "guest-reset" if reset else "unknown")
+    logging = [s for s in seen if s.startswith("RETURN logging ")]
+    delivered = [s for s in seen if s not in logging] == [
+        "RETURN armed",
+        "RETURN inactive",
+        "RETURN main-zero",
+        "RETURN pair-255",
+    ]
+    print("RETURN delivery", "matched" if delivered else "unknown")
+    assert reset and delivered and logging == ["RETURN logging auto info"]
+
+
+def boot(d: Path, late: bool = False, reboot: bool = False) -> None:
     cmd = [
         "timeout",
         "-k",
@@ -136,6 +230,11 @@ def boot(d: Path, late: bool = False) -> None:
         "-append",
         "console=ttyAMA0 panic=-1 quiet systemd.unit=check.service systemd.show_status=no",
     ]
+    if reboot:
+        cmd[-1] = cmd[-1].replace("panic=-1", "panic=0")
+        Path("launch-once").mkdir()
+        reboot_once(cmd)
+        return
     pattern = re.compile(
         r"ASSOC (?:init|controller|storage empty|done|outcome (?:ordinary|dumped|signal)|"
         r"writer [01] [01] [01] [01]|exits \d{1,3}(?: \d{1,3}){3}|reports \d{1,3}(?: \d{1,3}){2}|"
@@ -173,11 +272,12 @@ def boot(d: Path, late: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    assert sys.argv[1:] in ([], ["--late"])
-    late = bool(sys.argv[1:])
+    assert sys.argv[1:] in ([], ["--late"], ["--reboot"])
+    late = sys.argv[1:] == ["--late"]
+    reboot = sys.argv[1:] == ["--reboot"]
     assert __debug__ and os.getuid() != 0 and not Path.cwd().stat().st_mode & 0o077
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
-        pack(Path(tmp), late)
+        pack(Path(tmp), late, reboot)
         if not os.getenv("PACK_ONLY"):
-            boot(Path(tmp), late)
+            boot(Path(tmp), late, reboot)
