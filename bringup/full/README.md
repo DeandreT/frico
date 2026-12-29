@@ -60,10 +60,10 @@ disables the offload target and the stock `/var/log` and `/var/tmp` bind
 mounts, which would otherwise populate `/home` before compression starts.
 The Frame profile masks `usb-gadget.target` so udev cannot start a second
 gadget on the controller already bound to the initramfs ACM function.
-For a graphical Frame RAM root assembled with `opt/steamvr/drivers/cv/*`
-excluded, pass `--cv-excluded` to `pack.py`. This masks `dsp_service.service`
-because its executable is in that subtree. Verify the root selection separately:
-the option does not modify the filesystem or inspect its package inventory.
+Use [verified PICO CV exclusion](CV.md) to prepare and check the selected
+filesystem and mask `dsp_service.service`. The earlier `--cv-excluded`
+remains a manual, mask-only option for separately verified graphical RAM
+roots. It does not inspect or change the supplied filesystem.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
 applications and swap. All volatile changes disappear on shutdown.
 

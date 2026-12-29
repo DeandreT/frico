@@ -19,6 +19,10 @@ python3 bringup/full/pack.py "${common[@]}" \
   --state-gib 8 --output "$WORK/local"
 ```
 
+For [verified CV exclusion](CV.md), keep the selected `ROOT` and `--cv-kernel`
+in `common` for both fresh pairs and repacks. An original-root pair cannot
+switch to the selected filesystem by repacking its boot image.
+
 Omit the compressed-home overlay: it would cover the persistent home. The example
 size is for a storage test. With a 5 GiB root, the 8 GiB test pair fell
 short of the [Steam setup budget](PROVISION.md#create-and-inspect-the-pair)

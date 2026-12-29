@@ -7,7 +7,7 @@ stages, set their variables directly and skip their creation commands.
 
 ## Base and driver
 
-- `ROOT` is the original Steam Frame Btrfs filesystem. `FRAME_ROOT` is the
+- `ROOT` defaults to the original Steam Frame Btrfs filesystem. `FRAME_ROOT` is the
   matching restored directory for reading packaged files. Only `ROOT` goes
   into the stream or persistent volume. Leave the client archive in place;
   SteamOS creates the user home and owns first-run setup.
@@ -97,6 +97,13 @@ this checkout, including the `ble_mcu` wait. The [tracking layer](../tracking/RE
 links to this headset's read-only persist data at boot. Models do not
 replace per-device camera and sensor calibration.
 
+## Optional PICO selection without Frame CV
+
+For the reviewed recovery image, [prepare a private selected root](CV.md)
+before defining `common`. Keep the original `FRAME_ROOT` for reading the
+packaged inputs above. Use the selected `ROOT` for **both** packing and
+streaming or provisioning. Skip this option for the original Frame image.
+
 ## Shared pack arguments
 
 ```bash
@@ -111,6 +118,9 @@ common=(
   --overlay bringup/audio/overlay --overlay "$RADIOS"
 )
 ```
+
+For the verified selection only, append `common+=(--cv-kernel "$CV_KERNEL")`.
+This checks the actual filesystem and masks the omitted Frame DSP manager.
 
 Both home profiles use [restartable Steam repair](../steam-repair/README.md).
 The packer merges these trees above the board, which sits above Frame.

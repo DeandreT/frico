@@ -1,0 +1,81 @@
+# Verified PICO selection for graphical Frame images
+
+Phoenix's [package rule](https://github.com/overpressure/packages/blob/2026.12.6/headsets/phoenix/steamos/pacman.conf#L28)
+is `NoExtract = opt/steamvr/drivers/cv/*`. Frico starts from an installed
+owner-supplied filesystem. This offline procedure reproduces that one payload
+choice on a fresh private copy. It leaves the empty `cv` directory, installed
+database and other packages intact. It does not install a package, change
+pacman policy, scrub free space or hide files at runtime. Keep all inputs
+and outputs private.
+
+## Prepare
+
+Use the [full builder environment](README.md#prepare) on Arch Linux x86-64
+with KVM, `qemu-system-x86_64`, `btrfs-progs`, util-linux, `ldd` and system
+Python. Supply a trusted x86-64 maintenance kernel with built-in virtio PCI,
+virtio block, devtmpfs, Btrfs with Zstd, initramfs and serial console support
+(e.g. Arch linux-zen). This is separate from the ARM64 kernel in the bundle.
+The tool builds a temporary initramfs from host tools and its own Python
+helper. Only the filesystem image is attached. No network, host shares,
+Steam or target executables are used.
+
+Start with the genuine `ROOT` from [assembly](ASSEMBLY.md#base-and-driver).
+Use a fresh private directory with space for a 5 GiB file. Keep inputs
+stationary through verification and packaging.
+
+```bash
+CV_KERNEL=/boot/vmlinuz-linux-zen
+PARENT="$ROOT"
+ROOT="$WORK/frame-cv-excluded.btrfs"
+python3 bringup/full/cv_root.py --kernel "$CV_KERNEL" --parent "$PARENT" "$ROOT"
+```
+
+Creation checks the independent copy against the pinned original
+`668da2b1d32e9b779a1ee27ed570961ceaaf83a5dfeadd8129b62603223c319d`.
+Only that disposable disk is writable in the maintenance guest. It checks
+the `desc`, `files` and `mtree` records under
+`/usr/lib/holo/pacmandb/local/deckard-steamvr-rel-r25358740+28b72a4f-1/`
+and verifies file hashes, directories and symlink targets before unlinking
+the listed 52 files and removing 15 empty directories, children first.
+It restores read-only subvolume 5 and remounts for verification. A failed
+operation never publishes the copy.
+
+To verify an existing private selection independently, omit `--parent`:
+
+```bash
+python3 bringup/full/cv_root.py --kernel "$CV_KERNEL" "$ROOT"
+```
+
+The guest checks the retained 2,769 files, 209 directories and 50 links
+and measures the entire retained filesystem against a reference derived
+from the pinned parent. The sorted tree includes names, inode numbers and
+link counts, owners, modes, file hashes or link targets, xattrs (including
+capabilities), sizes and modification/change times except for the changed
+`cv` directory's size and times. Btrfs allocation and transaction metadata
+can differ. Record the actual SHA-256 printed for each resulting image.
+
+## Pack and seal
+
+Define [common](ASSEMBLY.md#shared-pack-arguments) using the selected `ROOT`
+and append `common+=(--cv-kernel "$CV_KERNEL")` once. Each pack independently
+checks that root read-only, rejects overlay reintroduction and adds only
+the `dsp_service.service` mask to the normal Frame job policy. Keep #472,
+the controller remapping, PICO settings, firmware and radio programmer mask.
+Do not combine this with the manual RAM mask or an isolated display test.
+
+- [RAM](README.md#streamed-media): generate a new unpadded gzip stream
+  from the same `ROOT`. Check its decompressed size and SHA-256 against
+  `root.spec` and `root.sha256`; keep the boot image and stream together.
+- [Fresh storage](PROVISION.md#create-and-inspect-the-pair): omit compressed
+  home. Inspect the actual stored `frame.btrfs` against `ROOT`, the UUID
+  and fs-verity measurement. Keep the independent spec pin for guarded state.
+- [Matching repack](STORAGE.md#build-a-pair): pass the very same selected
+  image and `--state-spec`, plus `--state-spec-sha256` when guarded. Even a
+  logically identical rebuild can have a different measurement. Repacking
+  neither opens nor migrates populated state.
+
+Check boot readback and effective layers before sealing. A persistent upper
+can shadow system files; an existing home can select another runtime.
+First-boot verity and [Steam client repair](../steam-repair/README.md) do
+not install the omitted driver. Recheck selection after a system replacement
+or package reinstall. Passing these checks makes no display or tracking claim.
