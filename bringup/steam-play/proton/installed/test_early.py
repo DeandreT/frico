@@ -184,12 +184,14 @@ class Early(unittest.TestCase):
         self.assertNotIn("PRIVATE_CANARY", output)
         self.assertNotIn("early-stop 5", output)
 
+
+class Transport(unittest.TestCase):
     def test_transport_failure_chain(self):
         observed = threading.Event()
         observed.set()
         with (patch.object(host.client, "status", side_effect=TimeoutError("private")),
               patch.object(host.client, "reboot", side_effect=OSError(5, "private")),
-              redirect_stdout(io.StringIO()) as output, self.assertRaises(OSError)):
+              redirect_stdout(io.StringIO()) as output, self.assertRaises(TimeoutError)):
             host.serial(Mock(), os.devnull, observed, threading.Event(), 0, [])
         self.assertIn("transport status timeout", output.getvalue())
         self.assertIn("transport reboot io 5", output.getvalue())

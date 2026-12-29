@@ -95,7 +95,7 @@ def overlay(output, deps, client, expected):
         put(output, "usr/libexec/" + name, (HERE / name).read_bytes())
     put(output, "usr/libexec/seat-capture", client.read_bytes(), 0o755)
     put(output, "usr/libexec/swap.inventory", expected)
-    put(output, "usr/libexec/seat-login-gate", (Path(pack.__file__).parent / "seat-login-gate.sh").read_bytes())
+    put(output, "usr/libexec/seat-login-gate", (deps / "seat-login-gate.sh").read_bytes())
     put(output, STEAM + "99-seat.conf", GRAPHICS + "TimeoutStartSec=760\n")
     put(output, STEAM + LATE, OVERRIDE)
     put(output, STEAM + "90-stop-witness.conf", """[Service]
@@ -125,8 +125,12 @@ RemainAfterExit=yes
     for name in ("systemd-user-sessions", "sddm"):
         put(output, system + name + ".service.d/90-placement.conf",
             "[Unit]\nRequires=swap-place.service\nAfter=swap-place.service\n")
+    put(output, system + "seat-login-failed.service", (deps / "seat-login-failed.service").read_bytes())
+    put(output, system + "seat-login-failed.service.d/installed.conf",
+        "[Unit]\nConditionKernelCommandLine=frico.swap=once\n")
     put(output, system + "seat-journal.service", """[Unit]
 After=sddm.service swap-place.service
+OnFailure=seat-login-failed.service
 [Service]
 Type=simple
 StandardOutput=tty
@@ -135,11 +139,13 @@ TTYPath=/dev/console
 ExecStart=/usr/bin/bash /usr/libexec/compare-seat
 """)
     put(output, "usr/libexec/compare-seat", """set -u
-source /usr/libexec/seat-login-gate
+source /usr/libexec/seat-login-gate || exit 1
 python3 -Bu /usr/libexec/system_observer.py
 rc=$?
 echo "SWAP_RESULT $rc"
 echo SEAT_FINISH
+# Only an explicit gate failure may trigger the disposable shutdown handler.
+if (( rc == 78 )); then exit 1; fi
 exit "$rc"
 """)
 
