@@ -1,9 +1,9 @@
 # Final boot after complete userdata return
 
 `final_boot.prepare` and `Operation::transfer` implement a separate
-operation. Only the generated `return_order` adapter links it. There is
-no device route, package builder or automatic follow-up to a userdata
-transfer. The existing [boot-only operation](../RESTORE.md) still requires
+operation. This fixture uses the generated `return_order` adapter.
+The [paired RAM adapter](../../ufs/PAIRED-RECOVERY.md) also requires
+separate selection. The existing [boot-only operation](../RESTORE.md) still requires
 its own installed state.
 
 ## Evidence and selection
