@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 
+import cv_root
 from frico_native.pins import KERNEL_PIN
 from frico_vm._board_layer import open_verified_board_layer
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
@@ -148,6 +149,20 @@ def display_profile(
     if any(e.path in tree for e in additions):
         raise ValueError("conflicting display-test profile")
     archive.extend(additions)
+
+
+def verify_cv_layers(archive: list[CpioEntry]) -> None:
+    # The verified board export permits only etc/ and usr/. Check the higher layer.
+    cv = "private/opt/steamvr/drivers/cv"
+    mask = "private/etc/systemd/system/dsp_service.service"
+    for entry in archive:
+        if mask.startswith(entry.path + "/") and not stat.S_ISDIR(entry.mode):
+            raise ValueError(f"non-directory DSP mask ancestor: {entry.path}")
+        if entry.path.startswith(cv + "/") or (
+            (entry.path == cv or cv.startswith(entry.path + "/"))
+            and not stat.S_ISDIR(entry.mode)
+        ):
+            raise ValueError(f"overlay conflicts with CV exclusion: {entry.path}")
 
 
 def frame_jobs(paths: set[str], *, cv_excluded: bool = False) -> list[CpioEntry]:
@@ -304,6 +319,7 @@ def pack(
     display_test: Path | None = None,
     *,
     cv_excluded: bool = False,
+    cv_kernel: Path | None = None,
     guarded_state: bool = False,
     state_spec_sha256: str | None = None,
 ) -> None:
@@ -320,6 +336,12 @@ def pack(
     if wine_desktop is not None and state_gib is None:
         raise ValueError("Wine desktop requires fresh --state-gib media")
     persistent = state_gib is not None or state_spec is not None
+    if cv_kernel is not None and (
+        kind != "btrfs" or display_test is not None or cv_excluded
+    ):
+        raise ValueError(
+            "verified CV selection needs a graphical Frame root without --cv-excluded"
+        )
     if cv_excluded and (kind != "btrfs" or persistent or display_test is not None):
         raise ValueError("--cv-excluded requires a graphical Frame RAM root")
     if persistent and kind != "btrfs":
@@ -348,6 +370,9 @@ def pack(
         require_guarded_init(binary)
     archive = entries(firmware, overlays)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
+    if cv_kernel is not None:
+        verify_cv_layers(archive)
+        cv_root.verify(root, cv_kernel, pin)
     if kind == "btrfs":
         # Init supplies writable /etc and /home. The recovery image
         # expects Frame partition sets that aren't part of this machine.
@@ -363,7 +388,9 @@ def pack(
         if home.path in paths:
             raise ValueError("conflicting system unit home.mount")
         archive.append(home)
-        archive.extend(frame_jobs(paths, cv_excluded=cv_excluded))
+        archive.extend(
+            frame_jobs(paths, cv_excluded=cv_excluded or cv_kernel is not None)
+        )
         for unit in (
             "etc.mount",
             "esp.mount",
@@ -492,6 +519,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
     parser.add_argument(
+        "--cv-kernel",
+        type=Path,
+        help="verify the CV-excluded root with this x86_64 maintenance kernel and mask the Frame DSP service",
+    )
+    parser.add_argument(
         "--cv-excluded",
         action="store_true",
         help="mask the Frame DSP service for a RAM root already built without drivers/cv payloads",
@@ -557,6 +589,7 @@ if __name__ == "__main__":
         args.wine_openvr,
         args.display_test,
         cv_excluded=args.cv_excluded,
+        cv_kernel=args.cv_kernel,
         guarded_state=args.guarded_state,
         state_spec_sha256=args.state_spec_sha256,
     )
