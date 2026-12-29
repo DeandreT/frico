@@ -13,6 +13,7 @@ startup2 = []
 volume-probe = []
 persistence-probe = []
 tracking2 = []
+tracking-detail = ["tracking2"]
 stock-tracking = []
 
 [dependencies]

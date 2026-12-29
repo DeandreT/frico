@@ -91,6 +91,13 @@ def exercise_pty(trial: bool) -> None:
     assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
     assert display["station_socket"] is True and display["worn"] is False
     # Disabled requests must produce no reply ahead of the strict V1 reply.
+    if os.environ.get("FRICO_TEST_DETAIL") != "true":
+        os.write(0, b"FRICO_OS_TRACKING3 1234567890abcdef\n")
+    if (
+        os.environ.get("FRICO_TEST_DETAIL") != "true"
+        or os.environ.get("FRICO_TEST_STOCK") != "1"
+    ):
+        os.write(0, b"FRICO_OS_STOCK2 1234567890abcdef\n")
     for kind in ("STARTUP2", "VOLUME", "PSI", "TRACKING2", "STOCK"):
         if os.environ[f"FRICO_TEST_{kind}"] == "0":
             os.write(0, f"FRICO_OS_{kind} {client.secrets.token_hex(8)}\n".encode())
@@ -120,6 +127,12 @@ def exercise_pty(trial: bool) -> None:
         assert interval["ties"] and not interval["gap"]
         assert interval["camera"]["events"][0]["event"] == "exposure-mismatch"
         assert interval["lifecycle"]["events"][1]["event"] == "runaway-hold"
+    if os.environ.get("FRICO_TEST_DETAIL") == "true":
+        hands = client.tracking_detail(0, 300, False)["controllers"]
+        assert hands["left"]["inliers"] == 6 and not hands["right"]["tracked"]
+        if os.environ.get("FRICO_TEST_STOCK") == "1":
+            extra = client.tracking_detail(0, 400, True)
+            assert extra["slamd"]["tracked_poses"] == 0 and extra["gap"]
     if os.environ.get("FRICO_TEST_STOCK") == "1":
         with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
             assert client.status(0, 3) == "degraded"
@@ -291,6 +304,30 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_tracking_detail(self) -> None:
+        head = "100 200 ok/0 unavailable "
+        with patch.object(client, "_query", return_value=head + "unknown"):
+            result = client.tracking_detail(7, 100, False)
+            self.assertTrue(result["gap"] and result["incomplete"])
+            self.assertEqual(result["controllers"], {"coverage": "unknown"})
+        with patch.object(client, "_query", return_value="unavailable"):
+            self.assertIsNone(client.tracking_detail(7, None, True)["sample_ms"])
+        for bad in (
+            "101/sample/250/2/0/unknown",
+            "1/reset/250/251/0/unknown",
+            "3/sample/250/2/0/tracked/on/2/1",
+            "stale/20",
+            "unknown/0",
+        ):
+            with (
+                patch.object(client, "_query", return_value=head + bad),
+                self.assertRaises(ValueError),
+            ):
+                client.tracking_detail(7, 100, False)
+        for bad in ("0/0", "unknown/0/129", "1/sample/1/1/2/0/0/0/0"):
+            with self.assertRaises(ValueError):
+                client._detail(bad, 100, True)
+
     def test_volume_metadata(self) -> None:
         with patch.object(client, "_query", return_value="same missing 0") as query:
             self.assertEqual(

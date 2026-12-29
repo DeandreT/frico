@@ -6,8 +6,8 @@ use serde_json::Value;
 #[cfg(test)]
 mod tests;
 
-const LIFE: &str = "--grep=IMU stream|Wear sensor:|SLAM tracking|6DoF:|HMD pose update thread|Headset worn|Headset taken off|Failed to reset VIT tracker";
-const CAMERA: &str = "--grep=frame set dropped:|frame counter moved from offset|No camera frames for 200 ms|no complete scene set for|Restarting the camera capture|Basalt: dropped|Basalt: replaced|frame set [0-9]+:";
+pub(super) const LIFE: &str = "--grep=IMU stream|Wear sensor:|SLAM tracking|6DoF:|HMD pose update thread|Headset worn|Headset taken off|Failed to reset VIT tracker";
+pub(super) const CAMERA: &str = "--grep=frame set dropped:|frame counter moved from offset|No camera frames for 200 ms|no complete scene set for|Restarting the camera capture|Basalt: dropped|Basalt: replaced|frame set [0-9]+:";
 const KEEP: usize = 24;
 
 // Match the whole line. V1 tolerates arbitrary leading log context.
@@ -197,6 +197,16 @@ fn classify(row: &Value, text: &str, camera: bool) -> Option<&'static str> {
 }
 
 fn tail(data: &[u8], camera: bool, start: u64, end: u64) -> Option<String> {
+    bounded_tail(data, camera, start, end, KEEP)
+}
+
+pub(super) fn bounded_tail(
+    data: &[u8],
+    camera: bool,
+    start: u64,
+    end: u64,
+    keep: usize,
+) -> Option<String> {
     if data.len() > LIMIT || (!data.is_empty() && !data.ends_with(b"\n")) {
         return None;
     }
@@ -254,7 +264,7 @@ fn tail(data: &[u8], camera: bool, start: u64, end: u64) -> Option<String> {
     };
     events.sort_unstable();
     let mut result = format!("{coverage}/{}", events.len());
-    for (ms, code) in events.iter().skip(events.len().saturating_sub(KEEP)) {
+    for (ms, code) in events.iter().skip(events.len().saturating_sub(keep)) {
         result.push_str(&format!(" {code}/{ms}"));
     }
     Some(result)

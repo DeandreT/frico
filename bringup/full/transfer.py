@@ -438,6 +438,11 @@ def main(argv: list[str] | None = None) -> int:
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
     )
     tracking_mode = parser.add_mutually_exclusive_group()
+    parser.add_argument(
+        "--tracking-detail",
+        action="store_true",
+        help="include per-hand optical evidence in --tracking2 or --stock-tracking",
+    )
     tracking_mode.add_argument(
         "--tracking2",
         action="store_true",
@@ -527,6 +532,13 @@ def main(argv: list[str] | None = None) -> int:
         not args.tracking or not callable(getattr(client, "stock_tracking", None))
     ):
         parser.error("--stock-tracking requires --tracking and the matching client")
+    if args.tracking_detail and (
+        not (args.tracking2 or args.stock_tracking)
+        or not callable(getattr(client, "tracking_detail", None))
+    ):
+        parser.error(
+            "--tracking-detail requires --tracking2 or --stock-tracking and the matching client"
+        )
     if args.persistence and not args.installed_trial:
         parser.error("--persistence requires --installed-trial")
     if args.installed_trial:
@@ -810,7 +822,11 @@ def main(argv: list[str] | None = None) -> int:
                                             print(stage, "skipped_budget", flush=True)
                                             break
                                         observation: dict[str, Any] = dict(
-                                            client.stock_tracking(fd, previous_ms)
+                                            client.tracking_detail(
+                                                fd, previous_ms, args.stock_tracking
+                                            )
+                                            if args.tracking_detail
+                                            else client.stock_tracking(fd, previous_ms)
                                             if args.stock_tracking
                                             else client.tracking2(fd, previous_ms)
                                             if args.tracking2

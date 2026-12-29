@@ -596,6 +596,56 @@ caller-supplied unit, command, filename or user is accepted. Probes return
 only selected states, exit codes and flags. They omit logs, account and
 device identifiers, network addresses, profiles and raw audio listings.
 
+## Controller tracking detail
+
+Build the normal responder with `tracking-detail` and use the matching
+client and transfer script. Add `--tracking-detail` to `--display --startup
+--tracking --tracking2` for ordinary Basalt. For a stock trial also build
+`stock-tracking` and replace `--tracking2` with `--stock-tracking`.
+The selectors do not switch trackers. Default and display-test responders
+ignore both new requests. No changes to HANDS or startup are required.
+
+`FRICO_OS_TRACKING3 <id>` uses the two interval queries below, including
+controller reports in the lifecycle search. `FRICO_TRACKING3_V1` keeps
+the last 16 events per lane to leave room for both hands within 1,024 bytes.
+`FRICO_OS_STOCK2 <id>` pairs the existing feed sample with one joint
+journal query. `FRICO_STOCK2_V1` adds the window start and both summaries
+to the stock reply. Both requests replace one 4.5-second slot. Each
+helper retains the 1.5-second timeout and 0.2-second kill grace.
+
+Read `controllers` alongside the headset evidence. The
+[driver](https://github.com/overpressure/packages/blob/a7886717/phoenix/pico4-monado/pico4_ctrack.cpp#L79-L118)
+emits `INFO [log_status]` every 250 submitted LED sets. Monado's
+[Linux logger](https://github.com/Nyabsi/monado-starvr/blob/3b450e37b624f5edea366492ee2d267d673a35aa/src/xrt/auxiliary/util/u_logging.c#L392-L449)
+writes stderr. Accept only current-boot UID 1000 `steamvr.service`
+stdout journal records. The separate `vrserver` forwarder carries
+OpenVR events. `sets`, `solved` (processed with a head transform) and
+`imu_timeouts` are shared totals. `left` and `right` describe the runner's
+last reported state: tracked, IMU samples for the interval, matched LEDs
+and inliers. If solved is zero or did not advance across consecutive
+reports, both hands are unknown. These fields do not measure accuracy,
+drift, connection, or the age of an individual optical solution.
+
+`slamd` accepts only root `pico4-slamd.service` stdout with identifier
+`pico4-slamd`. The [daemon](https://github.com/overpressure/packages/blob/a7886717/phoenix/pico4-slamd/pico4-slamd.c#L970-L1029)
+keeps a copy of journal stderr. Compare its cumulative `sets_fed`,
+`imu_fed`, combined skip count and positive-confidence `tracked_poses`
+with feed publication progress. `longest_gap_tenths_ms` covers only the
+last daemon reporting period. Increasing consumption with zero tracked
+poses means no positive result observed in that daemon lifetime.
+`loss_rows` count reported confidence transitions from one to zero;
+`restart_rows` count watchdog restart attempts in the window. These
+attempts retain daemon counters. No observed loss row cannot rule out loss.
+
+Times use device monotonic journal receipt in `[start_ms, sample_ms)`.
+`age_ms` is relative to the head sample, not sensor time. The latest
+report older than one normal 30-second slot is stale. Missing, ambiguous,
+malformed or truncated evidence stays unknown. A capped 128-row search
+must reach before the interval. Stream changes and counter regressions
+mark a reset; gaps break continuity. Compare totals only across continuous
+samples within one epoch and feed generation. No raw messages, stream
+identifiers, positions or orientations leave the responder.
+
 ## Tracking milestones
 
 `FRICO_OS_TRACKING <id>` replies `FRICO_TRACKING_V1 <id> unavailable` or

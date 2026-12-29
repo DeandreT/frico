@@ -192,6 +192,14 @@ fn serve(
     tracking: fn() -> String,
     #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
     mut tracking2: impl FnMut() -> String,
+    #[cfg(all(feature = "tracking-detail", not(feature = "display-test")))]
+    mut tracking3: impl FnMut() -> String,
+    #[cfg(all(
+        feature = "tracking-detail",
+        feature = "stock-tracking",
+        not(feature = "display-test")
+    ))]
+    mut stock2: impl FnMut() -> String,
     #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
     mut stock: impl FnMut() -> String,
     panel: fn(bool) -> String,
@@ -275,6 +283,20 @@ fn serve(
                     "FRICO_OS_TRACKING2" => {
                         pending = None;
                         writeln!(tty, "FRICO_TRACKING2_V1 {id} {}", tracking2())?;
+                    }
+                    #[cfg(all(feature = "tracking-detail", not(feature = "display-test")))]
+                    "FRICO_OS_TRACKING3" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_TRACKING3_V1 {id} {}", tracking3())?;
+                    }
+                    #[cfg(all(
+                        feature = "tracking-detail",
+                        feature = "stock-tracking",
+                        not(feature = "display-test")
+                    ))]
+                    "FRICO_OS_STOCK2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STOCK2_V1 {id} {}", stock2())?;
                     }
                     #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
                     "FRICO_OS_STOCK" => {
@@ -431,6 +453,14 @@ fn main() -> io::Result<()> {
         startup::tracking::snapshot,
         #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
         startup::tracking::interval::sampler(),
+        #[cfg(all(feature = "tracking-detail", not(feature = "display-test")))]
+        startup::tracking::detail::basalt(),
+        #[cfg(all(
+            feature = "tracking-detail",
+            feature = "stock-tracking",
+            not(feature = "display-test")
+        ))]
+        startup::tracking::detail::stock(),
         #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
         stock::sampler(),
         panel::snapshot,

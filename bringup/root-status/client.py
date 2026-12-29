@@ -62,7 +62,14 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
-    absolute_reply = kind in (b"PSI", b"TRACKING2", b"STOCK", b"XCPU")
+    absolute_reply = kind in (
+        b"PSI",
+        b"TRACKING2",
+        b"TRACKING3",
+        b"STOCK",
+        b"STOCK2",
+        b"XCPU",
+    )
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -731,6 +738,10 @@ _CAMERA = {
 def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
     """Two fresh tails for [start_ms, sample_ms); tied times have no ordering."""
     payload = _query(fd, 4.5, False, b"TRACKING2", strict=True)
+    return _interval(payload, previous_ms, 24)
+
+
+def _interval(payload: str, previous_ms: int | None, keep: int) -> dict[str, Any]:
     if payload == "unavailable":
         return {"sample_ms": None, "incomplete": True, "gap": True}
     fields = payload.split(" ")
@@ -773,7 +784,7 @@ def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
             raise ValueError("invalid tracking interval coverage")
         events = []
         last = start
-        for _ in range(min(count, 24)):
+        for _ in range(min(count, keep)):
             code, stamp = take().split("/")
             ms = number(stamp)
             scene = key == "camera" and re.fullmatch("[fm][begn][slu]", code)
@@ -823,6 +834,10 @@ def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
 def stock_tracking(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
     """One stock feed observation; age and confidence are independent."""
     text = _query(fd, 4.5, False, b"STOCK", strict=True)
+    return _stock(text, previous_ms)
+
+
+def _stock(text: str, previous_ms: int | None) -> dict[str, Any]:
     if text == "unavailable":
         return {"sample_ms": None, "incomplete": True, "gap": True}
     stamp, *fields = text.split(" ")
@@ -870,6 +885,102 @@ def stock_tracking(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
         generation == "baseline" and previous_ms is not None
     )
     result["incomplete"] = "unknown" in fields[:5] or result["feed"] == "invalid"
+    return result
+
+
+def _counter(value: str, limit: int = 2**64 - 1) -> int:
+    if not re.fullmatch(r"0|[1-9][0-9]{0,19}", value) or int(value) > limit:
+        raise ValueError("invalid tracking counter")
+    return int(value)
+
+
+def _detail(value: str, window: int, daemon: bool) -> dict[str, Any]:
+    report: dict[str, Any] = {"coverage": "unknown"}
+    if value == "unknown":
+        return report
+    parts = value.split("/")
+    if daemon:
+        *parts, losses, restarts = parts
+        if not parts:
+            raise ValueError("missing daemon report")
+        report.update(
+            loss_rows=_counter(losses, 128), restart_rows=_counter(restarts, 128)
+        )
+        if report["loss_rows"] + report["restart_rows"] > 128:
+            raise ValueError("invalid daemon event count")
+        if parts == ["unknown"]:
+            return report
+    if parts[0] == "stale":
+        _, age = parts
+        stamp = _counter(age, window)
+        if stamp <= 30_000:
+            raise ValueError("invalid stale tracking report")
+        return {**report, "coverage": "stale", "age_ms": stamp}
+    age, epoch, *data = parts
+    stamp = _counter(age, min(window, 30_000))
+    if not stamp or epoch not in ("reset", "baseline", "sample"):
+        raise ValueError("invalid tracking report age or epoch")
+    report.update(coverage="observed", age_ms=stamp, epoch=epoch)
+    if daemon:
+        sets, imu, tracked, skipped, gap = map(_counter, data)
+        if tracked > imu:
+            raise ValueError("invalid tracked pose count")
+        report.update(
+            sets_fed=sets,
+            imu_fed=imu,
+            tracked_poses=tracked,
+            skipped=skipped,
+            longest_gap_tenths_ms=gap,
+        )
+        return report
+    sets, solved, timeouts, *hands = data
+    total = _counter(sets)
+    if not total or total % 250:
+        raise ValueError("invalid controller report cadence")
+    report.update(
+        sets=total,
+        solved=_counter(solved, total),
+        imu_timeouts=_counter(timeouts, total),
+    )
+    if hands == ["unknown"]:
+        return {**report, "left": None, "right": None}
+    if not report["solved"] or len(hands) != 8:
+        raise ValueError("invalid controller report")
+    for name, fields in (("left", hands[:4]), ("right", hands[4:])):
+        tracked, imu, leds, inliers = fields
+        if tracked not in ("tracked", "untracked") or imu not in ("on", "off"):
+            raise ValueError("invalid controller state")
+        count = _counter(leds, 2**31 - 1)
+        report[name] = {
+            "tracked": tracked == "tracked",
+            "imu": imu == "on",
+            "leds": count,
+            "inliers": _counter(inliers, count),
+        }
+    return report
+
+
+def tracking_detail(fd: int, previous_ms: int | None, stock: bool) -> dict[str, Any]:
+    text = _query(fd, 4.5, False, b"STOCK2" if stock else b"TRACKING3", strict=True)
+    if text == "unavailable":
+        return {"sample_ms": None, "incomplete": True, "gap": True}
+    if stock:
+        head, start, controller, daemon = text.rsplit(" ", 3)
+        result = _stock(head, previous_ms)
+        result["start_ms"] = _counter(start, 9_999_999_999_999)
+        result["gap"] |= result["start_ms"] != (previous_ms or 0)
+    else:
+        head, controller = text.rsplit(" ", 1)
+        result = _interval(head, previous_ms, 16)
+    if result["sample_ms"] is None or result["start_ms"] >= result["sample_ms"]:
+        raise ValueError("invalid tracking detail window")
+    window = result["sample_ms"] - result["start_ms"]
+    result["controllers"] = _detail(controller, window, False)
+    if stock:
+        result["slamd"] = _detail(daemon, window, True)
+    for key in ("controllers", "slamd") if stock else ("controllers",):
+        if result[key].get("epoch") == "reset" or result[key]["coverage"] != "observed":
+            result["gap"] = True
     return result
 
 

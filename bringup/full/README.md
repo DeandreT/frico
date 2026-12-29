@@ -247,6 +247,10 @@ Partial coverage retains usable evidence. Any unavailable window requires
 `--return-on-unavailable` to continue and leaves an incomplete result.
 A malformed reply, timeout or disconnect stops transfer before return.
 
+For [per-hand optical evidence](../root-status/README.md#controller-tracking-detail),
+add `--tracking-detail` to either of the following modes with the matching
+`tracking-detail` build. This changes only the request in the tracking slot.
+
 With a normal responder built with `tracking2`, add `--tracking2` to
 `--display --startup --tracking` to replace that request in the same slot.
 The `tracking N` line then reports [interval events](../root-status/README.md#tracking-intervals)

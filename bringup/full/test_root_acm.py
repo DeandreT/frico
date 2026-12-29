@@ -232,6 +232,12 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_stock_replaces_tracking_in_graphical_schedule(self) -> None:
         self.schedule(volume=True, paired=True, stock=True, psi=True)
 
+    def test_tracking_detail_in_basalt_schedule(self) -> None:
+        self.schedule(volume=True, paired=True, interval=True, psi=True, optical=True)
+
+    def test_tracking_detail_in_stock_schedule(self) -> None:
+        self.schedule(volume=True, paired=True, stock=True, psi=True, optical=True)
+
     def schedule(
         self,
         volume: bool,
@@ -239,6 +245,7 @@ class EarlyPlatformTests(RootAcmFixture):
         interval: bool = False,
         psi: bool = False,
         stock: bool = False,
+        optical: bool = False,
     ) -> None:
         (self.device / "devnum").write_text("17\n")
         combined = (interval or stock) and psi
@@ -256,6 +263,7 @@ class EarlyPlatformTests(RootAcmFixture):
             "--tracking",
             *(["--tracking2"] if interval else []),
             *(["--stock-tracking"] if stock else []),
+            *(["--tracking-detail"] if optical else []),
             "--steamvr",
             "--platform",
             "--sharp-panel",
@@ -320,6 +328,7 @@ class EarlyPlatformTests(RootAcmFixture):
                     if slot == 0:
                         if sample == 2:
                             answer(b"HANDS", b"unknown unknown", 1)
+                        hands = b" 10/sample/500/470/2/tracked/on/7/5/untracked/off/0/0"
                         if stock:
                             state = (
                                 "baseline"
@@ -334,14 +343,25 @@ class EarlyPlatformTests(RootAcmFixture):
                                 else "unknown unknown unknown unknown unknown"
                             )
                             answer(
-                                b"STOCK",
-                                f"{(start + 30) * 1000} completed running running running initialized {state} {detail} recent".encode(),
+                                b"STOCK2" if optical else b"STOCK",
+                                f"{(start + 30) * 1000} completed running running running initialized {state} {detail} recent".encode()
+                                + (
+                                    f" {start * 1000}".encode()
+                                    + hands
+                                    + b" 12/sample/219/9000/0/7/93/0/0"
+                                    if optical
+                                    else b""
+                                ),
                                 1,
                             )
                         elif interval:
                             lane = "gap/0" if combined and sample == 5 else "ok/0"
                             data = f"{start * 1000} {(start + 30) * 1000} {lane} ok/0".encode()
-                            answer(b"TRACKING2", data, 1)
+                            answer(
+                                b"TRACKING3" if optical else b"TRACKING2",
+                                data + (hands if optical else b""),
+                                1,
+                            )
                         else:
                             answer(b"TRACKING", b"550000 ok ok", 1)
                     if (sample, slot) == (2, 0):
