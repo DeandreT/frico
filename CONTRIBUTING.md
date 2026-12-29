@@ -25,6 +25,31 @@ Public GitHub issues and focused pull requests are the normal workflow for chang
 - **Optional online staging:** `make fetch-inputs` explicitly downloads pinned public FOSS archives over HTTPS into a new private directory outside the repository (use `--dry-run` to inspect plans offline).
 - **Hardware experiments:** Keep default tests offline. Run physical tests separately, manually or through automation, on a device you control. Coordinate access to a shared connection. Describe which operations queried the device, rebooted it or changed persistent state. Report the observed outcome, including refusals and unknowns. See [first probe](docs/first-device-procedure.md) and [boot and recovery choices](docs/pico4-stock-restore.md).
 
+### Portable CI
+
+[Portable CI](.github/workflows/ci.yml) runs on pull requests and pushes to
+`main`. To reproduce it on x86-64 Linux with GNU Make, mold, Rust nightly,
+cargo-nextest and the `uv` version in `pyproject.toml`, run:
+
+```bash
+uv sync --locked --only-group quality  # Python from .python-version
+source .venv/bin/activate
+cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
+cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
+make python-quality
+export RUSTFLAGS="-Zthreads=4 -C link-arg=-fuse-ld=mold"
+export RUST_TARGET_DIR="$(mktemp -d)"
+make test-rust test-bringup-rust
+cargo +nightly test --doc --workspace --locked --offline \
+  --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR"
+FRICO_RS_BIN="$RUST_TARGET_DIR/x86_64-unknown-linux-gnu/debug/frico-rs" \
+  python3 tools/frico_dev.py test --suite root --suite bringup-init
+```
+
+The host tests use generated inputs and reuse the workspace CLI. Run the wider
+offline suites separately for changes involving pinned ARM64 helpers, emulation
+or sandboxes. CI needs no staged vendor files or hardware.
+
 ### First-party source size
 
 When writing and reviewing changes, keep first-party source files, including

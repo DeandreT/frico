@@ -1,0 +1,52 @@
+name: Portable CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python and Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: pyproject.toml
+          enable-cache: false
+      - name: Prepare pinned Python and quality tools
+        run: |
+          uv sync --locked --only-group quality
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Check Python lock, lint, formatting and types
+        run: make python-quality
+
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: nextest@0.9.154
+      - name: Prepare host Rust dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
+          cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
+      - name: Test host workspace and diagnostic init
+        env:
+          RUSTFLAGS: -Zthreads=4 -C link-arg=-fuse-ld=mold
+          RUST_TARGET_DIR: ${{ runner.temp }}/frico-target
+        run: |
+          make test-rust
+          make test-bringup-rust
+          cargo +nightly test --doc --workspace --locked --offline \
+            --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR"
+      - name: Test Python adapters and generated diagnostic fixtures
+        env:
+          FRICO_RS_BIN: ${{ runner.temp }}/frico-target/x86_64-unknown-linux-gnu/debug/frico-rs
+        run: python3 tools/frico_dev.py test --suite root --suite bringup-init
