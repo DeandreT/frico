@@ -76,3 +76,82 @@ counted. Duplicate identities, an incomplete tail, unstable source or lost
 events prevent affected joins. Counts saturate at 255. The result preserves
 response order within each accepted segment without exposing header contents
 or converting client timestamps. It cannot establish elapsed time or causality.
+
+## Packaged waiter on the offline display seat
+
+Run the same unittest discovery above for generated records only. The steps
+below integrate a read-only observer into a separately prepared guest. Keep
+the output private. There is no service controller in the observer.
+
+1. Use the [Frame PAM seat](../../../../xr/driver/FRAME_KMS.md#connected-shutdown-under-the-frame-user-manager)
+   with the [first-image inputs](../../../../xr/driver/FRAME_KMS.md#localize-the-first-display-present).
+   Boot systemd on the read-only selected root with a fresh RAM upper and
+   empty home. Keep the fixed clock, EDID-less 4320×2160 virtio display,
+   no NIC or passthrough, active tty login, uinput and DRM seat access.
+   Verify authenticated Xvfb and release the DRM master probe. Supply the
+   traced ICD, PICO layer, idle sensor preload, SLAM off, package settings
+   and false motion control to the managed runtime. Check effective
+   environment and executable identities in the guest. Omit the direct
+   launcher, subreaper, extra OpenVR clients and manual audio activation.
+2. Keep the packaged selector, waiter, health hooks, restart policy and
+   90/20 s timeouts. Start the observer outside the unit before the seat
+   controller requests activation. The unit must be loaded and dead.
+   In the guest system context, with the display fixture marker already
+   present, pin the user manager PID for the private socket check:
+
+   ```sh
+   test -f /run/frico-display-guest
+   systemctl show user@1000.service -p MainPID --value > /run/manager.pid
+   ```
+
+3. Stage `guest.py`, `client_phase.py`, `selector.py`, `waiter.py` and
+   `observe_waiter.py` together in a read-only guest directory, alongside
+   `xr/driver/tests/frame_bootstrap.py` with that relative layout. From
+   that directory as the seat user, in a separate process:
+
+   ```sh
+   umask 077
+   arm=natural
+   timeout -k 3 150 python3 -IB -c \
+     'import runpy,sys; sys.path.insert(0, "."); runpy.run_module("observe_waiter",run_name="__main__")' \
+     "$arm" > "$XDG_RUNTIME_DIR/waiter.jsonl"
+   ```
+
+   Wait for `armed` before the ordinary start. The outer watchdog covers
+   bus authentication. The observer allows 140 guest seconds overall and
+   at most 40 after admission. A cutoff is incomplete evidence. A manager
+   `Result=timeout` is separate. Preserve the unit journal, health decision,
+   audio timing, server quit log, display trace and cgroup drain independently.
+
+4. In `natural`, leave the invocation alone through `trial.window` (a live
+   sample at least 15 s after admission), terminal state or cutoff. Record
+   any subsequent cleanup separately. For `requested`, use a fresh equivalent
+   boot. Immediately after nonzero `trial.admission`, the independent seat
+   controller can mark intent once, as the same user:
+
+   ```sh
+   python3 -IB -c 'import os,time,pathlib
+   p=pathlib.Path(os.environ["XDG_RUNTIME_DIR"])/"waiter-request"
+   q=p.with_suffix(".tmp")
+   q.write_text(str(time.monotonic_ns()//1000))
+   q.replace(p)'
+   ```
+
+   Only on the first `eligible` live sample within 15 s of admission should the controller separately
+   request the ordinary user unit stop. Record dispatch time and job result.
+   Reject loss or a generation change before dispatch. The marker records
+   intent only; `manager_stop` requires the actual selector slot. Automatic
+   cleanup can also execute that slot. Compare its timestamp with dispatch,
+   main exit and observed loss before attributing order.
+
+Each sample brackets the typed commands and process scan with invocation
+reads. Command arrays contain realtime/monotonic start, realtime/monotonic
+end (µs), PID, wait code and status. Zero-filled slots carry no exit result.
+Admission requires the first pair witnessed during launcher pre-start and
+the same live pair with the native waiter as running main. PID plus birth
+ticks and held pidfds track the observed processes. Loss times are upper
+bounds. `autonomous` records child loss sampled while still running before
+any observed stop or marked request. A missed transition stays unresolved.
+Keep changed invocations, evictions and partial evidence separate. No child
+wait status, waiter IPC connection or presentation success follows from
+liveness, a command exit or a clean manager shutdown.
