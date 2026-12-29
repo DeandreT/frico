@@ -70,12 +70,85 @@ class InstalledTrialFixture(RootAcmFixture):
 
 
 class InstalledTrialTests(InstalledTrialFixture):
+    def sharp_trial(self, suffix: bytes, *, returns: bool) -> None:
+        def peer(status: bytes) -> None:
+            self.status(status)
+            token = self.token(b"PANEL_ORDER")
+            for kind in (b"PANEL_REASON", b"PANEL"):
+                line = b"FRICO_OS_" + kind + b" " + token + b"\n"
+                self.assertEqual(self.read(len(line)), line)
+            self.reply(
+                b"FRICO_PANEL_V1 " + token + b" 200 203 1 unavailable ? ? ? ?" + suffix
+            )
+            if not returns:
+                return
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.assertNotIn(challenge, (status, token))
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
+            )
+            request = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+            self.assertEqual(self.read(len(request)), request)
+            self.link.unlink()
+
+        result = self.attach(
+            peer,
+            "--sharp-panel",
+            "--sharp-order",
+            "--return-on-unavailable",
+            "--reboot-bootloader",
+        )
+        self.assertEqual(result, 1)
+        self.assertEqual("root USB detached" in self.output.getvalue(), returns)
+
+    def test_sharp_order_legacy(self) -> None:
+        self.sharp_trial(b"", returns=True)
+        self.assertNotIn("journal_reason", self.output.getvalue())
+
+    def test_sharp_order_coarse(self) -> None:
+        self.sharp_trial(b" order", returns=True)
+        self.assertIn('"journal_reason": "order"', self.output.getvalue())
+
+    def test_sharp_order_return(self) -> None:
+        self.sharp_trial(b" receipt-future", returns=True)
+        self.assertIn("Incomplete observations: sharp-panel", self.errors.getvalue())
+        (line,) = (
+            s
+            for s in self.output.getvalue().splitlines()
+            if s.startswith("sharp-panel ")
+        )
+        self.assertEqual(
+            json.loads(line.removeprefix("sharp-panel ")),
+            {
+                "before_us": 200,
+                "after_us": 203,
+                "dsi_enabled": True,
+                "journal": "unavailable",
+                "journal_reason": "receipt-future",
+                "latest": dict.fromkeys(("prepare0", "prepare1", "wake0", "wake1")),
+            },
+        )
+
+    def test_sharp_order_requires_matching_client(self) -> None:
+        with (
+            patch.object(transfer.client, "panel_order", None),
+            patch.object(transfer, "_installed") as attach,
+        ):
+            with self.assertRaises(SystemExit):
+                transfer.main([*self.args, "--sharp-panel", "--sharp-order"])
+            attach.assert_not_called()
+
+    def test_sharp_order_malformed_blocks_return(self) -> None:
+        self.sharp_trial(b" guessed", returns=False)
+        self.assertIn("invalid panel journal reason", self.errors.getvalue())
+
     def test_invalid_options_before_open(self) -> None:
         with patch.object(transfer, "_installed") as attach:
             for extra in (
                 ["stream"],
                 ["stream", "pin"],
                 ["--feed-only"],
+                ["--sharp-order"],
                 ["--direct"],
                 ["--capture-ufs", "unused"],
                 ["--wait"],

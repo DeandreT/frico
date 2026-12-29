@@ -5,6 +5,19 @@ use std::{collections::BTreeMap, path::Path};
 
 const DEVICE: &str = "+mipi-dsi:ae94000.dsi.0";
 const PREFIX: &str = "panel-pico4-ls026b3sa ae94000.dsi.0: ";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Detail {
+    Legacy,
+    Reason,
+    Order,
+}
+
+const ORDER: [&str; 4] = [
+    "source-regression",
+    "receipt-regression",
+    "source-ahead",
+    "receipt-future",
+];
 const SELECT: &[&str] = &[
     "--quiet",
     "--no-pager",
@@ -158,8 +171,18 @@ fn history(data: &[u8], boot: &str, before: u64) -> Result<String, &'static str>
         {
             return Err("boottime");
         }
-        if source < previous.0 || receipt < previous.1 || source > receipt || receipt > before {
-            return Err("order");
+        // First rejected event in export order, then the original predicate order.
+        if source < previous.0 {
+            return Err(ORDER[0]);
+        }
+        if receipt < previous.1 {
+            return Err(ORDER[1]);
+        }
+        if source > receipt {
+            return Err(ORDER[2]);
+        }
+        if receipt > before {
+            return Err(ORDER[3]);
         }
         previous = (source, receipt);
         slots[slot] = format!("{source}/{receipt}/{result}");
@@ -179,7 +202,7 @@ fn now(clock: libc::clockid_t) -> Option<u64> {
     Some(ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000)
 }
 
-pub(super) fn snapshot(detail: bool) -> String {
+pub(super) fn snapshot(detail: Detail) -> String {
     let boot = display::read(Path::new("/proc/sys/kernel/random/boot_id"), 64)
         .map(|s| s.trim().replace('-', ""))
         .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -197,7 +220,7 @@ fn sample(
     drm: &Path,
     boot: Option<&str>,
     data: Result<&[u8], &'static str>,
-    detail: bool,
+    detail: Detail,
     mut clock: impl FnMut() -> Option<u64>,
 ) -> String {
     let path = display::dsi_path(drm, true);
@@ -219,7 +242,12 @@ fn sample(
         None => ("? ?".into(), Err("clock")),
     };
     let evidence = result.unwrap_or_else(|reason| {
-        if detail {
+        if detail != Detail::Legacy {
+            let reason = if detail == Detail::Reason && ORDER.contains(&reason) {
+                "order"
+            } else {
+                reason
+            };
             format!("unavailable ? ? ? ? {reason}")
         } else {
             "unavailable ? ? ? ?".into()

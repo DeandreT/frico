@@ -73,6 +73,9 @@ def _query(
     discover: bool = True,
     before_return: Callable[[], None] | None = None,
 ) -> str:
+    order = kind == b"PANEL_ORDER"
+    if order:
+        kind = b"PANEL"
     token = secrets.token_hex(8).encode("ascii")
     trial = kind == b"STATUS_BOOTLOADER"
     discovery = strict and discover and kind == b"STATUS" and not request_reboot
@@ -111,6 +114,8 @@ def _query(
                     # Legacy responders silently ignore this line. One send,
                     # one journal query and one reply under the same deadline.
                     request = b"\nFRICO_OS_PANEL_REASON " + token + request
+                    if order:
+                        request = b"\nFRICO_OS_PANEL_ORDER " + token + request
                 _send(fd, request, deadline)
                 retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
                 # Keep initial status discovery while the service starts.
@@ -440,7 +445,15 @@ class PanelSample(TypedDict):
 
 def panel(fd: int) -> PanelSample:
     """One independent sample. Never infer an absent event from a missing slot."""
-    data = _query(fd, 4.5, False, b"PANEL", strict=True)
+    return _panel(fd, False)
+
+
+def panel_order(fd: int) -> PanelSample:
+    return _panel(fd, True)
+
+
+def _panel(fd: int, order: bool) -> PanelSample:
+    data = _query(fd, 4.5, False, b"PANEL_ORDER" if order else b"PANEL", strict=True)
     fields = data.split(" ")
     if len(fields) not in (8, 9):
         raise ValueError("invalid panel response")
@@ -491,26 +504,17 @@ def panel(fd: int) -> PanelSample:
     )
     if len(fields) == 9:
         reason = fields[8]
+        allowed = {"boot", "clock", "spawn", "io", "exit124", "query", "size"}
+        allowed.update(
+            ("export", "duplicate", "identity", "message", "stamp", "boottime", "order")
+        )
+        if order:
+            allowed.update(("source-regression", "receipt-regression"))
+            allowed.update(("source-ahead", "receipt-future"))
         if (
             coverage != "unavailable"
             or (reason == "clock") != (before is None)
-            or reason
-            not in (
-                "boot",
-                "clock",
-                "spawn",
-                "io",
-                "exit124",
-                "query",
-                "size",
-                "export",
-                "duplicate",
-                "identity",
-                "message",
-                "stamp",
-                "boottime",
-                "order",
-            )
+            or reason not in allowed
         ):
             raise ValueError("invalid panel journal reason")
         sample["journal_reason"] = reason
@@ -1095,6 +1099,7 @@ if __name__ == "__main__":
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--display", action="store_true")
     parser.add_argument("--sharp-panel", action="store_true")
+    parser.add_argument("--sharp-order", action="store_true")
     parser.add_argument(
         "--startup",
         action="store_true",
@@ -1116,6 +1121,8 @@ if __name__ == "__main__":
     parser.add_argument("--dxvk", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
+    if args.sharp_order and not args.sharp_panel:
+        parser.error("--sharp-order requires --sharp-panel")
     if args.display and not HAS_OBSERVATIONS:
         parser.error("--display requires status_observations.py beside client.py")
     if args.startup and not args.display:
@@ -1142,7 +1149,8 @@ if __name__ == "__main__":
         if args.startup:
             print(json.dumps(startup(fd)), flush=True)
         if args.sharp_panel:
-            print(json.dumps(panel(fd)), flush=True)
+            sample = panel_order(fd) if args.sharp_order else panel(fd)
+            print(json.dumps(sample), flush=True)
         if args.power:
             print(json.dumps(power(fd)), flush=True)
         if args.services:

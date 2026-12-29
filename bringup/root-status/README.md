@@ -468,6 +468,22 @@ When present, `journal_reason` in the host JSON distinguishes:
 The reason describes the failed check only. All four history slots stay
 unknown. No journal text, subprocess diagnostics or device IDs are returned.
 
+For more detail use `client.panel_order(fd)` or `--sharp-panel --sharp-order`.
+In the same write the host prepends `FRICO_OS_PANEL_ORDER <id>` immediately
+before `FRICO_OS_PANEL_REASON <id>` and `FRICO_OS_PANEL <id>`. All three
+IDs must match. The extra prefix cancels a pending challenge, makes no
+query and has no reply. Older peers still return `order` or no reason.
+Only this opt-in replaces `order` on matched peers. The first rejected
+event in export order wins. For simultaneous failures use this precedence:
+
+1. `source-regression`: source precedes the previous event's source.
+2. `receipt-regression`: receipt precedes the previous event's receipt.
+3. `source-ahead`: source exceeds its own journal receipt timestamp.
+4. `receipt-future`: receipt exceeds the start of the DSI read.
+
+Equality passes. These comparisons identify a failed predicate, not its
+cause. In particular `source-ahead` does not prove a future event.
+
 [Journald](https://github.com/systemd/systemd/blob/v258/src/journal/journald-kmsg.c#L196-L285)
 preserves the printk stamp in `_SOURCE_MONOTONIC_TIMESTAMP` and may also
 label it `_SOURCE_BOOTTIME_TIMESTAMP`. `__MONOTONIC_TIMESTAMP` measures

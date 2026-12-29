@@ -59,6 +59,8 @@ def exercise_pty(trial: bool) -> None:
         b"",
         b"FRICO_OS_PANEL_REASON bbbbbbbbbbbbbbbb\n",
         b"FRICO_OS_PANEL_REASON aaaaaaaaaaaaaaaa\n\n",
+        b"FRICO_OS_PANEL_ORDER aaaaaaaaaaaaaaaa\n",
+        b"FRICO_OS_PANEL_ORDER bbbbbbbbbbbbbbbb\nFRICO_OS_PANEL_REASON bbbbbbbbbbbbbbbb\n",
     ):
         os.write(0, prefix + b"FRICO_OS_PANEL aaaaaaaaaaaaaaaa\n")
         reply = b""
@@ -68,6 +70,18 @@ def exercise_pty(trial: bool) -> None:
         assert (
             reply == b"FRICO_PANEL_V1 aaaaaaaaaaaaaaaa 200 203 0 unavailable ? ? ? ?\n"
         )
+    for prefix in (b"bbbbbbbbbbbbbbbb\n", b"aaaaaaaaaaaaaaaa\n\n"):
+        os.write(0, b"FRICO_OS_PANEL_ORDER " + prefix)
+        os.write(
+            0,
+            b"FRICO_OS_PANEL_REASON aaaaaaaaaaaaaaaa\nFRICO_OS_PANEL aaaaaaaaaaaaaaaa\n",
+        )
+        reply = b""
+        while b"\n" not in reply and len(reply) < 512:
+            assert select.select([0], [], [], 3)[0]
+            reply += os.read(0, 512)
+        assert b" 0 tail " in reply
+    assert client.panel_order(0)["journal_reason"] == "source-ahead"
     assert client.panel(0)["journal"] == "tail"
     assert client.platform(0)["first"] == {
         "monotonic_us": 88,
@@ -294,6 +308,11 @@ def exercise_trial(fd: int) -> None:
     os.write(fd, request)
     arm(a)
     assert client.panel(fd)["dsi_enabled"] is False
+    os.write(fd, request)
+    arm(a)
+    os.write(fd, b"FRICO_OS_PANEL_ORDER aaaaaaaaaaaaaaaa\n" + request)
+    arm(a)
+    assert client.panel_order(fd)["journal_reason"] == "source-ahead"
     os.write(fd, request)
     arm(a)
     assert client.power(fd)["fan_rpm"] == 5120
@@ -741,6 +760,37 @@ class ClientTests(unittest.TestCase):
                 b"\nFRICO_OS_PANEL_REASON aaaaaaaaaaaaaaaa\nFRICO_OS_PANEL aaaaaaaaaaaaaaaa\n",
             )
             self.assertTrue(os.get_blocking(host.fileno()))
+
+    def test_panel_order(self) -> None:
+        for reason in (
+            "source-regression",
+            "receipt-regression",
+            "source-ahead",
+            "receipt-future",
+            "order",
+            "",
+        ):
+            data = ("200 203 1 unavailable ? ? ? ? " + reason).rstrip()
+            with patch.object(client, "_query", return_value=data) as query:
+                sample = client.panel_order(7)
+                query.assert_called_once_with(
+                    7, 4.5, False, b"PANEL_ORDER", strict=True
+                )
+                self.assertEqual(sample.get("journal_reason"), reason or None)
+                self.assertEqual(list(sample["latest"].values()), [None] * 4)
+                if reason and reason != "order":
+                    with self.assertRaises(ValueError):
+                        client.panel(7)
+        for bad in (
+            "unavailable ? ? ? ? guessed",
+            "tail ? ? ? ? source-ahead",
+            "unavailable 1/2/read ? ? ? source-ahead",
+        ):
+            with (
+                patch.object(client, "_query", return_value="200 203 1 " + bad),
+                self.assertRaises(ValueError),
+            ):
+                client.panel_order(7)
 
     def test_panel_interval(self) -> None:
         def read(line: str) -> client.PanelSample:
