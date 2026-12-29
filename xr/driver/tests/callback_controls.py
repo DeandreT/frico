@@ -60,7 +60,8 @@ def callbacks(fault: str = "") -> bytes:
 class CallbackTest(unittest.TestCase):
     def trial(self, data: bytes) -> list[str]:
         with contextlib.redirect_stdout(io.StringIO()):
-            return score["score_streams"](io.BytesIO(data), 0, rates)
+            failures: list[str] = score["score_streams"](io.BytesIO(data), 0, rates)
+            return failures
 
     def test_asynchronous_motion(self) -> None:
         self.assertEqual(self.trial(callbacks()), [])

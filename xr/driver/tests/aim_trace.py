@@ -210,7 +210,9 @@ def report(
                 and events[j - 4][3][6] == 15
             )
             require(samples > 0 or streak >= 6)
-            require(last_update is not None and start + 10 * HZ <= a < start + 12 * HZ)
+            if last_update is None:
+                raise ValueError("inconsistent trace")
+            require(start + 10 * HZ <= a < start + 12 * HZ)
             pending = True
             samples += 1
             if crossed(start, a, b):

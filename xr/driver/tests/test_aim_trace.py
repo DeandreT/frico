@@ -66,7 +66,10 @@ class AimTraceTest(unittest.TestCase):
         self.assertFalse(t["crossed"](0, 11998 * MS, 11999 * MS))
 
         def gate(now: int, dual: int) -> list[str]:
-            return t["gates"](0, [0, 0, now * MS, dual * MS, now * MS, 1, 0, 0])
+            reasons: list[str] = t["gates"](
+                0, [0, 0, now * MS, dual * MS, now * MS, 1, 0, 0]
+            )
+            return reasons
 
         self.assertEqual(gate(11000, 10950), [])
         self.assertEqual(gate(11000, 10949), ["stale-dual"])

@@ -639,7 +639,8 @@ chroot() { "$python" -IB diagnose.py "$reader"; }
                 return {"score": lambda pid: aim(pid, self.home, self.run_dir)}
             if path == "/run/hand_score.py":
                 return {"score": lambda: score["score"](self.run_dir, self.home)}
-            return original(path)
+            namespace: dict[str, object] = original(path)
+            return namespace
 
         original = runpy.run_path
         closed = guest["score_closed"]

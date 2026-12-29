@@ -14,7 +14,8 @@ def provenance(
     events: Rows, recovery: Rows, dispatch: Rows, count: int
 ) -> dict[int, Observation]:
     check(len(events) == len(recovery), "recovery inventory")
-    commits, selected = {}, {}
+    commits = {}
+    selected: dict[int, int] = {}
     pending = [False, False]
     proven = [0, 0]
     anchors: list[dict[int, int]] = [{}, {}]
@@ -72,7 +73,7 @@ def classify(
     check(guarded == (-1 if stale else recovery), "guarded exposure")
     check(recorded == flags and callback >= request, "aim join")
     if guarded < 0:
-        check(handled and state & 6 == 4, "loss placement")
+        check(bool(handled) and state & 6 == 4, "loss placement")
         check(flags == (25 if state & 1 else 0), "loss flags")
         return "orientation-only" if flags else "handled-invalid"
     check(handled == (state & 3 == 3), "aim handling")
@@ -111,7 +112,7 @@ def controls() -> None:
     for locked in (5, 69):
         for age in (-1, 0, 25_000_000, 25_000_001):
             stale = age < 0 or age > 25_000_000
-            args = [
+            args = (
                 locked,
                 (-1, -1, 1, 0 if stale else 25),
                 100 + age,
@@ -119,13 +120,14 @@ def controls() -> None:
                 locked - stale,
                 0 if stale else 25,
                 101 + age,
-            ]
+            )
             assert classify(*args) == (
                 "handled-invalid" if stale else "orientation-only"
             )
-            for field, value in ((1, (-1, -1, 0, args[5])), (4, 7)):
-                changed = args.copy()
-                changed[field] = value
+            for field, changed in (
+                (1, (locked, (-1, -1, 0, args[5]), *args[2:])),
+                (4, (*args[:4], 7, *args[5:])),
+            ):
                 try:
                     classify(*changed)
                 except ValueError:

@@ -37,7 +37,12 @@ records = callback_records(text)
 assert records == raw[offset:]
 for stream in (records, records[:-1], records + records):
     result = subprocess.run(
-        ["./native", sys.argv[1], "callbacks"], input=packet + stream, capture_output=True
+        ["./native", sys.argv[1], "callbacks"],
+        input=packet + stream,
+        capture_output=True,
+        check=False,
     )
     assert result.returncode == (0 if stream == records else 1)
-print("Generated query and callback bridge passed; truncated and duplicated streams rejected")
+print(
+    "Generated query and callback bridge passed; truncated and duplicated streams rejected"
+)
