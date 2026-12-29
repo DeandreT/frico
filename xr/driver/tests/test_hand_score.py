@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 score = runpy.run_path(str(Path(__file__).with_name("hand_score.py")))
 guest = runpy.run_path(str(Path(__file__).with_name("hand_guest.py")))
@@ -21,6 +22,50 @@ def pose(degrees: float = 0, speed: float = 0) -> list[float]:
 
 
 class HandTest(unittest.TestCase):
+    def test_background_dispatch(self) -> None:
+        # Marker after sleep 149 is visible to the last poll; after 150 it
+        # reaches the ordinary log observer only. Never backdate the hit.
+        for early, arrival, polls, skip in (
+            (False, 0, 0, False),
+            (True, 0, 0, True),
+            (True, 149, 149, True),
+            (True, 150, 150, False),
+            (True, None, 150, False),
+            (False, None, 150, False),
+        ):
+            with self.subTest(early=early, arrival=arrival):
+                self.check_dispatch(early, arrival, polls, skip)
+
+    def check_dispatch(
+        self, early: bool, arrival: int | None, polls: int, skip: bool
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "server.log"
+            marker = b"Initializing Pulse Audio\n"
+            log.write_bytes(marker if arrival == 0 else b"Starting\n")
+            events = guest["ServerEvents"](log)
+            sleeps: list[float] = []
+
+            def sleep(seconds: float) -> None:
+                sleeps.append(seconds)
+                if len(sleeps) == arrival:
+                    with log.open("ab") as output:
+                        output.write(marker)
+
+            text = io.StringIO()
+            with (
+                contextlib.redirect_stdout(text),
+                patch("time.sleep", sleep),
+                patch("subprocess.Popen") as launch,
+            ):
+                client = guest["launch_client"](events, early)
+            self.assertIs(client, launch.return_value)
+            launch.assert_called_once_with(["/run/raw_hands"])
+            self.assertEqual(sleeps, [0.1] * polls + ([] if skip else [1]))
+            self.assertEqual("pulse-init" in events.seen, arrival is not None)
+            if early:
+                self.assertIn(f"skipped-delay {skip}", text.getvalue())
+
     def test_partial_and_missing_are_distinct(self) -> None:
         fields = " ".join(["0"] * 18)
         line = "100 200 1 2" + "".join(

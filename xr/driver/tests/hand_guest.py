@@ -256,6 +256,27 @@ def main() -> None:
         observe(children)
 
 
+def launch_client(events: ServerEvents, early: bool) -> subprocess.Popen[bytes]:
+    matched = False
+    for _ in range(150):
+        if (
+            events.log.exists()
+            and b"Initializing Pulse Audio" in events.log.read_bytes()
+        ):
+            matched = True
+            break
+        time.sleep(0.1)
+    # A line first seen here after the last sleep cannot change the poll result.
+    events.observe()
+    if not (early and matched):
+        time.sleep(1)
+    print("HANDS client-launch", time.monotonic_ns())
+    client = subprocess.Popen(["/run/raw_hands"])
+    if early:
+        print("HANDS early-background skipped-delay", matched)
+    return client
+
+
 def observe(children: list[subprocess.Popen[bytes]]) -> None:
     support = runpy.run_path("/run/pose_support.py")
     mapped, log = support["mapped"], support["LOG"]
@@ -276,14 +297,7 @@ def observe(children: list[subprocess.Popen[bytes]]) -> None:
             stderr=subprocess.STDOUT,
         )
     print("HANDS selector-started", time.monotonic_ns())
-    for _ in range(150):
-        if log.exists() and b"Initializing Pulse Audio" in log.read_bytes():
-            break
-        time.sleep(0.1)
-    events.observe()
-    time.sleep(1)
-    print("HANDS client-launch", time.monotonic_ns())
-    client = subprocess.Popen(["/run/raw_hands"])
+    client = launch_client(events, Path("/run/hand-early-background").is_file())
     runtime = "/opt/steamvr/bin/linuxarm64/"
     server_pid = None
     server_exe = client_exe = False
