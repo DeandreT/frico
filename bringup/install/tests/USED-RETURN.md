@@ -89,3 +89,42 @@ The harness substitutes regular-file identity checks for block operations,
 uses generated session material and assumes exclusive access, a surviving
 observer and independent restart. It tests no intermediate boot, storage
 flush guarantees, physical selection or Android behavior.
+
+## Cold restart after losing both processes
+
+Use the same offline helper, boot image tools and e2fsprogs as above.
+The `python3` on `PATH` must be Python 3.11+ with `cryptography` for
+the [backup host imports](../../ufs/README.md). The CLI quality lock
+does not supply it. Use Linux with procfs and a private temporary `WORK`.
+
+```bash
+python3 -B -c 'import cryptography'
+TMPDIR="$WORK" cargo +nightly nextest run --locked --offline \
+  --manifest-path bringup/install/Cargo.toml --target-dir "$WORK/native" \
+  --test return_order --run-ignored only --test-threads 1 \
+  -E 'test(=authenticated::cold::cold_restart)'
+```
+
+`restart/cold.rs` drops the setup rig before starting delivery. Separate
+files retain the host pins and a digest of the operation record. That
+record binds the generated targets, plans, final boot receipt, used state
+and surviving ranges. The test assumes exclusive custody of those files.
+It syncs the exclusion page and reads it back before replacing the header.
+At 8 MiB, after a transmitted chunk and a locally filled zero chunk, the
+receiver kills and reaps the feeder and kills itself with `SIGKILL`.
+
+A fresh test process checks for inherited fixture descriptors, rebuilds
+the inventory and accepts only this exact cut. Its new feeder rechecks
+the backup and measured pair. Replay starts at zero and skips the armed
+page. After sync and reopen, compare both sides of the page with the
+capture, including the last MiB. A damaged last byte must leave exclusion
+armed. Restore the original page last, sync, close and check all 65 MiB
+again in Rust and Python. Separate runs lose the verified reply or finish
+the acknowledgment. Only the latter produces a host data receipt.
+
+Boot stays read-only throughout return. The fixture records any request
+to open it for writing and checks its modification time and full context.
+This tests process death with the kernel and page cache alive. It assumes
+independent re-entry and models target identity with local file identities.
+It cannot establish power-loss durability, physical identity, boot selection,
+Android key availability or startup. Production #465 remains boot-only.
