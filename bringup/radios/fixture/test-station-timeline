@@ -24,8 +24,8 @@ def change(name, old, new):
     return "NameOwnerChanged", BUS, module["DAEMON"], [name, old, new]
 
 
-def job(result=None):
-    args = [98765, "/private/job", "wpa_supplicant.service"]
+def job(result=None, name="wpa_supplicant.service", key=98765):
+    args = [key, f"{module['MANAGER']}/job/{key}", name]
     if result is not None:
         args.append(result)
     return "JobRemoved" if result else "JobNew", OWNERS[SYSTEM], module["MANAGER"], args
@@ -63,7 +63,23 @@ class FakeBus:
         raise AssertionError
 
     def call(self, *args):
-        if args != (self.owners[NM], module["NETWORK"], NM, "GetDeviceByIpIface", "o", "wlan0"):
+        if args[2] == "org.freedesktop.DBus.Properties":
+            if args[0] != self.owners[SYSTEM] or args[3:] != (
+                "Get",
+                "v:s",
+                SYSTEM + ".Job",
+                "JobType",
+            ):
+                raise AssertionError
+            return ["stop"]
+        if args != (
+            self.owners[NM],
+            module["NETWORK"],
+            NM,
+            "GetDeviceByIpIface",
+            "o",
+            "wlan0",
+        ):
             raise AssertionError
         return [self.device]
 
@@ -96,13 +112,17 @@ class Timeline(unittest.TestCase):
             guard.start()
             self.addCleanup(guard.stop)
 
-    def collect(self, *buses, steps, rc=0, eof_on_gap=False):
+    def collect(self, *buses, steps, rc=0, eof_on_gap=False, eof=None):
         out = io.StringIO()
-        reads = iter([False] * steps + [True])
+        # Model elapsed dispatches independently of how often EOF is checked.
+        for bus in buses:
+            bus.next = Mock(wraps=bus.next)
 
         def ready(*args):
-            eof = eof_on_gap if args[-1] else next(reads)
-            return ([1] if eof else [], [], [])
+            closed = eof() if eof else sum(bus.next.call_count for bus in buses) >= steps
+            if args[-1]:
+                closed = eof_on_gap
+            return ([1] if closed else [], [], [])
 
         with patch("select.select", ready), redirect_stdout(out):
             self.assertEqual(run(Mock(side_effect=buses)), rc)
@@ -113,7 +133,13 @@ class Timeline(unittest.TestCase):
             args = call.args[0]
             self.assertEqual(
                 args[:5],
-                ["/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password", "show"],
+                [
+                    "/usr/bin/systemctl",
+                    "--system",
+                    "--no-pager",
+                    "--no-ask-password",
+                    "show",
+                ],
             )
             self.assertEqual(args[6:], list(module["UNITS"]))
         self.assertNotRegex(out.getvalue(), r"private|87134|98765|:1\.71|secret|wlan0")
@@ -142,7 +168,7 @@ class Timeline(unittest.TestCase):
     def test_replacement_disconnection_and_manager_rebind(self):
         rows = self.collect(
             FakeBus(change(WPA, OWNERS[WPA], ":1.717"), OSError()),
-            FakeBus(change(NM, OWNERS[NM], "")),
+            FakeBus(change(SYSTEM, OWNERS[SYSTEM], "")),
             FakeBus(job("timeout"), identity="other", owners={SYSTEM: OWNERS[SYSTEM]}),
             steps=4,
         )
@@ -161,6 +187,41 @@ class Timeline(unittest.TestCase):
         self.assertFalse(any("change" in r for r in rows))
         rows = self.collect(FakeBus(*([None] * 3000)), steps=3000, rc=1)
         self.assertEqual(rows[-1]["incomplete"], "limit")
+
+    def test_delayed_sample_closes_before_wait_or_rebind(self):
+        bus = FakeBus(device=None)
+        bus.call = Mock(return_value=[None])
+        closed = False
+
+        def delayed(*args, **kwargs):
+            nonlocal closed
+            self.clock += 3_000_000_000
+            closed = True
+            raise subprocess.TimeoutExpired("secret", 3)
+
+        self.run_command.side_effect = delayed
+        rows = self.collect(bus, steps=0, eof=lambda: closed)
+        self.assertEqual(rows[1]["services"], "timeout")
+        self.assertTrue(rows[-1]["closed"])
+        bus.next.assert_called_once_with(draining=True)
+        bus.call.assert_called_once()
+
+    def test_dispatch_closure_keeps_receipts_and_requires_idle_drain(self):
+        for first in (None, job()):
+            with self.subTest(first=first):
+                bus = FakeBus()
+                bus.call = Mock(return_value=[None])
+                bus.next = Mock(side_effect=[first, (), job("done"), None])
+                rows = self.collect(bus, steps=1)
+                self.assertEqual(
+                    [c.kwargs["draining"] for c in bus.next.call_args_list],
+                    [False, True, True, True],
+                )
+                bus.call.assert_called_once()
+                self.assertEqual(rows[-2]["paired"], first is not None)
+                if first:
+                    self.assertEqual(rows[-3]["operation"], "unknown")
+                self.assertTrue(rows[-1]["closed"])
 
     def test_closing_progress_and_local_disconnect_at_eof(self):
         for signal, gap in ((False, "not-ready"), (True, "local-disconnect")):
@@ -205,20 +266,132 @@ class Timeline(unittest.TestCase):
 
         new = "/private/replacement"
         replacement = "StateChanged", OWNERS[NM], new, [30, 20, 42]
-        rows = self.collect(
-            FakeBus(removed(new), STATE, removed(DEVICE)),
-            FakeBus(STATE, replacement, device=new),
-            steps=5,
-        )
+        bus = FakeBus(removed(new), STATE, removed(DEVICE), STATE, None, replacement)
+        bus.call = Mock(side_effect=[[DEVICE], [new]])
+        rows = self.collect(bus, steps=6)
         self.assertEqual([r["gap"] for r in rows if "gap" in r], ["device-removed"])
         self.assertEqual(
             [r["station"] for r in rows if "station" in r], [[30, 20, 2], [20, 30, 42]]
         )
-        self.assertEqual([r["bus"] for r in rows if "bus" in r], [1, 1])
+        self.assertEqual([r["bus"] for r in rows if "bus" in r], [1])
+        self.assertTrue(any(r.get("station_watch") for r in rows))
         self.assertEqual(sum("station_removed" in r for r in rows), 1)
         self.assertFalse(any("owner" in r for r in rows))
-        rows = self.collect(*(FakeBus(removed(DEVICE)) for _ in range(3)), steps=3, rc=1)
-        self.assertEqual(rows[-1]["incomplete"], "subscription")
+        rows = self.collect(FakeBus(removed(DEVICE), job(), job("done")), steps=3)
+        self.assertTrue(rows[-2]["paired"])
+        self.assertTrue(rows[-1]["closed"])
+
+    def test_override_versions_are_not_requests(self):
+        path = self.root / "etc/NetworkManager/conf.d/99-valve-wifi-backend.conf"
+        path.parent.mkdir(parents=True)
+        versions = {}
+
+        def read():
+            return module["override"](versions)
+
+        self.assertFalse(read()["present"])
+        template = "[connection]\nwifi.powersave=2\n[device]\nwifi.backend=iwd\n"
+        for version, value in enumerate(
+            (
+                template,
+                template,
+                template.replace("=2", "=3"),
+                template.replace("iwd", "wpa_supplicant"),
+            ),
+            1,
+        ):
+            temp = path.with_suffix(".new")
+            temp.write_text(value)
+            temp.replace(path)
+            row = read()
+            self.assertEqual(row, read())
+            self.assertEqual(row["generation"], version)
+            self.assertEqual(row["powersave"], 3 if version == 3 else 2)
+            self.assertEqual(row["backend"], "wpa_supplicant" if version == 4 else "iwd")
+            self.assertEqual(set(row), {"generation", "present", "powersave", "backend"})
+        for bad in (
+            "",
+            template * 2,
+            template.replace("2", "9"),
+            template.replace("iwd", "secret"),
+            "x" * 300,
+        ):
+            path.write_text(bad)
+            self.assertEqual((read()["backend"], read()["powersave"]), ("unknown", "unknown"))
+        path.unlink()
+        path.symlink_to("secret")
+        self.assertIsNone(read()["generation"])
+
+    def test_two_clean_cycles_and_station_loss_keep_jobs(self):
+        nm = "NetworkManager.service"
+        events = [("DeviceRemoved", OWNERS[NM], module["NETWORK"], [DEVICE])]
+        owner = OWNERS[NM]
+        for key in (10, 20):
+            new = f":1.{key}"
+            events.extend(
+                [
+                    job(None, nm, key),
+                    change(NM, owner, ""),
+                    job("done", nm, key),
+                    job(None, nm, key + 1),
+                    change(NM, "", new),
+                    job("done", nm, key + 1),
+                ]
+            )
+            owner = new
+        events.extend(
+            [
+                job(None, nm, 30),
+                job("done", nm, 30),
+                job(None, "iwd.service", 31),
+                job("done", "iwd.service", 31),
+            ]
+        )
+        bus = FakeBus(*events)
+        bus.call = Mock(
+            side_effect=[
+                [DEVICE],
+                ["stop"],
+                ["start"],
+                ["stop"],
+                ["start"],
+                ["reload"],
+                OSError(),
+            ]
+        )
+
+        def sample(*args, **kwargs):
+            n = self.run_command.call_count
+            start = 100 if n <= 3 else 200 if n <= 9 else 300
+            extra = ""
+            if n in (3, 9):
+                extra = f"ExecMainExitTimestampMonotonic={start + 50}\nExecMainCode=1\nActiveState=inactive\nSubState=dead\n"
+            block = reply(0 if extra else 87134, start, extra).replace("wpa_supplicant.service", nm)
+            return subprocess.CompletedProcess([], 0, block)
+
+        self.run_command.side_effect = sample
+        rows = self.collect(bus, steps=len(events))
+        self.assertEqual(
+            [r["operation"] for r in rows if "operation" in r],
+            ["stop", "start", "stop", "start", "reload", "unknown"],
+        )
+        self.assertEqual(sum(r.get("paired", False) for r in rows), 6)
+        self.assertEqual([r["scope"] for r in rows if "gap" in r], ["station"] * 5)
+        units = [r["services"]["nm"] for r in rows if "services" in r]
+        self.assertEqual({u["process"] for u in units}, {1, 2, 3, "none"})
+        self.assertEqual([u["exit_us"] for u in units if u["exit"] == ["exit", 0]], [150, 250])
+        self.assertFalse(any(set(r) & {"requester", "request", "active_backend"} for r in rows))
+
+    def test_delayed_or_missing_job(self):
+        bus = FakeBus(job(), job("done", key=2), job("done"), job(None, "other.service"))
+        bus.call = Mock(side_effect=[[DEVICE], ["secret"]])
+        rows = self.collect(bus, steps=4)
+        self.assertEqual([r["operation"] for r in rows if "operation" in r], ["unknown"])
+        self.assertEqual([r["paired"] for r in rows if "paired" in r], [False, True])
+        self.assertEqual(bus.call.call_count, 2)
+        watch = module["Watch"](FakeBus())
+        watch.baseline()
+        self.assertEqual(watch.event(*job(), draining=True)["operation"], "unknown")
 
     def test_due_sample_at_511_and_recovery_budget(self):
         for recovery in (False, True):
@@ -324,11 +497,12 @@ class Timeline(unittest.TestCase):
         with self.assertRaises(OSError):
             bus.call(":1.715", module["NETWORK"], NM, "GetDeviceByIpIface", "o", "wlan0")
         methods = [item.args[5] for item in lib.sd_bus_message_new_method_call.call_args_list]
-        self.assertEqual(methods, [b"AddMatch"] * 9 + [b"Subscribe", b"GetDeviceByIpIface"])
+        self.assertEqual(methods, [b"AddMatch"] * 13 + [b"Subscribe", b"GetDeviceByIpIface"])
         self.assertEqual(
-            [item.args[1] for item in lib.sd_bus_message_set_auto_start.call_args_list], [0] * 11
+            [item.args[1] for item in lib.sd_bus_message_set_auto_start.call_args_list],
+            [0] * 15,
         )
-        self.assertEqual(lib.sd_bus_message_unref.call_count, 22)
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 30)
         lib.sd_bus_is_ready.return_value = 1
         lib.sd_bus_process.side_effect = lambda ptr, out: setattr(out._obj, "value", 1) or 1
         lib.sd_bus_message_is_signal.side_effect = lambda m, iface, member: int(
@@ -341,7 +515,40 @@ class Timeline(unittest.TestCase):
             setattr(out._obj, "value", next(values)) or 1
         )
         self.assertEqual(bus.next(), STATE)
-        self.assertEqual(lib.sd_bus_message_unref.call_count, 23)
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 31)
+
+    def test_job_variant_is_bounded_and_nonactivating(self):
+        bus = module["Bus"].__new__(module["Bus"])
+        bus.ptr = c.c_void_p()
+        bus.lib = lib = Mock()
+        for method in ("new_method_call", "set_auto_start", "append_basic"):
+            getattr(lib, "sd_bus_message_" + method).return_value = 0
+        lib.sd_bus_call.return_value = 0
+        lib.sd_bus_message_enter_container.side_effect = [1, 0]
+        lib.sd_bus_message_read_basic.side_effect = lambda m, kind, out: (
+            setattr(out._obj, "value", b"restart") or 1
+        )
+        watch = module["Watch"](bus)
+        watch.owners = OWNERS.copy()
+        self.assertEqual(watch.event(*job())["operation"], "restart")
+        self.assertEqual(watch.event(*job(key=2))["operation"], "unknown")
+        self.assertEqual(lib.sd_bus_call.call_args.args[2].value, 200_000)
+        self.assertEqual(lib.sd_bus_message_set_auto_start.call_args.args[1], 0)
+        self.assertEqual(lib.sd_bus_message_unref.call_count, 4)
+
+    def test_missing_optional_unit_preserves_other_lifetimes(self):
+        blocks = [
+            reply().replace("wpa_supplicant.service", name)
+            for name in module["UNITS"]
+            if name != "iwd.service"
+        ]
+        blocks.append("Id=iwd.service\nLoadState=not-found\n")
+        self.run_command.return_value = subprocess.CompletedProcess([], 4, "\n".join(blocks))
+        rows = self.collect(FakeBus(None), steps=1)
+        units = rows[1]["services"]
+        self.assertEqual(units["iwd"], {"load": "not-found"})
+        for name in ("nm", "wpa", "steamos"):
+            self.assertEqual(units[name]["process"], 1)
 
     def test_radio_and_pressure(self):
         radio = module["radio"]
