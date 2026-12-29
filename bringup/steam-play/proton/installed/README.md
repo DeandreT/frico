@@ -112,7 +112,7 @@ argument-count heuristic or retry.
 
 The export instruments a separate copy of the pinned host client. Each
 30-second STATUS exchange (admission and normal reboot) reports no data,
-unmatched bytes or a matching challenge, plus any write timeout. A challenge
+unmatched bytes or a matching challenge, plus any write timeout or write error. A challenge
 alone does not establish that the reboot command was sent or acted on.
 Keep the first error even if the final request also fails.
 
@@ -120,7 +120,9 @@ Only the disposable offline `-no-reboot` comparison arms the [#805](https://gith
 guest handler. A rejected or expired 300-second gate exits 78 before the
 observer starts. Its failure unit checks the monitored service, exit and
 virtual machine identity before requesting normal systemd reboot. Once the
-host observes gate failure it skips further serial queries. This path cannot
+host observes gate failure it skips further serial queries and checks for
+rejection before each write, including retries and the reboot command.
+It cannot retract a write already in progress. This path cannot
 earn a successful comparison or replace the serial challenge.
 
 Placement after stock home creation and before sessions has 300 guest

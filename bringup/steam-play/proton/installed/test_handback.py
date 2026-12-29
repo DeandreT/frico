@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Generated serial and guest-manager controls. Never run a unit action."""
 from contextlib import redirect_stdout
+import errno
 import io
 import os
 from pathlib import Path
@@ -25,6 +26,21 @@ class Handback(unittest.TestCase):
         original = termios.tcgetattr(slave)
         now = 0
         requests = []
+        marks = []
+        fault = OSError(errno.EIO, "PRIVATE")
+        write_bytes = os.write
+        read_bytes = os.read
+
+        def receive(fd, size):
+            if fd == slave and case == "read-error":
+                raise fault
+            return read_bytes(fd, size)
+
+        def send(fd, data):
+            if fd == slave and (case == "write-error" or (case == "final-error" and requests)):
+                raise fault
+            return write_bytes(fd, data)
+
         ready = select.select
         token = b"0123456789abcdef"
         status = b"\nFRICO_OS_STATUS " + token + b"\n"
@@ -33,6 +49,8 @@ class Handback(unittest.TestCase):
         def wait(read, write, error, timeout):
             nonlocal now
             if write:
+                if case == "reject-final" and requests:
+                    marks.append("gate-failed")
                 if case == "blocked" or (case == "final-write" and requests):
                     now += timeout
                     return [], [], []
@@ -44,6 +62,10 @@ class Handback(unittest.TestCase):
                 return [], [], []
             self.assertTrue(ready([master], [], [], 1)[0])
             requests.append(os.read(master, 512))
+            if case == "reject-retry":
+                marks.append("gate-failed")
+                now += timeout
+                return [], [], []
             if len(requests) == 1 and case != "silent":
                 answer = (b"FRICO_OS_V1 ffffffffffffffff pid1=systemd state=running\nPRIVATE"
                           if case == "noise" else
@@ -55,34 +77,50 @@ class Handback(unittest.TestCase):
 
         query = host.client.status if phase == "status" else host.client.reboot
         with (patch.object(host.client, "time", monotonic=lambda: now),
+              patch.object(os, "read", receive),
+              patch.object(os, "write", send),
               patch.object(host.client, "select", select=wait),
               patch.object(host.client.secrets, "token_hex", return_value=token.decode()),
               redirect_stdout(io.StringIO()) as output):
             if case == "ok":
-                self.assertEqual(host.handshake(slave, phase, query), "degraded")
+                self.assertEqual(host.handshake(slave, phase, query, marks), "degraded")
+            elif case.startswith("reject-"):
+                with self.assertRaisesRegex(RuntimeError, "gate rejected"):
+                    host.handshake(slave, phase, query, marks)
+            elif case.endswith("-error"):
+                with self.assertRaises(OSError) as raised:
+                    host.handshake(slave, phase, query, marks)
+                self.assertIs(raised.exception, fault)
+                self.assertEqual(raised.exception.errno, errno.EIO)
             else:
                 with self.assertRaises(TimeoutError):
-                    host.handshake(slave, phase, query)
+                    host.handshake(slave, phase, query, marks)
         self.assertEqual(termios.tcgetattr(slave), original)
         self.assertTrue(os.get_blocking(slave))
-        self.assertEqual(now, 0 if case == "ok" else 30)
-        count = {"silent": 30, "noise": 30, "blocked": 0}.get(case, 1)
+        self.assertEqual(now, {"silent": 30, "noise": 30, "blocked": 30, "final-write": 30,
+                               "reject-retry": 1}.get(case, 0))
+        count = {"silent": 30, "noise": 30, "blocked": 0, "write-error": 0}.get(case, 1)
         self.assertEqual(requests, [status] * count)
         if phase == "reboot" and case == "ok":
             self.assertTrue(ready([master], [], [], 1)[0])
             self.assertEqual(os.read(master, 512), reboot)
         self.assertFalse(ready([master], [], [], 0)[0])
         received = {"noise": "unmatched", "ok": "challenge",
-                    "final-write": "challenge"}.get(case, "no-data")
+                    "final-write": "challenge", "reject-final": "challenge",
+                    "final-error": "challenge"}.get(case, "no-data")
         write = "write-timeout" if case in ("blocked", "final-write") else "-"
+        if case in ("write-error", "final-error"):
+            write = "write-error"
         self.assertEqual(output.getvalue(), f"handshake {phase} {received} {write}\n")
 
     def test_pty(self):
         for phase in ("status", "reboot"):
-            for case in ("ok", "silent", "noise", "blocked"):
+            for case in ("ok", "silent", "noise", "blocked", "reject-retry", "write-error", "read-error"):
                 with self.subTest(phase=phase, case=case):
                     self.exchange(phase, case)
         self.exchange("reboot", "final-write")
+        self.exchange("reboot", "reject-final")
+        self.exchange("reboot", "final-error")
 
     def test_worker(self):
         for reject in (False, True):
@@ -92,7 +130,7 @@ class Handback(unittest.TestCase):
 
             def query(fd, *, timeout, evidence):
                 calls.append(timeout)
-                evidence.add("challenge")
+                evidence.received = "challenge"
 
             def ack(data):
                 self.assertEqual(data, b"SEAT_LOGIN_OK\n")
@@ -102,7 +140,7 @@ class Handback(unittest.TestCase):
 
             vm.stdin.write.side_effect = ack
             with (patch.object(host.client, "status", query),
-                  patch.object(host.client, "login", side_effect=lambda fd, timeout: calls.append(timeout)),
+                  patch.object(host.client, "login", side_effect=lambda fd, timeout, evidence: calls.append(timeout)),
                   patch.object(host.client, "reboot", query),
                   patch.object(host, "sleep", side_effect=calls.append),
                   redirect_stdout(io.StringIO())):

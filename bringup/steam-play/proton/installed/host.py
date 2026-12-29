@@ -39,18 +39,31 @@ def graphical_command(fd):
     return args
 
 
-def handshake(fd, phase, query):
-    evidence = set()
+class Exchange:
+    def __init__(self, marks):
+        self.marks = marks
+        self.received = "no-data"
+        self.failure = "-"
+
+    def write(self, fd, data):
+        if "gate-failed" in self.marks:
+            raise RuntimeError("login gate rejected")
+        try:
+            return os.write(fd, data)
+        except OSError:
+            self.failure = "write-error"
+            raise
+
+
+def handshake(fd, phase, query, marks):
+    evidence = Exchange(marks)
     try:
         return query(fd, timeout=30, evidence=evidence)
     except client.WriteTimeout:
-        evidence.add("write-timeout")
+        evidence.failure = "write-timeout"
         raise
     finally:
-        received = ("challenge" if "challenge" in evidence else
-                    "unmatched" if "data" in evidence else "no-data")
-        print("handshake", phase, received,
-              "write-timeout" if "write-timeout" in evidence else "-", flush=True)
+        print("handshake", phase, evidence.received, evidence.failure, flush=True)
 
 
 def serial(vm, path, observe, finish, reserve, marks):
@@ -65,18 +78,18 @@ def serial(vm, path, observe, finish, reserve, marks):
             if finish.is_set():
                 return
             phase = "status"
-            handshake(fd, phase, client.status)
+            handshake(fd, phase, client.status, marks)
             if "gate-failed" in marks:
                 return
             phase = "login-1"
-            client.login(fd, timeout=40)
+            client.login(fd, timeout=40, evidence=Exchange(marks))
             if "gate-failed" in marks:
                 return
             sleep(30)
             if "gate-failed" in marks:
                 return
             phase = "login-2"
-            client.login(fd, timeout=40)
+            client.login(fd, timeout=40, evidence=Exchange(marks))
             phase = "console"
             if not finish.is_set() and monotonic() < reserve:
                 vm.stdin.write(b"SEAT_LOGIN_OK\n")
@@ -87,7 +100,7 @@ def serial(vm, path, observe, finish, reserve, marks):
             if "gate-failed" in marks:
                 return
             phase = "final-login"
-            client.login(fd, timeout=30)
+            client.login(fd, timeout=30, evidence=Exchange(marks))
             marks.append("final-login")
         except Exception as exc:
             failed = True
@@ -96,7 +109,7 @@ def serial(vm, path, observe, finish, reserve, marks):
         finally:
             if "gate-failed" not in marks:
                 try:
-                    handshake(fd, "reboot", client.reboot)
+                    handshake(fd, "reboot", client.reboot, marks)
                 except Exception as exc:
                     early.failure("reboot", exc)
                     if not failed:

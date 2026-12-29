@@ -23,14 +23,25 @@ def diagnostic_client(data):
         ("            data = os.read(fd, 512)\n",
          "            data = os.read(fd, 512)\n"
          "            if data and evidence is not None:\n"
-         "                evidence.add('data')\n"),
+         "                evidence.received = 'unmatched'\n"),
         ("                        if request_reboot:\n",
          "                        if evidence is not None:\n"
-         "                            evidence.add('challenge')\n"
+         "                            evidence.received = 'challenge'\n"
          "                        if request_reboot:\n"),
         ('raise TimeoutError("Phoenix write timed out")',
          'raise WriteTimeout("Phoenix write timed out")'),
-        ("def _send(", "class WriteTimeout(TimeoutError):\n    pass\n\n\ndef _send("),
+        ("def _send(fd: int, data: bytes, deadline: float)",
+         "class WriteTimeout(TimeoutError):\n    pass\n\n\n"
+         "def _send(fd: int, data: bytes, deadline: float, evidence)"),
+        ('+ kind + b" " + token + b"\\n", deadline)',
+         '+ kind + b" " + token + b"\\n", deadline, evidence)'),
+        ('command + token + b"\\n", deadline)', 'command + token + b"\\n", deadline, evidence)'),
+        ("written = os.write(fd, data)",
+         "written = os.write(fd, data) if evidence is None else evidence.write(fd, data)"),
+        ("def login(fd: int, timeout: float = 30, *, strict: bool = False)",
+         "def login(fd: int, timeout: float = 30, *, strict: bool = False, evidence=None)"),
+        ('_query(fd, timeout, False, b"LOGIN", strict=strict)',
+         '_query(fd, timeout, False, b"LOGIN", strict=strict, evidence=evidence)'),
         ("def status(fd: int, timeout: float = 120, *, strict: bool = False)",
          "def status(fd: int, timeout: float = 120, *, strict: bool = False, evidence=None)"),
         ("return _query(fd, timeout, False, strict=strict)",
