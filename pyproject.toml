@@ -158,7 +158,7 @@ roots = ["bringup/image", "src", "."]
 
 [tool.frico.python-quality.groups.bringup-install]
 include = ["bringup/install/**/*.py"]
-roots = ["bringup/install", "bringup/ufs", "bringup/full", "vm", "native/src", "board", "system/src", "src"]
+roots = ["bringup/install", "bringup/ufs", "bringup/full", "bringup/full/release-fixture/usr/lib/frico", "vm", "native/src", "board", "system/src", "src"]
 
 [tool.frico.python-quality.groups.bringup-init]
 include = ["bringup/init/**/*.py"]
