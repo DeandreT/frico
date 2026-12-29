@@ -49,6 +49,22 @@ launchers need execute bits. The two library trees, `vendor/dsp/cdsp`,
 The merged Frame root has a writable upper layer; a lower directory alone
 does not enforce read-only access. Keep writable state outside this tree.
 
+## Optional offline overlay
+
+After a successful join, `stock_overlay.py` accepts the same inputs and
+two private stdin lines. Require `--baseline` and add `--output` with a
+fresh absolute name under your own private 0700 directory outside all
+input stages. Keep the producer's sibling manifest at 0600. The preparer
+rechecks the join, omits the nine shared files, and installs the public
+shim at both paths as independent regular files. It publishes the complete
+tree without replacing an existing destination.
+
+For a separately authorized trial, pair the original `--firmware` with
+this single `--overlay` directory. Keep the other overlays and masks.
+Do not pass the parent, the manifest or either source overlay. Protect
+the result like the private stage and retire it when the trial consumer
+releases it. Preparation adds no enablement links or session settings.
+
 ## Temporary trial contract (inactive)
 
 Use a separate trial image/profile with no persistent enablement. The

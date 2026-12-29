@@ -11,12 +11,13 @@ from unittest.mock import patch
 import stock_join as join
 
 
-class Join(unittest.TestCase):
+class JoinFixture(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name).resolve() / "root"
-        self.base = self.root.parent / "base"
+        self.work = Path(scratch.name).resolve()
+        self.root = self.work / "stage/root"
+        self.base = self.work / "base"
         names = [
             join.FW + "cdsp.mdt",
             *(join.FW + f"cdsp.b{i:02}" for i in range(10)),
@@ -75,8 +76,11 @@ class Join(unittest.TestCase):
             {"schema": "frico.stock_tracker.v1", "build": "b10102", "files": rows}
         ).encode()
         (self.root.parent / "manifest.json").write_bytes(manifest)
+        (self.root.parent / "manifest.json").chmod(0o600)
         self.pin = hashlib.sha256(manifest).hexdigest()
 
+
+class Join(JoinFixture):
     def test_baseline(self) -> None:
         files = join.inventory(self.root, self.pin)
         names = ["cdsp.mdt", *(f"cdsp.b{i:02}" for i in range(8))]
