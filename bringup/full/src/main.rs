@@ -3,6 +3,17 @@
 pub(crate) mod battery;
 #[cfg(feature = "installed-trial")]
 mod installed_trial;
+#[cfg(feature = "permanent-return")]
+mod permanent;
+#[cfg(all(
+    feature = "permanent-return",
+    any(
+        feature = "installed-trial",
+        feature = "trial-stream-return",
+        feature = "display-test"
+    )
+))]
+compile_error!("permanent-return excludes trial and display profiles");
 mod state_spec;
 mod storage;
 pub(crate) mod transport;
@@ -195,11 +206,23 @@ fn installed_cooling(sys: &'static Path, node: &'static Path) -> io::Result<Work
 fn installed_root(
     supply: &'static Path,
     cooling: impl FnOnce() -> io::Result<Worker>,
+    #[cfg(feature = "permanent-return")] confirm: impl FnOnce() -> Option<permanent::Request>,
     open: impl FnOnce() -> io::Result<String>,
 ) -> io::Result<(String, battery::Monitor, Option<Worker>)> {
     // Discovery and first-boot verity construction can both block PID 1.
     let monitor = battery::Monitor::try_start(supply)?;
     let fan = cooling().ok();
+    #[cfg(feature = "permanent-return")]
+    if let Some(request) = confirm() {
+        // Join in handoff order. An emergency callback never returns.
+        if let Some(worker) = fan {
+            worker
+                .stop()
+                .map_err(|_| io::Error::other("cooling worker failed"))?;
+        }
+        battery::finish(Some(monitor));
+        return Err(request());
+    }
     Ok((open()?, monitor, fan))
 }
 
@@ -244,6 +267,15 @@ fn boot() -> io::Result<()> {
         "root size",
     )?;
     let persistent = std::path::Path::new("/state.spec").try_exists()?;
+    #[cfg(feature = "permanent-return")]
+    require(
+        persistent
+            && fs::read("/permanent-return.spec")? == permanent::MARKER
+            && state_spec::parse(&fs::read("/state.spec")?)?
+                .prefix
+                .is_some(),
+        "permanent return requires guarded installed profile",
+    )?;
     #[cfg(feature = "installed-trial")]
     require(persistent, "installed trial requires paired state")?;
     #[cfg(feature = "installed-trial")]
@@ -254,21 +286,33 @@ fn boot() -> io::Result<()> {
     let root = if persistent {
         require(kind == "btrfs", "persistent root format")?;
         let cooling = || installed_cooling(Path::new("/sys"), Path::new("/dev/ttyHS1"));
-        let (root, guard, worker) = installed_root(supply, cooling, || {
-            let state = fs::read_to_string("/state.spec")?;
-            #[cfg(feature = "installed-trial")]
-            installed_trial::admit(
-                &state,
-                &fs::read("/installed-trial.spec")?,
-                &fs::read("/sys/firmware/devicetree/base/compatible")?,
-            )?;
-            let root = storage::open(&state, length)?;
-            #[cfg(feature = "installed-trial")]
-            {
-                admitted = state;
-            }
-            Ok(root)
-        })?;
+        let (root, guard, worker) = installed_root(
+            supply,
+            cooling,
+            #[cfg(feature = "permanent-return")]
+            || {
+                permanent::checkpoint(
+                    Path::new("/sys/class/leds/rgb:status"),
+                    permanent_allowed,
+                    restart_bootloader,
+                )
+            },
+            || {
+                let state = fs::read_to_string("/state.spec")?;
+                #[cfg(feature = "installed-trial")]
+                installed_trial::admit(
+                    &state,
+                    &fs::read("/installed-trial.spec")?,
+                    &fs::read("/sys/firmware/devicetree/base/compatible")?,
+                )?;
+                let root = storage::open(&state, length)?;
+                #[cfg(feature = "installed-trial")]
+                {
+                    admitted = state;
+                }
+                Ok(root)
+            },
+        )?;
         monitor = Some(guard);
         fan = worker;
         root
@@ -383,6 +427,45 @@ fn boot() -> io::Result<()> {
         .exec())
 }
 
+#[cfg(feature = "permanent-return")]
+fn normal_mode(args: &str) -> bool {
+    !args.split_ascii_whitespace().any(|word| {
+        let value = word
+            .rsplit('=')
+            .next()
+            .unwrap_or_default()
+            .trim_matches(['"', '\'']);
+        value.eq_ignore_ascii_case("charger")
+    })
+}
+
+#[cfg(feature = "permanent-return")]
+fn permanent_allowed() -> bool {
+    phoenix_return_supported()
+        && fs::read_to_string("/proc/cmdline").is_ok_and(|s| normal_mode(&s))
+        && match fs::read_to_string("/proc/bootconfig") {
+            Ok(s) => normal_mode(&s),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
+}
+
+#[cfg(feature = "permanent-return")]
+fn restart_bootloader(destination: &std::ffi::CStr) -> io::Error {
+    assert_eq!(destination, c"bootloader");
+    #[cfg(not(test))]
+    // SAFETY: PID 1, fixed Linux ABI and NUL-terminated destination.
+    unsafe {
+        libc::syscall(
+            libc::SYS_reboot,
+            libc::LINUX_REBOOT_MAGIC1,
+            libc::LINUX_REBOOT_MAGIC2,
+            libc::LINUX_REBOOT_CMD_RESTART2,
+            destination.as_ptr(),
+        );
+    }
+    io::Error::last_os_error()
+}
+
 fn main() {
     assert_eq!(std::process::id(), 1, "initramfs PID 1 only");
     power_off(boot());
@@ -409,6 +492,13 @@ pub(crate) use installed_tests::power_off;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "permanent-return")]
+    #[test]
+    fn charger_is_ineligible() {
+        assert!(!super::normal_mode("quiet androidboot.mode=charger foo"));
+        assert!(!super::normal_mode("androidboot.mode = \"charger\"\n"));
+        assert!(super::normal_mode("androidboot.mode=normal"));
+    }
     #[cfg(feature = "display-test")]
     #[test]
     fn display_marker_only_for_explicit_volatile_target() {

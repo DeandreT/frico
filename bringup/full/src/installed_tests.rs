@@ -57,6 +57,8 @@ fn handover(supply: &'static Path) {
     let (_, monitor, worker) = installed_root(
         supply,
         || installed_cooling(Path::new("sys"), node),
+        #[cfg(feature = "permanent-return")]
+        || None,
         || {
             assert_eq!(ready(350), 0, "issued a command on the wrong board");
             fs::write(dt, b"pico,phoenix\0qcom,sm8250\0").unwrap();
@@ -110,18 +112,30 @@ fn installed_monitor() {
             assert_ne!(case, "early", "started cooling before initial check");
             Err(io::ErrorKind::WouldBlock.into())
         };
-        let result = installed_root(supply, unavailable, || {
-            assert_ne!(case, "early", "opened storage before initial check");
-            if case == "blocked" {
-                fs::write(supply.join("temp"), "591").unwrap();
-                thread::sleep(Duration::from_secs(12));
-                panic!("missed emergency during storage preparation");
-            }
-            if case == "error" {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok("root".into())
-        });
+        let result = installed_root(
+            supply,
+            unavailable,
+            #[cfg(feature = "permanent-return")]
+            || {
+                if case == "confirmed-hot" {
+                    fs::write(supply.join("temp"), "591").unwrap();
+                    return Some(Box::new(|| panic!("restarted during emergency")));
+                }
+                None
+            },
+            || {
+                assert_ne!(case, "early", "opened storage before initial check");
+                if case == "blocked" {
+                    fs::write(supply.join("temp"), "591").unwrap();
+                    thread::sleep(Duration::from_secs(12));
+                    panic!("missed emergency during storage preparation");
+                }
+                if case == "error" {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Ok("root".into())
+            },
+        );
         if case == "error" {
             assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
             return;
@@ -137,6 +151,8 @@ fn installed_monitor() {
     }
     let dir = env::temp_dir().join(format!("frico-battery-{}", process::id()));
     for (case, reason) in [
+        #[cfg(feature = "permanent-return")]
+        ("confirmed-hot", "battery above 59 C"),
         ("early", "empty battery"),
         ("blocked", "battery above 59 C"),
         ("handoff", "empty battery"),
