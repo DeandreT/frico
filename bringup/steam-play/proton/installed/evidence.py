@@ -2,6 +2,7 @@
 """Only derived evidence leaves the disposable guest."""
 
 from collections.abc import Iterable, Mapping
+import io
 from pathlib import Path
 import re
 
@@ -52,6 +53,84 @@ _SPECIAL = {"ENTRY-RETURN": "S", "SEAT-RETURN": "S", "WRAPPER-EXIT": "T"}
 STAGE_PATTERN = " ".join(
     rf"(?:{_STATUS}|[?!{_SPECIAL.get(key, '')}])" for key in RETURNS
 ).encode()
+
+# Milliseconds avoid rounding a second time when the host subtracts the stamps.
+_TIME = rb"(?:0|[1-9][0-9]{0,14}|[?!*~])"
+VERIFY_PATTERN = rb"[CT] " + _TIME + rb" " + _TIME + rb" [YN?!*~] [YN?!*~]"
+VERIFY_LABELS = {
+    "?": "unknown",
+    "!": "malformed",
+    "*": "ambiguous",
+    "~": "truncated",
+    "Y": "attempted",
+    "N": "absent",
+}
+_COMMAND = "pressure-vessel/bin/pv-verify"
+_SEND = re.compile(r"timeout: sending signal (TERM|KILL) to command '([^'\n]+)'\n")
+
+
+def verifier_summary(text: str, expired: bool) -> str:
+    """Only a complete, ordered verifier interval can establish absence."""
+    stamps: dict[str, str] = {}
+    signals: dict[str, str] = {}
+    conflict = False
+    truncated = expired or bool(text and not text.endswith("\n"))
+    for line in io.StringIO(text):
+        for key, suffix in (("VERIFY-START", ""), ("VERIFY-RETURN", " " + _STATUS)):
+            if key not in line:
+                continue
+            match = re.fullmatch(
+                rf"([0-9]{{1,12}})\.([0-9]{{1,3}}) {key}{suffix}\n", line
+            )
+            value = "!" if line.endswith("\n") else "~"
+            if match:
+                value = str(int(match[1] + match[2].ljust(3, "0")))
+            if key == "VERIFY-START" and "VERIFY-RETURN" in stamps:
+                value = "*"
+            stamps[key] = "*" if key in stamps else value
+
+        if "timeout:" not in line or _COMMAND not in line:
+            continue
+        match = _SEND.fullmatch(line)
+        if match:
+            if match[2] != _COMMAND:
+                continue
+            name = match[1]
+            if (
+                not stamps.get("VERIFY-START", "").isdigit()
+                or "VERIFY-RETURN" in stamps
+            ):
+                conflict = True
+            if name == "TERM" and "KILL" in signals:
+                conflict = True
+            signals[name] = "*" if name in signals else "Y"
+        else:
+            for name in ("TERM", "KILL"):
+                if name in line or ("TERM" not in line and "KILL" not in line):
+                    signals[name] = (
+                        "*"
+                        if name in signals
+                        else ("!" if line.endswith("\n") else "~")
+                    )
+
+    missing = "~" if truncated else "?"
+    start = stamps.get("VERIFY-START", missing)
+    end = stamps.get("VERIFY-RETURN", missing)
+    paired = start.isdigit() and end.isdigit()
+    if paired and int(start) > int(end):
+        end = "*"
+    if conflict or "*" in (start, end):
+        signals = {"TERM": "*", "KILL": "*"}
+    default = "N" if paired and not truncated else missing
+    return " ".join(
+        (
+            "T" if truncated else "C",
+            start,
+            end,
+            signals.get("TERM", default),
+            signals.get("KILL", default),
+        )
+    )
 
 
 def stage_fields(tokens: list[str]) -> dict[str, str]:

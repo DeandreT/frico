@@ -18,6 +18,7 @@ from evidence import (
     reported,
     samples,
     stage_summary,
+    verifier_summary,
     wine_exits,
 )
 from placement import require
@@ -387,6 +388,7 @@ def run() -> int:
             app_rc = app.returncode
         log("invocation-timeout", expired)
         text = output.decode(errors="replace")
+        print("SWAP_DETAIL verifier", verifier_summary(text, expired), flush=True)
         result = outcomes(text)
         print("SWAP_DETAIL stages", stage_summary(text, result), flush=True)
         lines = text.splitlines()
