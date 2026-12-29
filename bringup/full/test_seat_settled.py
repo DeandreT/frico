@@ -4,7 +4,9 @@
 from contextlib import redirect_stdout
 import ctypes as c
 import io
+from pathlib import Path
 import subprocess as sp
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -270,6 +272,215 @@ class SettledFixture(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "post-identity"):
             self.sample(0)
         self.assertEqual(self.draw.call_count, 1)
+
+    def mismatch(self, delta: int = 6) -> tuple[bytes, bytes]:
+        if self.x.comparison is None:
+            self.x.comparison = arm.Comparison(760)
+        changed = self.frame[0], bytes(v + delta for v in self.frame[1])
+        self.draw.return_value = [changed] * 2
+        self.request.return_value = changed
+        return changed
+
+    def test_distinct_prior_and_budget(self) -> None:
+        a = self.mismatch()
+        self.sample(0)
+        self.sample(30)
+        self.mismatch(7)
+        self.request.return_value = a
+        self.sample(31)
+        self.mismatch(8)
+        self.sample(65)
+        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(
+            [
+                s
+                for s in self.output.getvalue().splitlines()
+                if s.startswith("MISMATCH")
+            ],
+            ["MISMATCH current", "MISMATCH prior"],
+        )
+        self.assertIsNone(self.seq.start)
+
+    def test_generation_isolation_and_no_replay(self) -> None:
+        a = self.mismatch()
+        self.sample(0)
+        self.event(22)
+        self.sample(5)
+        self.mismatch(8)
+        self.request.return_value = a
+        self.sample(36)
+        self.assertEqual(self.seq.generation, 2)
+        self.assertEqual(self.request.call_count, 2)
+        self.assertIn("MISMATCH different", self.output.getvalue())
+        self.assertNotIn("MISMATCH prior", self.output.getvalue())
+
+    def test_reobserved_pair_is_prior_without_duplicate_request(self) -> None:
+        a = self.mismatch()
+        self.sample(0)
+        self.event(22)
+        self.sample(5)
+        self.sample(35)
+        self.mismatch(8)
+        self.request.return_value = a
+        self.sample(36)
+        self.assertEqual(self.request.call_count, 2)
+        self.assertIn("MISMATCH prior", self.output.getvalue())
+
+    def test_no_proxy_and_no_starvation(self) -> None:
+        self.sample(0)
+        self.sample(30)
+        self.mismatch()
+        self.request.side_effect = RuntimeError("private")
+        self.assertEqual(self.sample(35), 0)
+        self.assertIsNone(self.seq.start)
+        self.assertIn("MISMATCH incomplete", self.output.getvalue())
+        self.assertNotIn("private", self.output.getvalue())
+        self.request.side_effect = None
+        self.mismatch(9)
+        self.sample(64)
+        self.assertEqual(self.request.call_count, 3)
+        self.draw.return_value = [self.frame] * 2
+        self.request.return_value = self.frame
+        self.assertEqual([self.sample(t) for t in (65, 95, 125, 155)], [0, 30, 60, 90])
+
+    def test_paired_nonuniform_and_reserve(self) -> None:
+        a = self.mismatch()
+        left, right = a
+        for bad in [
+            (left, None),
+            (bytes(len(left)), right),
+            (left, bytes(len(right))),
+            (right, left),
+        ]:
+            self.draw.return_value = [bad] * 2
+            self.sample(1)
+        self.draw.return_value = [a, (left, bytes(v + 1 for v in right))]
+        self.sample(2)
+        self.draw.return_value = [a, a]
+        self.sample(641)
+        self.request.assert_not_called()
+        self.assertNotIn("MISMATCH", self.output.getvalue())
+
+    def test_probe_change_and_strict_stale_history(self) -> None:
+        a = self.mismatch()
+        old = self.frame[0], bytes(v + 1 for v in self.frame[1])
+        self.draw.side_effect = [[a, a], [old, old]]
+        self.sample(0)
+        self.assertIn("MISMATCH changed", self.output.getvalue())
+        self.draw.side_effect = None
+        self.draw.return_value = [self.frame] * 2
+        self.request.return_value = old
+        self.sample(10)
+        self.assertIsNone(self.seq.start)
+        self.assertIn("earlier-composition True", self.output.getvalue())
+
+    def test_probe_timing_and_post_read(self) -> None:
+        a = self.mismatch()
+
+        def late() -> tuple[bytes, bytes]:
+            self.now.return_value = 30.00001
+            return a
+
+        self.request.side_effect = late
+        self.sample(0)
+        self.mismatch(7)
+        self.request.side_effect = None
+        self.draw.side_effect = [self.draw.return_value, [a, (a[0], None)]]
+        self.sample(62)
+        self.assertEqual(self.output.getvalue().count("MISMATCH incomplete"), 2)
+
+    def test_unsupported_post_read_is_incomplete_before_changed(self) -> None:
+        a = self.mismatch()
+        self.draw.side_effect = [[a, a], [self.frame, (b"", a[1])]]
+        self.assertEqual(self.sample(0), 0)
+        self.assertIn("MISMATCH incomplete", self.output.getvalue())
+        self.assertNotIn("MISMATCH changed", self.output.getvalue())
+        self.assertIsNone(self.seq.start)
+
+    def test_probe_interrupted_then_replaced(self) -> None:
+        a = self.mismatch()
+
+        def configure() -> tuple[bytes, bytes]:
+            self.event(22)
+            return a
+
+        self.request.side_effect = configure
+        self.sample(0)
+        self.assertEqual(self.seq.generation, 2)
+        self.request.side_effect = None
+        self.mismatch(7)
+        self.candidates.side_effect = [[(":0", 42)], [(":0", 43)]]
+        with self.assertRaisesRegex(RuntimeError, "post-identity"):
+            self.sample(35)
+        self.assertNotIn("MISMATCH", self.output.getvalue())
+
+    def test_fixed_roles_only_once(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(root, "STEAM", folder))
+        (folder / "logs").mkdir()
+        (folder / "logs/webhelper_js.txt").write_bytes(
+            b"asset /oobe/1/network\nBViewingPreLoginRoute /oobe/1\n"
+            b"[2026-01-01] BViewingPreLoginRoute /oobe/1/language\r\n"
+            b"BViewingPreLoginRoute /oobe/1/network?private\n"
+            b"copy BViewingPreLoginRoute /oobe/1/network\n"
+            b"BViewingPreLoginRoute /oobe/1/timezone"
+        )
+        roles: set[str] = set()
+        for _ in range(2):
+            root.markers(roles)
+        self.assertEqual(roles, {"welcome", "language"})
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_root_accepts_only_checked_zero_same_generation(self) -> None:
+        trial = arm.Passive()
+        trial.roles = set()
+        trial.pair = trial.helper = Mock()
+        self.enterContext(patch.object(root, "home", return_value=True))
+        self.enterContext(patch.object(root.Path, "read_text", return_value="1.0"))
+        self.enterContext(patch.object(root.Path, "is_socket", return_value=True))
+        self.enterContext(patch.object(root, "clock", return_value=100))
+        self.enterContext(patch.object(root, "screens"))
+        self.enterContext(
+            patch.object(root, "seat", return_value=(0, 0, 0, (7,), [(8,), (9,)]))
+        )
+        self.enterContext(
+            patch.object(
+                root,
+                "unit",
+                return_value={
+                    "SubState": "running",
+                    "TimeoutStartUSec": "540s",
+                    "Result": "success",
+                    "NRestarts": "0",
+                },
+            )
+        )
+        self.enterContext(
+            patch.object(root, "command", return_value="GAMESCOPE_WAYLAND_DISPLAY=test")
+        )
+        live = self.enterContext(patch.object(trial, "live", return_value=True))
+        spawn = self.enterContext(patch.object(root.sp, "Popen"))
+        self.enterContext(patch.object(root.time, "sleep", side_effect=TimeoutError))
+        for rows in (
+            "MISMATCH current\nINTERVAL 90 1\n",
+            "MISMATCH current\nINTERVAL 0 2\n",
+            "MISMATCH prior\nMISMATCH prior\nINTERVAL 0 1\n",
+        ):
+            spawn.return_value.stdout = io.StringIO(rows)
+            with self.assertRaisesRegex(RuntimeError, "diagnostic"):
+                trial.observe()
+        rows = "MISMATCH current\nINTERVAL 0 1\n"
+        spawn.return_value.stdout = io.StringIO(rows)
+        live.side_effect = [True, True, True, False]
+        with self.assertRaisesRegex(RuntimeError, "post-capture"):
+            trial.observe()
+        self.assertNotIn("mismatch-result", self.output.getvalue())
+        live.side_effect = None
+        spawn.return_value.stdout = io.StringIO(rows)
+        with self.assertRaises(TimeoutError):
+            trial.observe()
+        self.assertIn("SEAT_MISMATCH_UNTIL=860", spawn.call_args.args[0])
+        self.assertIn("mismatch-result 1 current", self.output.getvalue())
 
 
 class Transfer(unittest.TestCase):

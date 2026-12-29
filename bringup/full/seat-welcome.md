@@ -95,3 +95,35 @@ completion or failure, and command status including forced cleanup.
 Never retry an incomplete request. A later `settled-pass` requires its
 own 90 seconds with gaps at most 30 seconds. It leaves generation one
 failed and the observer exit unsuccessful. It cannot trigger device work.
+
+### Passive comparison of a differing Continue region
+
+Add `frico.mismatch=once` only to the passive settled fixture. Keep the
+same frozen prefix, deadlines, strict samples and generation rules.
+When both drawables agree exactly, both regions are nonuniform, the
+controller matches and Continue differs, break the strict interval and
+compare a full composition against those two regions. Use at most two
+distinct paired appearances across the boot, including failed requests.
+Wait at least 30 guest seconds after a request before another diagnostic.
+Reserve 150 seconds at admission for the bracket, a first strict sample
+and the 90-second interval. Neither limit applies to strict requests.
+
+Require the same identity, geometry, event barriers and repeated paired
+reads. Discard interrupted generations. The 22-second transfer limit
+still applies; allow at most 30 seconds from the start of the drawable
+read through the repeated check. Report one result only after the root
+observer rechecks the live client and seat within the deadline:
+
+- `current`: both composed regions equal the stable drawable pair.
+- `prior`: both together equal an earlier clean pair in this generation.
+- `different`: neither exact comparison holds.
+- `changed`: the drawable readings changed during the comparison.
+- `incomplete`: transfer, decoding, readability or timing failed.
+
+These labels earn zero seconds. Equality cannot date a repeated frame.
+Keep the strict per-region stale checks across generations. Retain no
+screenshots or pixel identifiers. During the usual fresh log scans, take
+the union of exact `BViewingPreLoginRoute` records for welcome, language,
+timezone and network. Report each role once. Missing or differently
+formatted records give no evidence. Neither a stored pathname nor color
+establishes focus, clickability, navigation or a visible network list.
