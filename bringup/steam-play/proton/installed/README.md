@@ -187,3 +187,13 @@ zero emulator exit. Within 900 detached seconds verify the copied partition,
 UUID, clean state, no recovery, original journal, read-only e2fsck and distinct
 single-link receipts and acknowledgments. Any missing proof remains a failure.
 Retain only sanitized aggregates. Never reuse a state or replay a failed arm.
+
+The host reports `detail samples` in phase order (A then B), three attempts
+per phase, each in window, pixmap, full-composition order. `M` means pixel
+match, `D` mismatch, `U` unavailable and `?` missing or ambiguous. Pixel
+matches alone do not establish focus, identity or acceptance. `detail wine`
+reports Steam then swap12 exit evidence. `steamvr` reports the observed unit
+state and `stop` the packaged Steam stop and drain verdict. Missing, malformed
+or duplicate detail records stay unknown. These diagnostics do not score the
+run. A unique validated adapter permits detached receipt checks on clean
+storage even when the application failed; readback cannot reverse that failure.
