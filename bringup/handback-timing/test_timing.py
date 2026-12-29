@@ -4,11 +4,13 @@
 import io
 import json
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 from timing import Timeline, serial
 
@@ -71,11 +73,11 @@ def observe(case: str) -> Timeline:
         )
         reader = threading.Thread(target=read)
         waiter = threading.Thread(target=reap)
-        reader.start()
-        if case != "wake":
-            timer.start()
-        waiter.start()
         try:
+            reader.start()
+            if case != "wake":
+                timer.start()
+            waiter.start()
             with channel.makefile("rb") as events:
                 for message in events:
                     data = json.loads(message)
@@ -104,18 +106,64 @@ def observe(case: str) -> Timeline:
                     channel.sendall(b"+")
             trace.mark("events-done")
         except BaseException:
+            timer.cancel()
+            release.set()
             child.kill()
+            child.wait()
             raise
         finally:
             release.set()
-            trace.join(waiter, "waiter")
-            trace.join(reader, "reader")
-            if timer.ident is not None:
-                trace.join(timer, "timer")
+            for worker, label in (
+                (waiter, "waiter"),
+                (reader, "reader"),
+                (timer, "timer"),
+            ):
+                if worker.ident is not None:
+                    trace.join(worker, label)
     return trace
 
 
 class Timing(unittest.TestCase):
+    def test_partial_startup(self) -> None:
+        for case, position, joined in (
+            ("split", 1, []),
+            ("capacity", 2, ["reader-joined"]),
+            ("capacity", 3, ["reader-joined", "timer-joined"]),
+            ("wake", 3, ["waiter-joined", "reader-joined"]),
+        ):
+            with self.subTest(case=case, position=position):
+                self.check_start_failure(case, position, joined)
+
+    def check_start_failure(self, case: str, position: int, joined: list[str]) -> None:
+        start = threading.Thread.start
+        trace = Timeline()
+        workers: list[threading.Thread] = []
+        children: list[subprocess.Popen[bytes]] = []
+
+        def fail_start(worker: threading.Thread) -> None:
+            workers.append(worker)
+            if len(workers) == position:
+                raise RuntimeError("injected start failure")
+            start(worker)
+
+        def capture(child: subprocess.Popen[bytes]) -> subprocess.Popen[bytes]:
+            children.append(child)
+            return child
+
+        with (
+            patch.object(threading.Thread, "start", fail_start),
+            patch.object(subprocess.Popen, "__enter__", capture),
+            patch(__name__ + ".Timeline", return_value=trace),
+            self.assertRaisesRegex(RuntimeError, "^injected start failure$"),
+        ):
+            observe(case)
+        self.assertEqual([c.returncode for c in children], [-signal.SIGKILL])
+        self.assertFalse(any(w.is_alive() for w in workers))
+        self.assertFalse(trace.reserve_failed())
+        self.assertEqual(
+            [r.kind for r in trace.rows if r.kind.endswith("-joined")], joined
+        )
+
     def run_case(self, case: str) -> None:
         trace = observe(case)
         self.rows = sorted(trace.rows, key=lambda row: row.ns)
