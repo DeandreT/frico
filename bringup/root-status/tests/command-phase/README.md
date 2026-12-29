@@ -110,14 +110,15 @@ the output private. There is no service controller in the observer.
 3. Stage `guest.py`, `client_phase.py`, `selector.py`, `waiter.py` and
    `observe_waiter.py` together in a read-only guest directory, alongside
    `xr/driver/tests/frame_bootstrap.py` with that relative layout. From
-   that directory as the seat user, in a separate process:
+   that directory as the seat user, run the standalone observer for the
+   natural arm only. Its JSONL records history; another process cannot
+   recheck its held pidfds or use the output to authorize a stop.
 
    ```sh
    umask 077
-   arm=natural
    timeout -k 3 150 python3 -IB -c \
      'import runpy,sys; sys.path.insert(0, "."); runpy.run_module("observe_waiter",run_name="__main__")' \
-     "$arm" > "$XDG_RUNTIME_DIR/waiter.jsonl"
+     natural > "$XDG_RUNTIME_DIR/waiter.jsonl"
    ```
 
    Wait for `armed` before the ordinary start. The outer watchdog covers
@@ -128,33 +129,37 @@ the output private. There is no service controller in the observer.
 
 4. In `natural`, leave the invocation alone through `trial.window` (a live
    sample at least 15 s after admission), terminal state or cutoff. Record
-   any subsequent cleanup separately. For `requested`, use a fresh equivalent
-   boot. Immediately after nonzero `trial.admission`, the independent seat
-   controller can mark intent once, as the same user:
+   any subsequent cleanup separately.
 
-   ```sh
-   python3 -IB -c 'import os,time,pathlib
-   p=pathlib.Path(os.environ["XDG_RUNTIME_DIR"])/"waiter-request"
-   q=p.with_suffix(".tmp")
-   q.write_text(str(time.monotonic_ns()//1000))
-   q.replace(p)'
-   ```
+5. **Optional requested arm, fresh equivalent boot.** Integrate the reader
+   into the seat controller itself. Follow `observe_waiter.run`'s guest
+   guards and `observe_waiter.observe`'s baseline, arming and deadlines.
+   The controller owns the loop: keep `with guest.connection("sample") as bus:`,
+   one `processes = observe_waiter.Processes()` and one `trial = waiter.Trial()`
+   live from before activation through outcome collection. Call
+   `processes.close()` in `finally`. Pin the first new invocation as in
+   `observe`. Until admission, call
+   `sample = observe_waiter.capture(bus, processes, expected)` followed by
+   `trial.add(sample, 0)`.
 
-   Treat JSONL as historical evidence only. Never dispatch from a saved
-   line, `eligible_at`, or a previous `eligible` value. For a requested
-   stop the controller must synchronously recheck with the same observer
-   and held pidfds immediately before dispatch (`capture(bus, processes,
-   trial.generation)` followed by `trial.add` with the unchanged intent):
-   same boot, invocation and intent, zero restarts, current `eligible=true`
-   and still within 15 s of admission. If the controller cannot do this,
-   skip dispatch. A later false, unknown, gap, cutoff or lost observer
-   withdraws eligibility. Record dispatch time and job result separately;
-   a race between the check and dispatch leaves ordering unresolved.
-   The marker records intent only; `manager_stop` requires the actual
-   selector slot. `stop_after_eligible_request` records historical order
-   even if eligibility was later withdrawn. Automatic
-   cleanup can also execute that slot. Compare its timestamp with dispatch,
-   main exit and observed loss before attributing order.
+   On first admission, log `intent = observe_waiter.now()` in guest monotonic
+   microseconds and atomically rename a sibling temporary file containing
+   that decimal value to `observe_waiter.REQUEST` once. Immediately call
+   `sample = observe_waiter.capture(bus, processes, trial.generation)`.
+   This brackets the scan with invocation and zero `NRestarts` checks.
+   Verify the marker still contains `intent`, then call `trial.add(sample, intent)`.
+   Require `trial.admission < intent < sample.begin`, current
+   `trial.request_state == "eligible"` and a dispatch time within 15 s
+   of admission. Skip dispatch on loss, transition, gap, error, cutoff
+   or unknown evidence. Never reuse `eligible_at` or an earlier sample.
+
+   Only the controller may issue one ordinary user-manager stop immediately
+   after that check. Log dispatch time and job result separately from intent.
+   Continue sampling the same invocation with the unchanged intent while
+   the job runs. Record `trial.outcome()`, unit result and observed loss
+   separately. `manager_stop` requires the actual selector slot; automatic
+   cleanup can also run it. Compare its timestamp with dispatch and main
+   exit. A race between recheck and dispatch leaves ordering unresolved.
 
 Each sample brackets the typed commands and process scan with invocation
 and restart counter reads. A retry seen first leaves the original unknown.
