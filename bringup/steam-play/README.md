@@ -1,4 +1,29 @@
-# Steam Frame: optional local translation
+# Steam Frame: local play and optional translation
+
+## First local Library launch on Phoenix
+
+1. Once Steam setup is complete, open **Library** in the headset. Choose a
+   title you already own. If needed, use **Install** to install it on the
+   headset. If Steam offers a choice of devices, select the headset. A
+   stream from another PC leaves local launch unverified.
+2. Keep Steam's default compatibility selection. Choose **Play** and
+   let Steam finish any downloads or first-run setup. An installed title
+   may still need [runtime or translation tools](STEAMRT4.md#which-tools-steam-needs).
+3. Look for the title's own main menu. Move the selection and check that
+   it responds. A change in Steam's button or a splash screen alone doesn't
+   establish that the title is usable. There's no need to start a game.
+4. Use the title's own **Quit** or equivalent, then check that **Play**
+   returns in the Library. This confirms a launch to the menu and a return
+   to Steam for that title only.
+
+If local play is unavailable, Steam returns to **Play** before the menu
+appears, the menu doesn't respond, or **Play** stays unavailable after
+quitting, note the last step reached, whether downloads finished and what
+appeared in the headset. Include only short, non-sensitive error text.
+Leave out account details, secrets, raw logs and saves. These symptoms
+alone don't identify the tool or the cause.
+
+## Optional local translation
 
 Keep the Steam-managed runtime when it is installed. This overlay adds a
 separate Wine choice for Windows executables and a direct Linux x86-64
