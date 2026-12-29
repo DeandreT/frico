@@ -54,7 +54,12 @@ Allow space for the runtime's writable `var`.
 ## Observe one invocation
 
 Install `seat_xlib_guest.py`, `seat_foreground.py` and `seat_xlib.py`
-together in the guest-only `/usr/libexec`. Run the first as root from a
+together in the guest-only `/usr/libexec`. Follow the
+[typed capture build and staging instructions](https://github.com/DeandreT/frico/blob/44987bc32d6a3ad7c9fe2ce61196cb685ca3a556/bringup/full/seat-capture.md#build-and-stage)
+from the same revision as `seat_capture.c` and `seat_capture.py`. Stage
+the ARM64 `seat-capture` executable and `seat_capture.py` alongside the
+observer. Keep the seat user's runtime directory and compositor socket.
+Run the first observer as root from a
 bounded system service with `frico813=1` on the dummy virt machine.
 Use payload serial `XLIB813`, `/etc/x813-uuid` for its filesystem UUID
 and `/etc/x813-pins` for SHA-256 checks relative to the extracted
@@ -111,8 +116,13 @@ user while the phase is held. Require both external drawable reads
 The two 48×48 interiors start at (296,376) and (936,376). The first
 two six-digit groups of the challenge give the initial RGB values.
 Only the right patch changes, by complementing all 24 bits.
-Record stale and missing deliveries. The observer allows two attempts
-within 105 seconds; each client hold expires after 120 seconds.
+Use one outstanding typed full-composition request (mode 3, flags 0)
+with anonymous memory and matching completion. The stock screenshot CLI
+ignores the trailing mode. Require PNG framing, decode and 1280×800 size.
+Allow 38 seconds per request and 105 seconds overall per phase. Retry
+once only for a complete decoded frame with stale pixels. A timeout,
+missing completion or invalid image fails the phase without another
+request or acknowledgment. Each client hold expires after 120 seconds.
 
 Only after a match, atomically publish `ack0` or `ack1` containing the
 exact challenge without a newline. Require `done`, successful inner

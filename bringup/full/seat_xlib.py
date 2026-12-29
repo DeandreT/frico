@@ -5,10 +5,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import re
-import select
 import signal
-import subprocess
-import tempfile
 import time
 
 WIDTH, HEIGHT = 1280, 800
@@ -122,26 +119,9 @@ def decode(data: bytes) -> bytes:
 
 
 def capture() -> bytes:
-    with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as folder:
-        path = Path(folder) / "frame.png"
-        os.mkfifo(path, 0o600)
-        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            subprocess.run(
-                ["gamescopectl", "screenshot", str(path), "3"], timeout=8, check=True
-            )
-            end = time.monotonic() + 30
-            data = bytearray()
-            while not data.endswith(IEND):
-                remaining = end - time.monotonic()
-                if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
-                    raise TimeoutError(f"composition bytes: {len(data)}")
-                data.extend(os.read(fd, 65536))
-                if len(data) > 6_000_000:
-                    raise ValueError("oversize composition")
-            return decode(bytes(data))
-        finally:
-            os.close(fd)
+    import seat_capture
+
+    return decode(seat_capture.capture(Path(os.environ["XDG_RUNTIME_DIR"]), 38))
 
 
 def drawable(window: int, colors: tuple[int, int]) -> None:
@@ -190,9 +170,10 @@ def compare(window: int, token: str, phase: int) -> None:
         start = time.monotonic()
         try:
             match = pixels(capture(), colors)
-        except (TimeoutError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             print("capture", phase, attempt, type(exc).__name__, str(exc), flush=True)
-            continue
+            # A pending paint can outlive the requester. Retry only a decoded mismatch.
+            raise
         print("composition", phase, attempt, match, start, time.monotonic(), flush=True)
         if match:
             drawable(window, colors)
