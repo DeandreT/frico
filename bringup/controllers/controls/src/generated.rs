@@ -154,7 +154,7 @@ unsafe extern "system" fn pool(
 }
 
 unsafe extern "C" fn instance_list(p: *mut c_char, n: u32) -> u32 {
-    let bytes = b"VK_TEST_private VK_KHR_surface\0";
+    let bytes = b"VK_TEST_private VK_KHR_surface \0";
     if n != 4096 {
         return 0;
     }
@@ -193,7 +193,11 @@ fn classification_does_not_replace_the_panel_parser() {
         (b"VK_KHR_surface", 15, "bad-length", true),
         (b"a\0b\0", 4, "bad-length", true),
         (b"PRIVATE\0", 8, "bad-token", true),
+        (b" \0", 2, "bad-token", true),
+        (b" VK_A_B\0", 8, "bad-token", true),
+        (b"VK_A_B  \0", 9, "bad-token", true),
         (b"VK_A_B  VK_C_D\0", 15, "bad-token", true),
+        (b"VK_A_B \0", 8, "valid", true),
         (b"VK_A_B\0", 7, "valid", true),
     ] {
         let mut obs = Observation {
@@ -248,7 +252,7 @@ mod observed {
             assert_eq!(
                 rows,
                 format!(
-                    "PICO_INIT_V1 instance-list=valid bytes=31 tokens=2\n\
+                    "PICO_INIT_V1 instance-list=valid bytes=32 tokens=2\n\
                      PICO_INIT_V1 instance=ok\n\
                      PICO_INIT_V1 device-list=empty bytes=1 tokens=0\n\
                      PICO_INIT_V1 device=ok\n\

@@ -26,7 +26,9 @@ fn classify(n: usize, buf: &[u8]) -> (&'static str, usize) {
         return ("empty", 0);
     }
     let mut count = 0;
-    for token in bytes[..n - 1].split(|&b| b == b' ') {
+    let list = &bytes[..n - 1];
+    let list = list.strip_suffix(b" ").unwrap_or(list);
+    for token in list.split(|&b| b == b' ') {
         // VK_<vendor>_<extension>, each name fits Vulkan's terminated field.
         let Some(name) = token.strip_prefix(b"VK_") else {
             return ("bad-token", 0);
