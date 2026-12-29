@@ -11,9 +11,13 @@ LIB = "libVkLayer_FROG_gamescope_wsi_aarch64.so"
 WSI = "[Gamescope WSI] "
 
 
+class Rejected(ValueError):
+    """An explicit evidence predicate failed."""
+
+
 def require(condition: object, reason: str) -> None:
     if not condition:
-        raise ValueError(reason)
+        raise Rejected(reason)
 
 
 @dataclass
@@ -32,6 +36,12 @@ class Trace:
     acknowledged: int = 0
     timings: set[int] = field(default_factory=set)
     manifests: set[str] = field(default_factory=set)
+    phase: str = "runtime"
+    manifest_ok: bool = False
+    icd_ok: bool = False
+    layer_ok: bool = False
+    owner_ok: bool = False
+    provider: str = "none"
 
     def feed(self, line: str) -> bool:
         """Consume only this child's merged stream. True holds a fenced frame."""
@@ -59,8 +69,9 @@ class Trace:
                     self.surface = True
                 elif text.startswith("Creating"):
                     require(self.surface and self.flip == "unknown", "creation order")
-                    self.flip = text.rpartition(" - flip: ")[2]
-                    require(self.flip in ("true", "false"), "missing flip")
+                    _, separator, flip = text.rpartition(" - flip: ")
+                    require(separator and flip in ("true", "false"), "missing flip")
+                    self.flip = flip
                 else:
                     require(
                         self.flip != "unknown" and not self.created, "missing decision"
@@ -75,8 +86,9 @@ class Trace:
             parts = line.split()
             if parts[1] == "xid":
                 require(not self.xid and len(parts) == 3, "duplicate xid")
-                self.xid = int(parts[2])
-                require(0 < self.xid < 2**32, "invalid xid")
+                xid = int(parts[2])
+                require(0 < xid < 2**32, "invalid xid")
+                self.xid = xid
             elif parts[1] == "loader":
                 require(
                     self.xid

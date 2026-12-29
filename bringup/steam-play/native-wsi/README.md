@@ -113,8 +113,33 @@ Keep both through device idle. The fence independently gates host readback.
 For an inserted layer require ordered [surface, decision and creation
 messages](https://github.com/ValveSoftware/gamescope/blob/ea3579ed612151eaa005d526a2533e8932854f58/layer/VkLayer_FROG_gamescope_wsi.cpp#L1060-L1348)
 for that XID. Insertion does not identify the negotiated interface version.
+
 `STOP` gives the tag, XID, insertion, surface, flip, layer creation,
-client chain and completed frame count when the renderer fails early.
+client chain and fenced frame count. A fenced frame can still fail validation
+before `FRAME`. The remaining fields are the failing check, a fixed reason
+(`predicate` for a failed assertion), seven bits, provider and acknowledgment
+count. The bits, in order, mean:
+
+1. The client reported the device and inode of the symbol owner.
+2. The loader reported at least one implicit manifest path.
+3. Exactly one matching manifest passed the policy and library checks.
+4. The ICD mapping matched.
+5. Layer mappings agreed with insertion, including absence for a clean launch.
+6. The open loader file matched the symbol owner.
+7. The layer reported a refresh.
+
+Bits 3–6 and the provider reset for each new fenced frame. `none` means
+the provider has not passed its hash check for that frame. The outer
+reader accepts only the bounded grammar for its tag, including while
+waiting for `END`. A stop always fails the run.
+
+`map-loader`, `map-driver` and `map-layer` check the executable mapping
+before the separate `symbol-owner` check. Linux maps give hexadecimal
+major and minor numbers and a decimal inode. Reconstruct `dev_t` before
+comparing with `stat`. On a merged filesystem the mapped backing file
+and the visible path may report different identities. Reject that case
+even when the path has the expected bytes. A symlink to a pinned loader
+alone cannot attest which object supplied `vkCreateInstance`.
 
 `END` reports tag, route, timing support, matched timing count and refresh
 notification. Only a successful child and wrapper can qualify the pair.
