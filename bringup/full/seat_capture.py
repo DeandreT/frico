@@ -87,6 +87,7 @@ class Late:
         self.progress = progress
         self.thread: threading.Thread | None = None
         self.wake: int | None = None
+        self.incomplete = False
 
     def stop(self) -> None:
         if self.wake is not None:
@@ -120,11 +121,17 @@ class Late:
                 info["bytes"] = os.fstat(fd).st_size
                 info["size_at"] = time.monotonic()
             except Exception:  # noqa: BLE001 - missing evidence; no worker traceback
+                self.incomplete = True
                 return
             finally:
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    self.incomplete = True
             info["cleanup"] = time.monotonic()
             _progress(path, info, self.progress)
+            if info.get("progress_lost"):
+                self.incomplete = True
 
         try:
             thread = threading.Thread(target=watch)
@@ -234,6 +241,9 @@ def _capture(
             child = stack.enter_context(
                 subprocess.Popen(
                     [*CLIENT, path, *(["--progress"] if diagnostic else [])],
+                    env=None
+                    if late is None
+                    else dict(os.environ, SEAT_LATE_OWNER=str(os.getpid())),
                     stdin=fd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE if diagnostic else subprocess.DEVNULL,

@@ -702,6 +702,8 @@ class Trial:
         extra = [f"SEAT_MISMATCH_UNTIL={cutoff}"] if cutoff is not None else []
         if self.evidence_fd is not None:
             extra.append(f"SEAT_PROGRESS_FD={self.evidence_fd}")
+            if self.journal is not None and self.journal.late:
+                extra.extend(self.journal.prepare())
         self.visual = sp.Popen(
             [*USER, display[0], *extra, "python3", "-Bu", "/usr/libexec/" + script],
             pass_fds=() if self.evidence_fd is None else (self.evidence_fd,),
@@ -721,6 +723,8 @@ class Trial:
             self.visual.stdin.flush()
             diagnostic = None
             for row in self.visual.stdout:
+                if self.journal is not None and self.journal.late:
+                    self.journal.expect(row)
                 if row.startswith("MISMATCH "):
                     _, label = row.split()
                     check(
@@ -785,7 +789,10 @@ class Trial:
                 self.visual.wait(5)
             except (BrokenPipeError, sp.TimeoutExpired):
                 self.visual.kill()
-            log("visual-status", self.visual.wait(5))
+            status_code = self.visual.wait(5)
+            log("visual-status", status_code)
+            if self.journal is not None and status_code < 0:
+                self.journal.interrupted = True
         log("stop-request")
         if not self.group:
             try:

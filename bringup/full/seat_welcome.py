@@ -159,6 +159,7 @@ def request() -> bytes:
                 info["forced"],
                 "bytes",
                 info["bytes"],
+                *(("deferred", True) if info.get("deferred") else ()),
             )
     if (
         len(records) != 1

@@ -2,14 +2,18 @@
 """One generated control connection and one anonymous output per trial."""
 
 from contextlib import redirect_stdout
+import ctypes
 from errno import ELOOP
 import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import signal
 import socket
+import subprocess
+import sys
 from threading import Event
 import time
 import unittest
@@ -202,3 +206,140 @@ class LateSave(unittest.TestCase):
         self.assertIsNone(self.late.thread)
         self.assertNotIn("cutoff", self.records[0][1])
         self.assertEqual(list(self.peer.runtime.iterdir()), [])
+
+    def test_worker_death(self) -> None:
+        # Reap the generated orphan here instead of relying on the host's PID 1.
+        libc = ctypes.CDLL(None)
+        prior = ctypes.c_int()
+        self.assertEqual(libc.prctl(37, ctypes.byref(prior), 0, 0, 0), 0)
+        self.assertEqual(libc.prctl(36, 1, 0, 0, 0), 0)
+        self.addCleanup(libc.prctl, 36, prior.value, 0, 0, 0)
+        reader, writer = socket.socketpair(type=socket.SOCK_DGRAM)
+        with reader, writer:
+            trial = evidence.Journal(reader, late=True)
+            outer = self.peer.runtime
+            (setting,) = trial.prepare(outer, os.getuid())
+            self.addCleanup(trial.retire)
+            self.peer.runtime = Path(setting.split("=", 1)[1])
+            peer = self.peer.pool.submit(self.peer.serve, "no-write")
+            program = """
+import os, shlex, signal, sys
+from pathlib import Path
+import seat_capture as client, seat_welcome as visual, seat_progress as evidence
+client.CLIENT = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
+visual.RUNTIME = Path(sys.argv[1])
+visual.progress = evidence.record
+visual.late = client.Late(evidence.record)
+original = client.capture
+def short(runtime, *, timeout, **kwargs):
+    assert timeout == 22
+    return original(runtime, 0.6, **kwargs)
+client.capture = short
+try:
+    visual.request()
+except TimeoutError:
+    assert visual.pending
+    os.kill(os.getpid(), signal.SIGALRM)
+"""
+            worker = subprocess.run(
+                [sys.executable, "-Bu", "-c", program, self.peer.runtime],
+                cwd=Path(__file__).parent,
+                env=dict(os.environ, SEAT_PROGRESS_FD=str(writer.fileno())),
+                pass_fds=(writer.fileno(),),
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(worker.returncode, -signal.SIGALRM)
+            self.assertIn("typed-transfer timeout", worker.stdout)
+            for line in worker.stdout.splitlines():
+                trial.expect(line)
+            trial.interrupted = True
+            (path,) = self.peer.paths
+            pid = int(path.readlink().parts[2])
+            pin = os.pidfd_open(pid)
+            try:
+                self.assertTrue(select.select([pin], [], [], 2)[0])
+                self.assertEqual(
+                    os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL
+                )
+            finally:
+                os.close(pin)
+            peer.result(timeout=4)
+            trial.finish()
+            self.assertEqual(list(outer.iterdir()), [])
+            text = self.output.getvalue()
+            self.assertIn("progress-directory removed", text)
+            self.assertIn("progress-coverage incomplete deferred-cleanup", text)
+            self.assertNotIn(str(outer), text)
+
+    def test_failed_cleanup(self) -> None:
+        self.timeout("no-write")
+        with patch.object(Path, "rename", side_effect=OSError("private")):
+            self.late.stop()
+        self.worker.result(timeout=4)
+        self.assertTrue(self.late.incomplete)
+        self.assertEqual(list(self.peer.runtime.iterdir()), [])
+        self.assertEqual(self.frozen[0]["outcome"], "timeout")
+        self.assertTrue(visual.pending)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(self.pid, os.WNOHANG)
+        self.assert_missing()
+
+    def test_failed_delivery(self) -> None:
+        self.late.progress = evidence.record
+        with patch.dict(os.environ, SEAT_PROGRESS_FD="-1"):
+            self.timeout("no-write")
+            self.late.stop()
+        self.worker.result(timeout=4)
+        self.assertTrue(self.late.incomplete)
+        self.assertTrue(visual.pending)
+        self.assertEqual(list(self.peer.runtime.iterdir()), [])
+        self.assert_missing()
+
+    def test_failed_observation(self) -> None:
+        with patch.object(client, "select") as selector:
+            selector.select.side_effect = OSError("private")
+            # The reader may retire before the timed-out caller resumes.
+            self.worker = self.peer.pool.submit(self.peer.serve, "no-write")
+            with self.assertRaises(TimeoutError):
+                client.capture(
+                    self.peer.runtime,
+                    0.6,
+                    report=self.frozen.append,
+                    progress=self.late.progress,
+                    late=self.late,
+                )
+            self.late.stop()
+        self.worker.result(timeout=4)
+        self.assertTrue(self.late.incomplete)
+        self.assertEqual(self.frozen[0]["outcome"], "timeout")
+        self.assertEqual(list(self.peer.runtime.iterdir()), [])
+        self.assertFalse(self.records)
+
+    def assert_missing(self) -> None:
+        reader, writer = socket.socketpair(type=socket.SOCK_DGRAM)
+        with reader, writer:
+            journal = evidence.Journal(reader, late=True)
+            for row in self.output.getvalue().splitlines():
+                journal.expect(row)
+            journal.finish()
+        self.assertIn("typed-transfer timeout", self.output.getvalue())
+        self.assertIn(
+            "progress-coverage incomplete deferred-cleanup", self.output.getvalue()
+        )
+        self.assertNotIn("private", self.output.getvalue())
+
+    def test_oversized(self) -> None:
+        info = dict.fromkeys(evidence.FIELDS)
+        with self.assertRaises(OSError):
+            evidence.record(Path("x" * 512), info)
+        reader, writer = socket.socketpair(type=socket.SOCK_DGRAM)
+        with reader, writer:
+            writer.send(b"x" * 513)
+            journal = evidence.Journal(reader, late=True)
+            journal.expect("VIS 1 progress-coverage lost")
+            journal.finish()
+        self.assertIn("progress-coverage incomplete malformed", self.output.getvalue())
+        self.assertNotIn("xxx", self.output.getvalue())

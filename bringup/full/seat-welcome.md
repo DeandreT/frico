@@ -236,3 +236,19 @@ the deadline and the start of the rename. It cannot date the open or
 prove that the target descriptor was reachable. A receipt after retirement
 can reflect an earlier failure. The snapshot may miss delayed messages.
 The unchanged visual gates can end the trial before the native alarm.
+
+For this mode the observer pins one private directory under the guest
+user's runtime directory. The worker creates its ordinary per-request
+directory inside it. Only the late helper arms Linux parent-death SIGKILL
+and checks the launching worker is still its parent. If the worker dies,
+including on the sample alarm, the kernel terminates a surviving helper.
+After issuing packaged stop the observer can retire the remaining live
+directory and remove the link using the pinned descriptor. It never takes
+a cleanup path from a diagnostic message. The observer reports directory
+removal separately from native exit and deferred cleanup.
+
+The observer compares visual transfer receipts with private datagrams.
+A missing terminal receipt for a deferred timeout, malformed or lost
+progress, interrupted worker or leftover directory means incomplete
+coverage. A recovered directory cannot establish that the worker completed
+cleanup. Preserve the original timeout and unresolved latch in every case.
