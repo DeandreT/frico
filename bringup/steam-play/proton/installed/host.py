@@ -144,6 +144,47 @@ def serial(
                     marks.append("requested")
 
 
+class Details:
+    """Keep only unique, complete diagnostics. These never qualify the run."""
+
+    schema = {
+        b"samples": rb"[MDU?]{18}",
+        b"wine": rb"(?:zero|nonzero|unknown) (?:zero|nonzero|unknown)",
+        b"steamvr": rb"active|failed|inactive|unknown",
+        b"stop": rb"passed|unverified",
+    }
+
+    def __init__(self) -> None:
+        self.values: dict[bytes, bytes] = {}
+        self.adapter: str | None = None
+
+    def read(self, line: bytes) -> None:
+        if b"SWAP_ADAPTER" in line:
+            match = re.fullmatch(rb"SWAP_ADAPTER (llvmpipe|lavapipe)\r?\n", line)
+            self.adapter = match[1].decode() if match and self.adapter is None else ""
+        if b"SWAP_DETAIL" not in line:
+            return
+        for key, pattern in self.schema.items():
+            prefix = b"SWAP_DETAIL " + key
+            if prefix not in line:
+                continue
+            value = b"unknown"
+            if key not in self.values and len(line) <= 80 and line.endswith(b"\n"):
+                match = re.fullmatch(prefix + rb" (" + pattern + rb")\r?\n", line)
+                if match:
+                    value = match[1]
+            self.values[key] = value
+
+    def report(self) -> None:
+        for key in self.schema:
+            print(
+                "detail",
+                key.decode(),
+                self.values.get(key, b"unknown").decode(),
+                flush=True,
+            )
+
+
 class Outcome:
     """Consume the observer summary, seat_identity receipt and shell exit in order."""
 
@@ -175,7 +216,7 @@ class Outcome:
             row,
         )
         receipt = re.fullmatch(
-            rb"\d+\.\d{1,3} APP_EXIT (None|"
+            rb"\d{1,12}\.\d{1,3} APP_EXIT (None|"
             + code
             + rb") OBSERVER_EXIT ([01]) OBSERVE_RC ("
             + code
@@ -214,8 +255,8 @@ def boot(identity: UUID) -> tuple[list[str], list[str]]:
     image = os.stat(executable)
     marks: list[str] = []
     events: list[dict[str, object]] = []
-    adapters: list[str] = []
     outcome = Outcome()
+    details = Details()
     trace = early.Trace()
     observe, finish = threading.Event(), threading.Event()
     first = ready = None
@@ -280,8 +321,7 @@ def boot(identity: UUID) -> tuple[list[str], list[str]]:
                     marks.append("finish")
                     finish.set()
                 outcome.read(line)
-                if re.fullmatch(rb"SWAP_ADAPTER (llvmpipe|lavapipe)", line.strip()):
-                    adapters.append(line.split()[1].decode())
+                details.read(line)
             finish.set()
             observe.set()
             if worker:
@@ -308,6 +348,8 @@ def boot(identity: UUID) -> tuple[list[str], list[str]]:
             status = vm.wait()
             timer.cancel()
             reader.join()
+    details.report()
+    adapters = [details.adapter] if details.adapter else []
     errors = witness.boundary_errors(first, ready) + witness.handback_errors(
         marks, events, status
     )

@@ -2,7 +2,7 @@
 """Generated data only. No QEMU, guest, graphical clients or downloaded packages."""
 
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import os
@@ -382,6 +382,9 @@ class Comparison(unittest.TestCase):
             self.assertTrue(all((drive / a).exists() for _, a in seat_swap.STAGES))
             self.assertEqual(logs.getvalue().count("seat PRESENT"), 2)
             self.assertNotIn("SEAT-PIXELS-PASS", logs.getvalue())
+            scores = evidence.samples(logs.getvalue().splitlines())
+            self.assertEqual(scores[:3], "MMU" if missing == 0 else "MMM")
+            self.assertEqual(scores[9:12], "MMU")
 
     def test_results(self) -> None:
         lines = [f"1.0 {key} 0" for key in evidence.RETURNS]
@@ -426,8 +429,33 @@ class Comparison(unittest.TestCase):
             stop.assert_called_once()
 
     def test_nonzero_invocation_survives_handback(self) -> None:
+        drive = self.tmp / "compat/pfx/drive_c"
+        drive.mkdir(parents=True)
+        run = seat_swap.begin_exchange(drive)
+        rows = [
+            "1.0 APPLICATION-DRAIN-RETURN 0",
+            "1.0 first 0 window b'42' match True changed -1 duplicate False",
+            "1.0 first 0 pixmap b'42' match False changed -1 duplicate False",
+            "1.0 first 0 full unavailable TimeoutError",
+            "1.0 first 1 window unavailable PRIVATE_CANARY mixed text",
+            "4.0 second 0 full b'42' match False changed -1 duplicate False",
+            "0040:trace:loaddll: Loaded C:\\steam.exe",
+            "0040:trace:process: exit_code 0, process_exiting 1",
+            "0050:trace:loaddll: Loaded C:\\swap12.exe",
+            "0050:trace:process: exit_code 23, process_exiting 1",
+        ]
+        for phase, (name, ack) in enumerate(seat_swap.STAGES, 1):
+            receipt = f"PRESENT fence={phase} wrong=0 adapter=llvmpipe"
+            (drive / (name + ".present")).write_bytes(
+                receipt.encode() + b" run=" + run + b"\n"
+            )
+            (drive / ack).touch()
+            rows.extend(
+                f"{phase * 2}.0 {reader} {receipt}" for reader in ("runtime", "seat")
+            )
+            rows.append(f"{phase * 2 + 1}.0 ack {ack}")
         process = Mock(returncode=23)
-        process.communicate.return_value = (b"1.0 APPLICATION-DRAIN-RETURN 0\n", None)
+        process.communicate.return_value = ("\n".join(rows).encode(), None)
         launch = Mock(return_value=process)
         with (
             patch.object(observer, "HOME", self.tmp),
@@ -472,6 +500,107 @@ class Comparison(unittest.TestCase):
             self.assertFalse(result.invalid)
             self.assertEqual(result.combined, 23)
             self.assertFalse(result.passed())
+        self.assertNotIn("PRIVATE_CANARY", output.getvalue())
+        self.assertIn("SWAP_ADAPTER llvmpipe", output.getvalue())
+        console = output.getvalue().encode().splitlines(keepends=True) + [
+            b"SWAP_RESULT 23\n"
+        ]
+        with (
+            patch.object(host.shutil, "which", return_value=os.devnull),
+            patch.object(host.sp, "Popen") as launch,
+            patch.object(host.release, "monitor", return_value=True),
+            redirect_stdout(io.StringIO()) as summary,
+        ):
+            vm = launch.return_value.__enter__.return_value
+            vm.stdout = console
+            vm.wait.return_value = 0
+            errors, adapters = host.boot(uuid4())
+        self.assertIn("observer", errors)
+        self.assertEqual(adapters, ["llvmpipe"])
+        self.assertIn("detail samples MDU????????D??????", summary.getvalue())
+        self.assertIn("detail wine zero nonzero", summary.getvalue())
+        self.assertIn("detail steamvr failed", summary.getvalue())
+        self.assertIn("detail stop passed", summary.getvalue())
+        self.check_detached_eligibility(errors, adapters)
+
+    def check_detached_eligibility(
+        self, errors: list[str], adapters: list[str]
+    ) -> None:
+        for storage in ([], ["needs-recovery"], ["fsck-unobserved"]):
+            work = Path(tempfile.mkdtemp(dir=self.tmp))
+            with (
+                self.subTest(storage=storage),
+                chdir(work),
+                patch.object(sys, "argv", ["host.py", "compare"]),
+                patch.object(host.signal, "alarm"),
+                patch.object(host, "boot", return_value=(errors, adapters)),
+                patch.object(host.release, "SIZE", 64),
+                patch.object(host.release, "copy_range"),
+                patch.object(host.witness, "detached_errors", return_value=storage),
+                patch.object(host, "detached_receipts") as readback,
+                redirect_stdout(io.StringIO()),
+            ):
+                Path("state.spec").write_text(str(uuid4()))
+                with Path("one.raw").open("xb") as disk:
+                    disk.truncate((8 << 20) + 64)
+                self.assertEqual(host.main(), 1)
+                if storage:
+                    readback.assert_not_called()
+                else:
+                    readback.assert_called_once_with(Path("detached.ext4"), "llvmpipe")
+
+    def test_closed_diagnostics(self) -> None:
+        valid = "1.0 first 0 window b'42' match True changed -1 duplicate False"
+        for bad in (valid, valid + " PRIVATE_CANARY", valid + "x" * 600):
+            self.assertEqual(evidence.samples([valid, bad]), "?" * 18)
+        self.assertEqual(
+            evidence.samples(
+                ["1.0 second 2 full None match True changed 120000 duplicate False"]
+            ),
+            "?" * 17 + "M",
+        )
+        loaded = "0040:trace:loaddll: Loaded C:\\steam.exe"
+        exited = "0040:trace:process: exit_code 0, process_exiting 1"
+        for rows in (
+            [loaded],
+            [loaded, exited, exited],
+            [loaded, exited.replace("code 0", "code x")],
+        ):
+            self.assertIsNone(evidence.wine_exits(rows)["steam"])
+        for bad in (
+            b"SWAP_DETAIL stop passed\n",
+            b"SWAP_DETAIL stop passed PRIVATE_CANARY\n",
+            b"SWAP_DETAIL stop passed",
+            b"SWAP_DETAIL stop " + b"x" * 500 + b"\n",
+        ):
+            details = host.Details()
+            details.read(b"SWAP_DETAIL stop passed\n")
+            details.read(bad)
+            details.read(b"SWAP_DETAIL wine zero unknown\r\n")
+            details.read(b"SWAP_DETAIL steamvr failed\n")
+            details.read(b"SWAP_DETAIL samples PRIVATE_CANARY\n")
+            details.read(b"SWAP_ADAPTER llvmpipe\n")
+            details.read(b"SWAP_ADAPTER llvmpipe\n")
+            self.assertFalse(details.adapter)
+            with redirect_stdout(io.StringIO()) as report:
+                details.report()
+            self.assertEqual(
+                report.getvalue().splitlines(),
+                [
+                    "detail samples unknown",
+                    "detail wine zero unknown",
+                    "detail steamvr failed",
+                    "detail stop unknown",
+                ],
+            )
+        for fragment in (
+            b"SWAP_ADAPTER llvmpipe",
+            b"PRIVATE_CANARY SWAP_ADAPTER lavapipe\n",
+        ):
+            details = host.Details()
+            details.read(fragment)
+            details.read(b"SWAP_ADAPTER llvmpipe\n")
+            self.assertFalse(details.adapter)
 
     def test_pipe_outlives_group(self) -> None:
         # Hold the same pipe in a second session, as an escaped descendant can.

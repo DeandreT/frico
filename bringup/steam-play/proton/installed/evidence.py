@@ -43,7 +43,46 @@ RETURNS = (
 )
 
 
-def wine_exits(lines: Iterable[str]) -> dict[str, bool]:
+def samples(lines: Iterable[str]) -> str:
+    """Phase, attempt, then window/pixmap/full. Pixel matches do not prove focus."""
+    slots = ["?"] * 18
+    seen: set[int] = set()
+    for line in lines:
+        match = re.fullmatch(
+            r"\d{1,12}\.\d{1,3} (first|second) ([0-2]) (window|pixmap|full) (.*)",
+            line[:512],
+        )
+        if not match:
+            continue
+        phase, attempt, surface, value = match.groups()
+        index = (9 if phase == "second" else 0) + 3 * int(attempt)
+        index += ("window", "pixmap", "full").index(surface)
+        if index in seen or len(line) > 512:
+            slots[index] = "?"
+            seen.add(index)
+            continue
+        seen.add(index)
+        if re.fullmatch(r"unavailable [A-Za-z][A-Za-z0-9_]{0,63}", value):
+            slots[index] = "U"
+            continue
+        score = re.fullmatch(
+            r"(None|b'[0-9]{1,10}') match (True|False) changed (-1|[0-9]{1,6}) duplicate (True|False)",
+            value,
+        )
+        if not score or (surface != "full" and score[1] == "None"):
+            continue
+        changed = int(score[3])
+        if changed > 480000 or (
+            phase == "second" and score[2] == "True" and changed != 120000
+        ):
+            continue
+        if (score[4] == "True") != (changed == 0):
+            continue
+        slots[index] = "M" if score[2] == "True" else "D"
+    return "".join(slots)
+
+
+def wine_exits(lines: Iterable[str]) -> dict[str, bool | None]:
     # Correlate the executable load with the exiting Wine thread. Do not infer
     # a Windows exit code from a Linux pidfd, helper or wrapper.
     loaded, exits = {}, {}
@@ -56,11 +95,18 @@ def wine_exits(lines: Iterable[str]) -> dict[str, bool]:
             loaded.setdefault(image[1].lower(), []).append(m[1])
         code = re.search(r"exit_code (\S+?)[, ]+process_exiting 1\b", line)
         if code:
-            exits.setdefault(m[1], []).append(bool(re.fullmatch(r"(?:0x)?0+", code[1])))
-    return {
-        name: len(loaded.get(name, [])) == 1 and exits.get(loaded[name][0]) == [True]
-        for name in ("steam", "swap12")
-    }
+            token = code[1]
+            zero = bool(re.fullmatch(r"(?:0x)?0+", token))
+            known = zero or bool(
+                re.fullmatch(r"(?:0x[0-9a-fA-F]{1,8}|[1-9][0-9]{0,9})", token)
+            )
+            exits.setdefault(m[1], []).append(zero if known else None)
+    result: dict[str, bool | None] = {}
+    for name in ("steam", "swap12"):
+        ids = loaded.get(name, [])
+        statuses = exits.get(ids[0], []) if len(ids) == 1 else []
+        result[name] = statuses[0] if len(statuses) == 1 else None
+    return result
 
 
 def outcomes(text: str) -> dict[str, int | bool | None]:
@@ -123,7 +169,9 @@ def receipts(drive: Path, adapter: str) -> None:
 
 
 def accepted(
-    app_rc: int | None, results: Mapping[str, int | bool | None], wine: dict[str, bool]
+    app_rc: int | None,
+    results: Mapping[str, int | bool | None],
+    wine: Mapping[str, bool | None],
 ) -> bool:
     return (
         app_rc == 0

@@ -10,7 +10,7 @@ import sys
 from time import monotonic as clock
 from time import sleep
 
-from evidence import Stable, accepted, outcomes, receipts, reported, wine_exits
+from evidence import Stable, accepted, outcomes, receipts, reported, samples, wine_exits
 from placement import require
 import seat_identity
 from seat_memory import drained, shared_pair
@@ -380,7 +380,9 @@ def run() -> int:
         text = output.decode(errors="replace")
         result = outcomes(text)
         log("stages", result)
-        for row in text.splitlines():
+        lines = text.splitlines()
+        print("SWAP_DETAIL samples", samples(lines), flush=True)
+        for row in lines:
             switch = re.fullmatch(
                 r"[\d.]+ (ENABLE_GAMESCOPE_WSI|DISABLE_GAMESCOPE_WSI|"
                 r"GAMESCOPE_WAYLAND_DISPLAY) (.*)",
@@ -395,14 +397,15 @@ def run() -> int:
                 ):
                     state = value[-2]
                 log("renderer-setting", key, state)
-            if re.fullmatch(
-                r"[\d.]+ (?:typed-transfer |(?:first|second) [0-2] (?:window|pixmap|full) |"
-                r"(?:seat|runtime) PRESENT |ack |renderer \d+ gamescope-wsi-mapped ).{1,350}",
-                row,
-            ):
-                log(row)
-        wine = wine_exits(text.splitlines())
-        log("wine", wine)
+        wine = wine_exits(lines)
+        print(
+            "SWAP_DETAIL wine",
+            *(
+                {True: "zero", False: "nonzero", None: "unknown"}[wine[name]]
+                for name in ("steam", "swap12")
+            ),
+            flush=True,
+        )
         state_refs.main()
         base.owner(session)
         graphics(game)
@@ -420,8 +423,8 @@ def run() -> int:
         base.verify_helper(helper, main, group)
         adapter = reported(text)
         receipts(HOME / "compat/pfx/drive_c", adapter)
-        require(not expired and accepted(app_rc, result, wine), "application evidence")
         print("SWAP_ADAPTER", adapter, flush=True)
+        require(not expired and accepted(app_rc, result, wine), "application evidence")
         observer = 0
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - report only class and line before cleanup
         assert exc.__traceback__ is not None
@@ -429,6 +432,12 @@ def run() -> int:
     finally:
         try:
             vr = unit("steamvr")
+            state = vr["ActiveState"]
+            print(
+                "SWAP_DETAIL steamvr",
+                state if state in ("active", "failed", "inactive") else "unknown",
+                flush=True,
+            )
             log(
                 "steamvr",
                 vr["ActiveState"],
@@ -443,6 +452,9 @@ def run() -> int:
         except Exception as exc:  # noqa: BLE001 - preserve primary status and redact details
             log("stop-failure", type(exc).__name__)
             observer = 1
+            print("SWAP_DETAIL stop unverified", flush=True)
+        else:
+            print("SWAP_DETAIL stop passed", flush=True)
     log("application-status", app_rc, "observer-status", observer)
     return seat_identity.observation_status(app_rc, observer)
 
