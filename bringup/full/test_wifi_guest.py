@@ -35,7 +35,10 @@ class GuestModules(unittest.TestCase):
                     command[5:8], ["-S", wifi_guest.RELEASE, "--show-depends"]
                 )
                 name = str(command[-1])
+                self.assertNotEqual(name, "libdes")
                 names = ["af_alg", name] if name.startswith("algif_") else [name]
+                if name == "des_generic":
+                    names = ["libdes", name]
                 result = ""
                 for mod in names:
                     path = root / "usr" / f"{mod}.ko.xz"
@@ -47,7 +50,7 @@ class GuestModules(unittest.TestCase):
             crypto = "af_alg algif_hash algif_skcipher"
             hogp = f"hid_generic uhid hci_uart {crypto}"
             for mode, tail in (
-                ("wifi", f"{crypto} mac80211_hwsim"),
+                ("wifi", f"{crypto} libdes des_generic mac80211_hwsim"),
                 ("bluetooth", f"hci_uart uhid {crypto}"),
                 ("uhid", "hid_generic uhid"),
                 ("hogp", hogp),
