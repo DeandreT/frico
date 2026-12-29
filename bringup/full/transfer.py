@@ -512,6 +512,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
     if args.display and not hasattr(client, "display"):
         parser.error("--display needs the matching root-status/client.py")
+    if (args.display or args.direct) and not getattr(client, "HAS_OBSERVATIONS", True):
+        parser.error(
+            "--display and --direct need status_observations.py beside client.py"
+        )
     if args.hands_on_display and not (
         args.display and args.hands and hasattr(client, "StationUnavailable")
     ):

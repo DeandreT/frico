@@ -598,6 +598,10 @@ device identifiers, network addresses, profiles and raw audio listings.
 
 ## Controller tracking detail
 
+Stage `status_observations.py` beside `client.py` for display, startup and
+tracking requests. The minimal ACM and seat clients use only the standalone
+operations in `client.py`.
+
 Build the normal responder with `tracking-detail` and use the matching
 client and transfer script. Add `--tracking-detail` to `--display --startup
 --tracking --tracking2` for ordinary Basalt. For a stock trial also build

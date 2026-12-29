@@ -158,6 +158,9 @@ python3 bringup/full/transfer.py 1-3 "$WORK/root.gz" "$WORK/media/root.sha256" -
 Enter when the previous device detaches or the root gadget starts enumerating.
 Omit `--wait` to start immediately at that transition. The command keeps
 one exclusive connection through `feed.py` and the paired `client.py`.
+When staging a new host kit for display, direct mode, startup or tracking, copy
+`bringup/root-status/status_observations.py` beside `client.py` from the
+same revision. Keep already paired kits together.
 Without `--feed-only`, allow up to 120 seconds for the first systemd reply.
 `initializing`, `starting` and `degraded` are observations, not login results.
 
