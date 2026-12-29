@@ -17,8 +17,14 @@ and `-cef-disable-gpu-compositing` in order, with `GALLIUM_DRIVER` and
 `MESA_LOADER_DRIVER_OVERRIDE` unset for Steam alone.
 
 Use only the [selection fixture's](seat-selection.md) H4 modules, emulator,
-`pad.py`, `hogp.py`, `seat_selection.py` and `seat_pointer.py`. Omit the
-client masks, selection executable, XTEST, Wi-Fi and all network devices.
+`pad.py`, `hogp.py`, `seat_selection.py` and `seat_pointer.py`. Stage the
+[typed capture pair](seat-capture.md#build-and-stage) `seat_capture.py`
+and `seat-capture` together in `/usr/libexec`. The neutral peer imports
+`seat_selection`, which imports `seat_pointer` and thus `seat_capture`
+before any adapter starts. Use the typed welcome observer for the
+baseline. Earlier CLI captures ignored the trailing `3` and cannot
+establish full composition or qualify hotplug.
+Omit the client masks, selection executable, XTEST, Wi-Fi and all network devices.
 Keep the stock Bluetooth daemon and fresh volatile state. Install
 `neutral_peer.py` and `neutral_observer.py` alongside the welcome observer.
 In the guest copy of `seat-h4.service.in`, replace `frico.selection=once`
