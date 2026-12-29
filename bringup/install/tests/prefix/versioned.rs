@@ -4,6 +4,9 @@ use super::*;
 use plan::hash;
 use std::io::Write;
 
+#[path = "successor.rs"]
+mod successor;
+
 fn client(dir: &Path, phase: &str) -> Command {
     let mut cmd = Command::new("python3");
     cmd.current_dir(dir).env("PYTHONPATH", python_path()).args([
