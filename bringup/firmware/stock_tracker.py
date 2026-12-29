@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import hashlib
 import json
@@ -170,7 +170,12 @@ class Fat(Protocol):
     def chunks(self, entry: Entry) -> Iterable[bytes]: ...
 
 
-def ext_files(fs: Ext4, name: str, paths: list[str]) -> Iterator[tuple[str, File]]:
+Capture = Callable[[str, str, Iterable[bytes]], Iterable[bytes]]
+
+
+def ext_files(
+    fs: Ext4, name: str, paths: list[str], capture: Capture | None
+) -> Iterator[tuple[str, File]]:
     for path in paths + list(TREES[name]):
         for child, inode in fs.walk(path):
             if child == path and path in TREES[name]:
@@ -181,12 +186,15 @@ def ext_files(fs: Ext4, name: str, paths: list[str]) -> Iterator[tuple[str, File
                     continue
                 raise ValueError(f"unexpected file type: {child}")
             else:
+                chunks = fs.chunks(inode)
+                if capture:
+                    chunks = capture(name, child, chunks)
                 yield (
                     child,
                     File(
                         inode.number,
                         inode.size,
-                        fingerprint(fs.chunks(inode), inode.size),
+                        fingerprint(chunks, inode.size),
                     ),
                 )
 
@@ -197,19 +205,27 @@ def require_files(files: dict[str, File], required: list[str]) -> None:
             raise ValueError(f"missing or empty: {path}")
 
 
-def modem_files(fs: Fat, patterns: list[str]) -> dict[str, File]:
+def modem_files(
+    fs: Fat, patterns: list[str], capture: Capture | None = None
+) -> dict[str, File]:
     files = {}
     for pattern in patterns:
         for entry in fs.glob("/image", pattern):
-            files[entry.name.lower()] = File(
-                entry.cluster, entry.size, fingerprint(fs.chunks(entry), entry.size)
+            key = entry.name.lower()
+            chunks = fs.chunks(entry)
+            if capture:
+                chunks = capture("modem", key, chunks)
+            files[key] = File(
+                entry.cluster, entry.size, fingerprint(chunks, entry.size)
             )
     require_files(files, ["cdsp.mdt", "cdspr.jsn"])
     return files
 
 
-def inventory(fs: Ext4, name: str, paths: list[str]) -> dict[str, File]:
-    files = dict(ext_files(fs, name, paths))
+def inventory(
+    fs: Ext4, name: str, paths: list[str], capture: Capture | None = None
+) -> dict[str, File]:
+    files = dict(ext_files(fs, name, paths, capture))
     required = paths.copy()
     if name == "dsp":
         required.append("/cdsp/fastrpc_shell_3")
@@ -230,7 +246,15 @@ def compare(first: dict[str, File], second: dict[str, File]) -> int:
     return len(first)
 
 
-def check(source: Path, phoenix: Path, upstream: Path, work: Path) -> dict[str, int]:
+def check(
+    source: Path,
+    phoenix: Path,
+    upstream: Path,
+    work: Path,
+    *,
+    capture: Capture | None = None,
+    readback: Capture | None = None,
+) -> dict[str, int]:
     stock = phoenix / "tooling/stock"
     build = json.loads(pinned(stock / "firmware.json", CATALOG))["builds"][
         "5.13.8-global-seko"
@@ -264,14 +288,16 @@ def check(source: Path, phoenix: Path, upstream: Path, work: Path) -> dict[str, 
         reader.write_bytes(pinned(upstream / "overpressure" / reader.name, digest))
         readers[module] = runpy.run_path(str(reader))[module.capitalize()]
 
-    def scan(name: str) -> dict[str, File]:
+    def scan(name: str, sink: Capture | None) -> dict[str, File]:
         cls = readers["fat" if name == "modem" else "ext4"]
         with cls.open(partitions[name]) as fs:
             if name == "modem":
-                return modem_files(fs, paths[name])
-            return inventory(fs, name, paths[name])
+                return modem_files(fs, paths[name], sink)
+            return inventory(fs, name, paths[name], sink)
 
-    return {name: compare(scan(name), scan(name)) for name in partitions}
+    return {
+        name: compare(scan(name, capture), scan(name, readback)) for name in partitions
+    }
 
 
 def main() -> int:
