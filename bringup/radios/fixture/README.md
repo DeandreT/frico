@@ -70,8 +70,10 @@ Keep the following changes in the disposable guest only.
    with `*(repo / "bringup/radios/fixture/wifi-drivers").read_text().split()`
    in the module list. This shares the console guest's Wi-Fi selection.
    On Debian `6.12.117+deb13-arm64`, check that `/early/af_alg.ko` loads
-   once before both `algif_hash.ko` and `algif_skcipher.ko`, and that
-   `mac80211_hwsim.ko` loads before `/init`. All must come from the same
+   once before both `algif_hash.ko` and `algif_skcipher.ko`. The guest's
+   iwd also checks for DES at startup. Resolve `des_generic` through
+   `modprobe` so `libdes.ko` loads before `des_generic.ko`, then load
+   `mac80211_hwsim.ko` before `/init`. All must come from the same
    guest kernel tree. Append `wifi.phase=seat` to the guest command
    line. Keep the normal graphical login. Omit the console station and
    probe units, their scripts and the Wi-Fi fixture's `/init`.

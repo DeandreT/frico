@@ -1,3 +1,4 @@
 algif_hash
 algif_skcipher
+des_generic
 mac80211_hwsim
