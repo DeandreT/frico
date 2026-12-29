@@ -22,6 +22,38 @@ and probes. The second requires the separate candidate size, hash and build
 ID before loading anything. Never pass these outputs to the board staging
 or image tools. Remove the private directory after all readers exit.
 
+## Combined quiet tracking and bounded lookup
+
+Append `--combined` to **both** commands in a fresh private directory.
+This applies `frame_combined.patch` after the elapsed transition. The
+additional delta comes from the [combined fixture](https://github.com/DeandreT/frico/pull/876).
+Neither command needs that branch. Verify the two generated IMU digests
+and the full CTrack set before and after compilation. In sorted filename
+order the set digest hashes each basename, a zero byte and the binary
+SHA-256 of that file. Require a fresh object for every CTrack C++ source.
+The combined plugin has its own test pin. Rebuild every consumer together:
+the publication now carries a startup term.
+
+The combined probe supplies ideal optical reports, gravity and a constant
+60 mm/s translation through the fusion API. At each moving publication
+after the first accepted report, query offsets 0, 2, 4, 20 and 41 ms
+from source time. Compare a synthetic lever-arm aim with analytic truth
+and independently replay the signed lookup using the number of preceding
+reports to reconstruct the ramp. Count the startup term once on translation
+only. A detached angular-velocity case also checks a positive lookup
+beyond the prediction stamp. Report the difference from omitting the term
+as a sensitivity check. It cannot replace the original scheduled replay.
+
+For the quiet case, change the optical anchor and check the IMU step
+counter, held attitude and corrected position through 40 ms. Withhold
+the next report to test expiry. Separately report loss and test hold,
+tracking reset, reacquisition and motion. The injected reports bypass
+camera solving, Runner scheduling, client requests and physical sensing.
+The provider ABI check enumerates interfaces and tests rejection of an
+unknown one in a separate process before the startup cases.
+
+## Scope of both modes
+
 The control executable links the plugin build's actual IMU object. It
 checks the fixed default step, orientation stillness, elapsed position
 recurrence, previous velocity, interruption and reset with synthetic data.
