@@ -107,7 +107,7 @@ class Wire(unittest.TestCase):
         registry = control = None
         requests = 0
         with self.server.accept()[0] as conn, conn.makefile("rb") as stream:
-            conn.settimeout(5)
+            conn.settimeout(50 if case == "backstop" else 5)
             while header := stream.read(8):
                 obj, op, size = struct.unpack("=IHH", header)
                 self.assertTrue(8 <= size <= 4096)
@@ -123,9 +123,15 @@ class Wire(unittest.TestCase):
                     if case == "stall" or (requests and case == "unsynced"):
                         continue
                     conn.sendall(message(callback, 0, word(1)) + message(1, 1, payload))
-                    if requests and case == "after":
+                    if requests and case in ("after", "callback", "stop-race"):
                         self.assertTrue(self.synced.wait(3))
-                        conn.sendall(message(control, 2, string(self.paths[-1])))
+                        try:
+                            conn.sendall(message(control, 2, string(self.paths[-1])))
+                        except (BrokenPipeError, ConnectionResetError):
+                            if case != "stop-race":
+                                raise
+                        if case == "stop-race":
+                            break
                 elif (obj, op) == (registry, 0):
                     self.assertEqual(payload[:-4], word(9) + string(name) + word(bound))
                     (control,) = struct.unpack("=I", payload[-4:])
@@ -153,7 +159,13 @@ class Wire(unittest.TestCase):
                     self.assertEqual((info.st_nlink, info.st_size), (0, 0))
                     self.assertNotIn(path, self.paths)
                     self.paths.append(path)
-                    if case in ("unsynced", "no-write"):
+                    if case in (
+                        "unsynced",
+                        "no-write",
+                        "callback",
+                        "backstop",
+                        "stop-race",
+                    ):
                         continue
                     if case == "disconnect":
                         break

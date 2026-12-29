@@ -205,3 +205,50 @@ bracket. Logging can lag the write; a writer can also outlive retirement.
 Vulkan and allocation messages provide context only. Even a readable tail
 is partial: earlier, lost, filtered or later messages may be absent.
 Missing coverage and diagnostics never change capture or shutdown results.
+
+### Observe a late save
+
+Add `frico.late=once` only with the passive mismatch and progress markers.
+The caller still returns a timeout at its 22-second deadline and latches
+the request unresolved for the rest of the boot. Its size is the last
+sample observed by the deadline; absent observations stay unknown. A
+deferred transfer has no exit or cleanup stamp in this initial receipt.
+
+On timeout the visual worker gives a background reader sole ownership of
+the existing client, private directory and anonymous output. The reader
+checks size only. It retires the path on callback, client exit (including
+the native alarm 38 seconds after synchronization), or visual teardown,
+whichever comes first. It also retires oversized output. Teardown wakes
+the reader immediately and joins cleanup without waiting for a save. The
+original client may already have exited when retirement starts. A writer
+that opened the anonymous file earlier can finish after retirement.
+
+Correlate `client-progress` with the frozen request time. `sampled` dates
+the last application size observation, `cutoff` the original deadline,
+`late_first` the first positive periodic sample during the extension, and
+`size_at` the final size observation. A matching callback can arrive
+without any positive periodic sample. Keep callback, forced termination,
+exit status and cleanup independent. The diagnostic reader never decodes
+or scores late bytes, submits a replacement, or updates the latch.
+
+`after-cutoff-before-retirement` places a stock journal receipt between
+the deadline and the start of the rename. It cannot date the open or
+prove that the target descriptor was reachable. A receipt after retirement
+can reflect an earlier failure. The snapshot may miss delayed messages.
+The unchanged visual gates can end the trial before the native alarm.
+
+For this mode the observer pins one private directory under the guest
+user's runtime directory. The worker creates its ordinary per-request
+directory inside it. Only the late helper arms Linux parent-death SIGKILL
+and checks the launching worker is still its parent. If the worker dies,
+including on the sample alarm, the kernel terminates a surviving helper.
+After issuing packaged stop the observer can retire the remaining live
+directory and remove the link using the pinned descriptor. It never takes
+a cleanup path from a diagnostic message. The observer reports directory
+removal separately from native exit and deferred cleanup.
+
+The observer compares visual transfer receipts with private datagrams.
+A missing terminal receipt for a deferred timeout, malformed or lost
+progress, interrupted worker or leftover directory means incomplete
+coverage. A recovered directory cannot establish that the worker completed
+cleanup. Preserve the original timeout and unresolved latch in every case.

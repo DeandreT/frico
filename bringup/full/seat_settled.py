@@ -235,6 +235,7 @@ class Passive(Trial):
                 try:
                     self.journal.finish()
                 except Exception:  # noqa: BLE001 - preserve the original stop outcome
+                    visual.optional_log("progress-coverage", "incomplete")
                     visual.optional_log("journal-coverage", "unavailable")
 
 
@@ -253,7 +254,7 @@ def main() -> int:
         if trial.roles is not None and "frico.progress=once" in markers:
             from seat_progress import observe
 
-            result = observe(trial, MARKER)
+            result = observe(trial, MARKER, late="frico.late=once" in markers)
         else:
             result = run(trial, MARKER)
         if trial.roles is not None:
@@ -265,6 +266,17 @@ def main() -> int:
             from seat_progress import record
 
             visual.progress = record
+            if "frico.late=once" in markers and "SEAT_LATE_ROOT" in os.environ:
+                from seat_capture import Late
+
+                visual.RUNTIME = Path(os.environ["SEAT_LATE_ROOT"])
+                visual.late = Late(record)
+                try:
+                    return visual.main(Settled)
+                finally:
+                    visual.late.stop()
+                    if visual.late.incomplete:
+                        visual.optional_log("progress-coverage", "incomplete")
     return visual.main(Settled)
 
 

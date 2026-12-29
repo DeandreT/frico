@@ -2,10 +2,12 @@
 // One typed request. The supervisor retains the anonymous output and deadline.
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -78,6 +80,12 @@ static void removed(void *data, struct wl_registry *registry, uint32_t id)
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[2], "--progress")) {
+        // Only the late observer supplies its PID. Close the race where the
+        // worker died before we armed the kernel's parent-death signal.
+        const char *owner = getenv("SEAT_LATE_OWNER");
+        if (owner && (prctl(PR_SET_PDEATHSIG, SIGKILL) ||
+                      getppid() != strtol(owner, NULL, 10)))
+            return 1;
         int flags = fcntl(STDERR_FILENO, F_GETFL);
         progress = flags >= 0 && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0;
         argc--;
