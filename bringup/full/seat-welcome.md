@@ -80,9 +80,17 @@ direct child with the expected UID, name, parent, installed executable,
 start time, then verify the same helper again after reading mappings
 and paint counters. A known helper cannot disappear or change.
 
-Before the first helper appears, an empty result can only wait within
-the original readiness limit. An incomplete inventory ends observation.
-Report its stage, elapsed guest time and number of process records checked.
+Before the first helper appears, two complete empty sweeps can only wait
+within the original readiness limit. A member can vanish between reading
+`cgroup.procs` and reading its parent or name. For one `ENOENT` or `ESRCH`
+on an unidentified member, discard that sweep and require two consecutive
+complete sweeps from fresh membership lists. Keep the same six-second
+budget and outer alarm (at most four sweeps). Never promote the missing
+PID to a candidate. Preserve any identified candidate, prior complete
+absence and independent failures across a discard. Loss of a pinned
+process or candidate, a second disappearance or incomplete proof ends
+observation. Report stage, role, elapsed guest time and inspected count
+without member identifiers.
 Keep the broader user-wide check for survivors after stop: a process
 that escaped the service group would be invisible to a group-only check.
 
