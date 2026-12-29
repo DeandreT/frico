@@ -1,0 +1,35 @@
+# Observe Frame welcome without input
+
+Use only a disposable [virtual seat](virtual-seat.md) with the fresh
+compressed-home [instruction clock profile](seat-memory.md#follow-one-replacement-in-the-same-login-without-reading-pixels).
+Retain the automatic first start only. Set `Restart=no` on the guest Steam
+and SteamVR services, preserve the stock start commands, and apply the
+documented software graphics overrides. Keep Steam's 20-second stop.
+Verify the running QEMU clock arguments, four CPUs, 7680 MiB and no NIC.
+
+Add `frico.welcome=once` to the guest command line. Put `observe-welcome.sh`
+(executable), `welcome_observer.py`, `seat_memory.py`, `seat_welcome.py`,
+`seat-login-gate` and the private `seat-reference` under `/usr/libexec`.
+Use only the first 90,972 bytes of the approved green templates, controller
+then Continue. Add `ExecStartPost=/usr/libexec/observe-welcome.sh fresh`
+to `frico-compressed-home.service` before home initialization. Run
+`/usr/libexec/observe-welcome.sh` from the serial-gated seat journal unit.
+Use the ordinary paired serial reboot even on an observation failure.
+
+The first probe verifies the empty mounted volume. The observer checks
+the visible mount, the live client root, arguments and packaged executable
+digests, the direct helper and shared pair. Only aggregate counters from
+the new installation leave the guest. The factory marker and any route
+mentions do not tell us the result of the client's internal factory check
+or its current route. Do not attach to the browser.
+
+Read each approved rectangle independently. Results are in window,
+named pixmap, then Gamescope order. Request a fresh full PNG through a
+private FIFO only once both drawable controller regions match. Discard
+the PNG after scoring. Compare earlier matching drawable bytes privately
+against later composition samples to identify stale art. A mismatch,
+incomplete sample, change during capture or gap over 30 guest seconds
+breaks the 90-second interval. A different window, structure event,
+client, helper or established shared pair ends the comparison. Report the
+last diagnostic and drainage independently. The test never activates
+Continue and cannot establish that a later page was reached.
