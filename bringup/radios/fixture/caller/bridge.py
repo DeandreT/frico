@@ -67,7 +67,7 @@ def sample_coverage(root: Path) -> bool:
                 and right["start_ns"] - left["end_ns"] > (20 + 25) * second
             ):
                 return False
-        return (
+        return bool(
             complete
             and initial <= 893 * second
             and any(
@@ -105,7 +105,7 @@ def timeline_coverage(root: Path) -> bool:
         if events[0]["seen_ns"] > samples[0]["start_ns"]:
             print("STATION_INCOMPLETE initial", flush=True)
             complete = False
-        complete = (
+        complete = bool(
             complete
             and "baseline" in events[0]
             and all(a["seen_ns"] <= b["seen_ns"] for a, b in pairwise(events))
