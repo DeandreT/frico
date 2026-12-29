@@ -19,7 +19,7 @@ class Event(NamedTuple):
     result: int
 
 
-def decode(lines: list[bytes]) -> list[Event]:
+def decode(lines: list[bytes], *, first: bool = False) -> list[Event]:
     def single(pattern: bytes) -> int:
         matches = [m for line in lines if (m := re.fullmatch(pattern, line))]
         if len(matches) != 1:
@@ -50,7 +50,10 @@ def decode(lines: list[bytes]) -> list[Event]:
             e.slot != slot
             or e.pid != pid
             or not start <= e.ns <= end
-            or not 1 <= e.kind <= 9
+            or not (
+                1 <= e.kind <= 9
+                or (first and (10 <= e.kind <= 31 or 40 <= e.kind <= 50))
+            )
         ):
             raise ValueError("Uncommitted, misordered or unattributed event")
         key = e.chain, e.call
@@ -59,6 +62,8 @@ def decode(lines: list[bytes]) -> list[Event]:
                 raise ValueError("Invalid create ordinal")
         elif e.kind != 2 and e.chain not in counts:
             raise ValueError("No successful create for chain")
+        if e.kind > 9:
+            continue
         if e.kind in (1, 3, 5, 7):
             if key in pending or not (
                 e.call == slot
@@ -76,7 +81,7 @@ def decode(lines: list[bytes]) -> list[Event]:
     return records
 
 
-def report_late(lines: list[bytes]) -> None:
+def report_late(lines: list[bytes], *, first: bool = False) -> None:
     """Print the independent observations before applying qualification gates."""
 
     def raw_slots(label: str) -> None:
@@ -111,20 +116,31 @@ def report_late(lines: list[bytes]) -> None:
         print("Zero reservations; no recorded calls, recorder activity unconfirmed")
     if len(slots) == 1 and int(slots[0][1]) > 128:
         print("Overflow: retained prefix only; terminal outcomes unknown")
+        if first:
+            for line in lines:
+                if line.startswith(b"TRACE-SLOT "):
+                    kind = line.split()[2:3]
+                    if kind in ([b"31"], [b"50"]):
+                        print(
+                            "Prefix cutoff marker:",
+                            "path" if kind == [b"31"] else "worker",
+                        )
         raw_slots("prefix")
         raise ValueError("Trace overflow")
     try:
-        report(lines)
+        report(lines, first=first)
     except ValueError:
         print("Unqualified trace; raw slots without writer IDs:")
         raw_slots("slot")
         raise
-    check_prestop(lines, late=True)
+    check_prestop(lines, late=True, first=first)
 
 
-def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
+def check_prestop(
+    lines: list[bytes], *, late: bool = False, first: bool = False
+) -> None:
     """Qualify only the marked, single-swapchain PICO arm."""
-    events = decode(lines)
+    events = decode(lines, first=first)
 
     def one(prefix: bytes) -> list[bytes]:
         matches = [line.split() for line in lines if line.startswith(prefix + b" ")]
@@ -144,6 +160,13 @@ def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
     )
     start = clocks[b"returned"][2]
     failures = []
+    if first:
+        diagnostic = runpy.run_path(str(Path(__file__).with_name("frame_first.py")))
+        try:
+            diagnostic["explain"](events)
+        except ValueError as error:
+            print("First-image evidence incomplete:", error)
+            failures.append(str(error))
     if late:
         _, begin, code = one(b"FRAME-WINDOW")
         if code != one(b"FRAME-STARTUP")[1] or code not in (b"0", b"255"):
@@ -253,6 +276,10 @@ def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
     for e in events:
         if e.chain != 1:
             raise ValueError("Unexpected swapchain")
+        if e.kind > 9:
+            if e.kind == 30:
+                acquired.pop(e.x, None)
+            continue
         if e.kind in (1, 3, 5, 7):
             if e.call != e.slot:
                 raise ValueError("Reused single-chain ordinal")
@@ -323,8 +350,8 @@ def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
         raise ValueError(f"Incomplete or failed pre-stop trial: {failures}")
 
 
-def report(lines: list[bytes]) -> None:
-    events = decode(lines)
+def report(lines: list[bytes], *, first: bool = False) -> None:
+    events = decode(lines, first=first)
     print(f"Committed {len(events)}/128 slots; no gaps")
     descriptions = (
         "",
@@ -339,6 +366,11 @@ def report(lines: list[bytes]) -> None:
         "queue-return position={x} result={result}",
     )
     for e in events:
+        if e.kind > 9:
+            print(
+                f"{e.ns} diagnostic={e.kind} anchor={e.call} x={e.x} y={e.y} detail={e.result}"
+            )
+            continue
         label = descriptions[e.kind].format(x=e.x, y=e.y, result=e.result)
         print(f"{e.ns} chain={e.chain} call={e.call} {label}")
         if e.kind in (1, 3, 5, 7) and not any(

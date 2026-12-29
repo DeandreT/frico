@@ -1,0 +1,293 @@
+--- a/src/vulkan/runtime/vk_queue.h
++++ b/src/vulkan/runtime/vk_queue.h
+@@ -58,2 +58,3 @@
+    uint32_t index_in_family;
++   uint64_t first_id, first_serial, first_state;
+
+@@ -274,2 +275,3 @@
+    struct list_head link;
++   uint64_t first_serial;
+
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -24,2 +24,3 @@
+ #include "vk_queue.h"
++#include "frame_first.h"
+
+@@ -55,3 +56,5 @@
+
++   static uint64_t next_queue;
+    memset(queue, 0, sizeof(*queue));
++   queue->first_id = __atomic_add_fetch(&next_queue, 1, __ATOMIC_RELAXED);
+    vk_object_base_init(device, &queue->base, VK_OBJECT_TYPE_QUEUE);
+@@ -553,3 +556,7 @@
+    mtx_lock(&queue->submit.mutex);
++   submit->first_serial = ++queue->first_serial;
+    list_addtail(&submit->link, &queue->submit.submits);
++   first_path(FIRST_PUSH, first_submit, queue->first_id, submit->first_serial, 0);
++   first_work(FIRST_ENQUEUE, (struct first_job){queue->first_id, submit->first_serial},
++              submit->command_buffer_count);
+    cnd_signal(&queue->submit.push);
+@@ -757,2 +764,3 @@
+
++      first_worker = (struct first_job){queue->first_id, submit->first_serial};
+       /* Drop the lock while we wait */
+@@ -760,2 +768,3 @@
+
++      FIRST_PHASE(queue, FIRST_WAIT, submit->wait_count);
+       result = vk_sync_wait_many(queue->base.device,
+@@ -768,3 +777,6 @@
+
++      FIRST_PHASE(queue, FIRST_DISPATCH, 0);
+       result = vk_queue_submit_final(queue, submit);
++      FIRST_PHASE(queue, FIRST_DONE, result);
++      first_worker = (struct first_job){0};
+       if (unlikely(result != VK_SUCCESS)) {
+@@ -958,3 +970,3 @@
+ static VkResult
+-vk_queue_submit_move_binary_waits_to_temps(struct vk_device *device,
++vk_queue_submit_move_binary_waits_to_temps(struct vk_queue *queue,
+                                            struct vk_queue_submit *submit,
+@@ -962,2 +974,3 @@
+ {
++   struct vk_device *device = queue->base.device;
+    VkResult result;
+@@ -1027,4 +1040,6 @@
+        */
++      first_path(FIRST_PENDING, first_submit, queue->first_id, i, 0);
+       result = vk_sync_wait(device, submit->waits[i].sync, 0,
+                             VK_SYNC_WAIT_PENDING, UINT64_MAX);
++      first_path(FIRST_PENDING_DONE, first_submit, queue->first_id, i, result);
+       if (unlikely(result != VK_SUCCESS))
+@@ -1091,3 +1106,3 @@
+       if (vk_device_supports_threaded_submit(device)) {
+-         result = vk_queue_submit_move_binary_waits_to_temps(device, submit, false);
++         result = vk_queue_submit_move_binary_waits_to_temps(queue, submit, false);
+          if (unlikely(result != VK_SUCCESS))
+@@ -1143,3 +1158,3 @@
+    case VK_QUEUE_SUBMIT_MODE_THREADED:
+-      result = vk_queue_submit_move_binary_waits_to_temps(device, submit, true);
++      result = vk_queue_submit_move_binary_waits_to_temps(queue, submit, true);
+       if (unlikely(result != VK_SUCCESS))
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -24,2 +24,3 @@
+ #include "lvp_private.h"
++#include "frame_first.h"
+ #include "lp_texture_handle.h"
+@@ -1904,2 +1905,3 @@
+
++   FIRST_PHASE(vk_queue, FIRST_COMPLETE_WAIT, submit->wait_count);
+    VkResult result = vk_sync_wait_many(&device->vk,
+@@ -1928,2 +1930,3 @@
+
++   FIRST_PHASE(vk_queue, FIRST_EXECUTE, submit->command_buffer_count);
+    for (uint32_t i = 0; i < submit->command_buffer_count; i++) {
+@@ -1935,4 +1938,7 @@
+
+-   if (submit->command_buffer_count > 0)
++   if (submit->command_buffer_count > 0) {
++      FIRST_PHASE(vk_queue, FIRST_FLUSH, 0);
+       queue->ctx->flush(queue->ctx, &queue->last_fence, 0);
++   }
++   FIRST_PHASE(vk_queue, FIRST_SIGNAL, submit->signal_count);
+
+--- a/src/gallium/drivers/llvmpipe/lp_scene.h
++++ b/src/gallium/drivers/llvmpipe/lp_scene.h
+@@ -144,2 +144,3 @@
+ struct lp_scene {
++   uint64_t first_queue, first_serial;
+    struct pipe_context *pipe;
+--- a/src/gallium/drivers/llvmpipe/lp_rast.c
++++ b/src/gallium/drivers/llvmpipe/lp_rast.c
+@@ -28,2 +28,3 @@
+ #include <limits.h>
++#include "frame_first.h"
+ #include "util/u_memory.h"
+@@ -1071,2 +1072,4 @@
+
++   struct first_job job = { scene->first_queue, scene->first_serial };
++   unsigned bins = 0;
+    if (!task->rast->no_rast) {
+@@ -1078,4 +1081,7 @@
+       while ((bin = lp_scene_bin_iter_next(scene, &i, &j))) {
+-         if (!is_empty_bin(bin))
++         if (!is_empty_bin(bin)) {
+             rasterize_bin(task, bin, i, j);
++            if (++bins == 1 || bins == 256)
++               first_work(FIRST_BIN, job, bins);
++         }
+       }
+@@ -1098,2 +1104,3 @@
+    if (scene->fence) {
++      first_work(FIRST_SCENE_DONE, job, bins);
+       lp_fence_signal(scene->fence);
+@@ -1114,2 +1121,5 @@
+
++   /* Only credit the submit thread which actually dispatched this scene. */
++   scene->first_queue = first_worker.queue;
++   scene->first_serial = first_worker.serial;
+    lp_fence_reference(&rast->last_fence, scene->fence);
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -254,3 +254,5 @@
+    struct wsi_image_info image_info;
+-   uint64_t frame_chain;
++   uint64_t frame_chain, first_acquired;
++   uint32_t first_index;
++   bool first_is_display, first_claimed;
+    uint32_t image_count;
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1422,2 +1422,3 @@
+ #include "frame_trace.h"
++#include "frame_first_impl.h"
+
+@@ -1582,2 +1583,7 @@
+    frame_event(2, id, id, count, 0, result);
++   if (result == VK_SUCCESS && id == 1) {
++      VK_FROM_HANDLE(wsi_swapchain, chain, *out);
++      first_path(FIRST_BACKEND, id, chain->first_is_display, chain->wsi->sw,
++                 chain->blit.type);
++   }
+    return result;
+@@ -2355,2 +2361,8 @@
+    frame_event(6, chain->frame_chain, call, valid, valid ? *pImageIndex : 0, result);
++   if (chain->frame_chain == 1 && result == VK_SUCCESS && call &&
++       !__atomic_exchange_n(&chain->first_claimed, true, __ATOMIC_RELAXED)) {
++      chain->first_index = *pImageIndex;
++      first_arm(device, call);
++      __atomic_store_n(&chain->first_acquired, call, __ATOMIC_RELEASE);
++   }
+    return result;
+@@ -2482,2 +2494,14 @@
+          call = event;
++   }
++   uint64_t focus = 0;
++   if (call && pPresentInfo->swapchainCount == 1) {
++      VK_FROM_HANDLE(wsi_swapchain, chain, pPresentInfo->pSwapchains[0]);
++      if (chain->frame_chain == 1 &&
++          __atomic_load_n(&chain->first_acquired, __ATOMIC_ACQUIRE) &&
++          chain->first_index == pPresentInfo->pImageIndices[0] &&
++          __atomic_exchange_n(&chain->first_acquired, 0, __ATOMIC_ACQ_REL)) {
++         focus = call;
++         first_path(FIRST_PRESENT, focus, queue->first_id, chain->first_index,
++                    pPresentInfo->waitSemaphoreCount);
++      }
+    }
+@@ -2816,4 +2840,8 @@
+       };
++      first_path(FIRST_SUBMIT, focus, queue->first_id, command_buffer_count, fence_count);
++      first_submit = focus;
+       VkResult result = wsi_queue_submit2_unordered(wsi, queue, &submit_info,
+                                                     fence_count, fences);
++      first_submit = 0;
++      first_path(FIRST_SUBMITTED, focus, queue->first_id, 0, result);
+       if (result != VK_SUCCESS) {
+@@ -2928,4 +2956,6 @@
+       if (wsi->sw) {
+-         wsi->WaitForFences(vk_device_to_handle(dev),
++         first_path(FIRST_FENCE, focus, queue->first_id, image_index, 0);
++         VkResult waited = wsi->WaitForFences(vk_device_to_handle(dev),
+                             1, &swapchain->fences[image_index], true, ~0ull);
++         first_path(FIRST_FENCE_DONE, focus, queue->first_id, image_index, waited);
+       }
+@@ -2936,2 +2966,3 @@
+
++      first_display = focus;
+       results[i] = swapchain->queue_present(swapchain, image_index,
+@@ -2939,2 +2970,4 @@
+                                             region);
++      first_display = 0;
++      first_path(FIRST_RETURN, focus, queue->first_id, image_index, results[i]);
+       if (results[i] != VK_SUCCESS && results[i] != VK_SUBOPTIMAL_KHR)
+@@ -2967,2 +3000,4 @@
+    }
++   if (focus)
++      __atomic_store_n(&first_acquire, 0, __ATOMIC_RELEASE);
+    return final_result;
+--- a/src/vulkan/wsi/wsi_common_display.c
++++ b/src/vulkan/wsi/wsi_common_display.c
+@@ -58,2 +58,3 @@
+ #include <sys/mman.h>
++#include "frame_first.h"
+ #include <errno.h>
+@@ -497,3 +498,3 @@
+    void *scanout;
+-   uint64_t scanout_size;
++   uint64_t scanout_size, first_call;
+    uint32_t pitch;
+@@ -1991,2 +1992,4 @@
+          chain->images[i].state = WSI_IMAGE_IDLE;
++         first_path(FIRST_IDLE, chain->images[i].first_call, i, chain->images[i].flip_sequence, 0);
++         chain->images[i].first_call = 0;
+       }
+@@ -2112,2 +2115,4 @@
+                      image - &(image->chain->images[0]), frame);
++   if (image->state == WSI_IMAGE_FLIPPING)
++      first_path(FIRST_FLIP, image->first_call, image - chain->images, image->flip_sequence, 0);
+    image->state = WSI_IMAGE_DISPLAYING;
+@@ -2249,2 +2254,9 @@
+       chain->images[index].state = WSI_IMAGE_IDLE;
++      if (drv_chain->frame_chain == 1 &&
++          __atomic_load_n(&drv_chain->first_acquired, __ATOMIC_ACQUIRE) &&
++          drv_chain->first_index == index) {
++         uint64_t acq = __atomic_exchange_n(&drv_chain->first_acquired, 0, __ATOMIC_ACQ_REL);
++         first_path(FIRST_RELEASE, acq, index, 0, 0);
++         first_stop();
++      }
+    }
+@@ -2952,3 +2964,3 @@
+ static int
+-drm_atomic_commit(wsi_display_connector *connector, struct wsi_display_image *image, bool test_only)
++drm_atomic_commit(wsi_display_connector *connector, struct wsi_display_image *image, bool test_only, uint64_t present_call)
+ {
+@@ -3044,3 +3056,7 @@
+
++   if (present_call)
++      first_path(FIRST_ATOMIC, present_call, image - image->chain->images, image->flip_sequence, 0);
+    ret = drmModeAtomicCommit(fd, req, flags, image);
++   if (present_call)
++      first_path(FIRST_COMMIT, present_call, image - image->chain->images, image->flip_sequence, ret);
+    if (ret)
+@@ -3074,3 +3090,4 @@
+       chain->base.image_info.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+-      drm_atomic_commit(connector, &chain->images[0], false);
++      chain->images[0].first_call = 0;
++      drm_atomic_commit(connector, &chain->images[0], false, 0);
+    }
+@@ -3263,3 +3280,3 @@
+
+-      int ret = drm_atomic_commit(connector, image, false);
++      int ret = drm_atomic_commit(connector, image, false, image->first_call);
+       if (ret == 0) {
+@@ -3342,2 +3359,3 @@
+
++   first_path(FIRST_DISPLAY, first_display, image_index, image->scanout != NULL, 0);
+    /* Bail early if the swapchain is broken */
+@@ -3357,2 +3375,3 @@
+          fprintf(stderr, "DIRECT-WSI first present %ux%u pid=%d\n", e.width, e.height, getpid());
++      first_path(FIRST_COPY, first_display, image_index, e.height, 0);
+       for (uint32_t y = 0; y < e.height; y++)
+@@ -3361,2 +3380,3 @@
+                 e.width * 4);
++      first_path(FIRST_COPIED, first_display, image_index, e.height, 0);
+    }
+@@ -3364,2 +3384,3 @@
+    mtx_lock(&wsi->wait_mutex);
++   first_path(FIRST_LOCKED, first_display, image_index, 0, 0);
+
+@@ -3374,2 +3395,4 @@
+    image->state = WSI_IMAGE_QUEUED;
++   image->first_call = first_display;
++   first_path(FIRST_QUEUED, first_display, image_index, image->flip_sequence, 0);
+
+@@ -3538,2 +3561,3 @@
+    chain->base.queue_present = wsi_display_queue_present;
++   chain->base.first_is_display = true;
+    chain->base.set_timing_request = wsi_display_set_timing_request;
+@@ -3576,3 +3600,3 @@
+       if (result == VK_SUCCESS) {
+-         ret = drm_atomic_commit(display_mode->connector, &chain->images[image], true);
++         ret = drm_atomic_commit(display_mode->connector, &chain->images[image], true, 0);
+          if (ret != 0) {
