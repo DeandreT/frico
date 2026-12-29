@@ -4,6 +4,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=${1:?new absolute build directory}
+shift
+[[ $# = 0 || ( $# = 1 && $1 = --permanent-maintenance ) ]] || exit 2
 [[ $work = /* ]]
 mkdir -m700 "$work"
 manifest="$here/Cargo.toml"
@@ -35,4 +37,4 @@ RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature
     cargo +nightly build "${common[@]}" --manifest-path "$here/../../root-status/Cargo.toml" \
     --target aarch64-unknown-linux-musl --bin pico-station
 sh "$here/stage.sh" "$work/overlay" "$work/target/$target/release/libpico_panel.so" \
-    "$work/target/aarch64-unknown-linux-musl/release/pico-station"
+    "$work/target/aarch64-unknown-linux-musl/release/pico-station" "$@"
