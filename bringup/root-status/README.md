@@ -8,6 +8,9 @@ configfs mount, into the new root. The service reads `acm.root/port_num` under
 the loader's input timeout. It never rebinds the controller. The standalone
 diagnostic uses a different product and protocol.
 
+For a guarded installed trial, the optional [two-start persistence
+check](persistence.md) uses a separate service and a read-only status query.
+
 ## Add the overlay
 
 From the repository root with a private work directory:
