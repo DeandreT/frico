@@ -12,6 +12,8 @@ mod probes;
 mod startup;
 mod steamvr;
 mod turnip;
+#[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+mod volume;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -182,6 +184,7 @@ fn serve(
     panel: fn() -> String,
     platform: fn() -> String,
     aborts: fn() -> String,
+    #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -210,6 +213,11 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+                    "FRICO_OS_VOLUME" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_VOLUME_V1 {id} {}", volume())?;
+                    }
                     #[cfg(feature = "display-test")]
                     "FRICO_OS_DIRECT2" => {
                         pending = None;
@@ -318,6 +326,10 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+    if args == ["--volume-metadata"] {
+        return volume::helper();
+    }
     #[cfg(feature = "display-test")]
     if args == ["--display-supervisor"] {
         return direct::supervise();
@@ -360,6 +372,8 @@ fn main() -> io::Result<()> {
         panel::snapshot,
         platform::snapshot,
         aborts::snapshot,
+        #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+        volume::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");

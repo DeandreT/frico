@@ -103,8 +103,21 @@ fn seat_flags() -> String {
     format!("{capable}{flags}")
 }
 
-fn gamescope(text: &str) -> String {
-    let notify = match (
+pub(super) fn installed_main(
+    proc: &std::path::Path,
+    installed: &std::path::Path,
+    uid: u32,
+) -> Option<bool> {
+    let exe = fs::metadata(proc.join("exe")).ok()?;
+    let installed = fs::metadata(installed).ok()?;
+    Some(
+        fs::metadata(proc).ok()?.uid() == uid
+            && (exe.dev(), exe.ino()) == (installed.dev(), installed.ino()),
+    )
+}
+
+pub(super) fn notify_state(text: &str) -> char {
+    match (
         field(text, "Type="),
         field(text, "ActiveState="),
         field(text, "SubState="),
@@ -112,7 +125,11 @@ fn gamescope(text: &str) -> String {
         (Some("notify" | "notify-reload"), Some("active"), Some("running")) => '1',
         (Some("notify" | "notify-reload"), Some("inactive" | "activating" | "failed"), _) => '0',
         _ => '?',
-    };
+    }
+}
+
+fn gamescope(text: &str) -> String {
+    let notify = notify_state(text);
     let executable = field(text, "MainPID=")
         .and_then(|v| v.parse::<u32>().ok())
         .and_then(|pid| {
@@ -120,17 +137,8 @@ fn gamescope(text: &str) -> String {
                 return Some('0');
             }
             let proc = format!("/proc/{pid}");
-            let exe = fs::metadata(format!("{proc}/exe")).ok()?;
-            let installed = fs::metadata("/usr/bin/gamescope").ok()?;
-            Some(
-                if fs::metadata(proc).ok()?.uid() == 1000
-                    && (exe.dev(), exe.ino()) == (installed.dev(), installed.ino())
-                {
-                    '1'
-                } else {
-                    '0'
-                },
-            )
+            installed_main(proc.as_ref(), "/usr/bin/gamescope".as_ref(), 1000)
+                .map(|ok| if ok { '1' } else { '0' })
         })
         .unwrap_or('?');
     format!("{notify}{executable}")

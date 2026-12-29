@@ -8,8 +8,9 @@ const MAIN: Main = Main {
     start_us: 900,
     restarts: 2,
     process_ticks: 10,
+    exe: (1, 2),
 };
-const UNKNOWN: &str = "main=same up=unknown down=unknown up_fds=? down_fds=?";
+const UNKNOWN: &str = "unavailable";
 
 struct Fixture(PathBuf);
 
@@ -46,7 +47,7 @@ fn event(root: &Path, index: u32, up: bool) {
 
 fn fixture() -> Fixture {
     let root = std::env::temp_dir().join(format!(
-        "frico-volume-{}-{:?}",
+        "v-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -81,10 +82,7 @@ fn character(path: &Path) -> Option<Option<Node>> {
 #[test]
 fn split_keys_duplicates_and_unrelated_descriptors() {
     let f = fixture();
-    assert_eq!(
-        observe(&f.0, &character, || Some(MAIN)),
-        "main=same up=expected down=expected up_fds=2 down_fds=1"
-    );
+    assert_eq!(observe(&f.0, &character, || Some(MAIN)), "same 2 1");
     let other_inode = |path: &Path| {
         let mut node = character(path)?;
         if path.ends_with("fd/2") {
@@ -92,15 +90,11 @@ fn split_keys_duplicates_and_unrelated_descriptors() {
         }
         Some(node)
     };
-    assert_eq!(
-        observe(&f.0, &other_inode, || Some(MAIN)),
-        "main=same up=expected down=expected up_fds=2 down_fds=0"
-    );
+    assert_eq!(observe(&f.0, &other_inode, || Some(MAIN)), UNKNOWN);
+    fs::remove_file(f.0.join("proc/42/fd/2")).unwrap();
+    assert_eq!(observe(&f.0, &character, || Some(MAIN)), "same 2 0");
     fs::remove_dir_all(f.0.join("sys/class/input/event2")).unwrap();
-    assert_eq!(
-        observe(&f.0, &character, || Some(MAIN)),
-        "main=same up=expected down=missing up_fds=2 down_fds=?"
-    );
+    assert_eq!(observe(&f.0, &character, || Some(MAIN)), "same 2 missing");
 }
 
 #[test]
@@ -144,15 +138,9 @@ fn replacement_or_partial_scan_is_never_zero() {
         },
     ] {
         let mut pair = [MAIN, new].into_iter();
-        assert_eq!(
-            observe(&f.0, &character, || pair.next()),
-            "main=changed up=expected down=expected up_fds=? down_fds=?"
-        );
+        assert_eq!(observe(&f.0, &character, || pair.next()), "changed");
     }
-    assert_eq!(
-        observe(&f.0, &character, || None),
-        "main=unknown up=expected down=expected up_fds=? down_fds=?"
-    );
+    assert_eq!(observe(&f.0, &character, || None), UNKNOWN);
     let partial = |p: &Path| {
         if p.ends_with("fd/4") {
             None
@@ -160,10 +148,7 @@ fn replacement_or_partial_scan_is_never_zero() {
             character(p)
         }
     };
-    assert_eq!(
-        observe(&f.0, &partial, || Some(MAIN)),
-        "main=same up=expected down=expected up_fds=? down_fds=?"
-    );
+    assert_eq!(observe(&f.0, &partial, || Some(MAIN)), UNKNOWN);
     let seen = Cell::new(false);
     let change = |p: &Path| {
         let mut node = character(p)?;
@@ -173,4 +158,88 @@ fn replacement_or_partial_scan_is_never_zero() {
         Some(node)
     };
     assert_eq!(observe(&f.0, &change, || Some(MAIN)), UNKNOWN);
+}
+
+const UNIT_DATA: &str = "Names=gamescope-session.service\nLoadState=loaded\nType=notify\nActiveState=active\nSubState=running\nMainPID=42\nNRestarts=2\nExecMainStartTimestampMonotonic=900\n";
+
+pub(crate) fn paired() -> String {
+    let f = fixture();
+    let proc = f.0.join("proc/42");
+    let uid = fs::metadata(&proc).unwrap().uid();
+    fs::create_dir_all(f.0.join("usr/bin")).unwrap();
+    let exe = f.0.join("usr/bin/gamescope");
+    fs::write(&exe, []).unwrap();
+    std::os::unix::fs::symlink(&exe, proc.join("exe")).unwrap();
+    fs::write(
+        proc.join("stat"),
+        format!("42 (a ) b) S {}10 0\n", "0 ".repeat(18)),
+    )
+    .unwrap();
+    let manager = UNIT_DATA.replace(UNIT, MANAGER);
+    assert!(sample_at(&f.0, uid, &manager, || panic!()).is_none());
+    let dir = f.0.join("run/user/1000/systemd");
+    fs::create_dir_all(&dir).unwrap();
+    let _socket = std::os::unix::net::UnixDatagram::bind(dir.join("private")).unwrap();
+    assert!(sample_at(&f.0, uid, "", || panic!()).is_none());
+    assert!(sample_at(&f.0, uid ^ 1, &manager, || panic!()).is_none());
+    let id = || sample_at(&f.0, uid, &manager, || UNIT_DATA.into());
+    let sample = id().unwrap();
+    assert_eq!(
+        (sample.process_ticks, sample.start_us, sample.restarts),
+        (10, 900, 2)
+    );
+    assert!(character_node(&exe) == Some(None));
+    assert!(character_node(&proc.join("absent")).is_none());
+    let report = observe(&f.0, &character, id);
+    validated(format!("{report}\n").as_bytes()).unwrap()
+}
+
+#[test]
+fn checked_metadata_and_reply() {
+    assert_eq!(paired(), "same 2 1");
+    assert!(running(&UNIT_DATA.replace(UNIT, MANAGER), MANAGER).is_some());
+    for bad in [
+        "same 2 1",
+        "same 0 01\n",
+        "same 1 4096\n",
+        "same 1 1\nextra\n",
+        "same private 1\n",
+    ] {
+        assert!(validated(bad.as_bytes()).is_none());
+    }
+    let f = fixture();
+    let proc = f.0.join("proc/42");
+    let uid = fs::metadata(&proc).unwrap().uid();
+    fs::create_dir_all(f.0.join("usr/bin")).unwrap();
+    let exe = f.0.join("usr/bin/gamescope");
+    fs::write(&exe, []).unwrap();
+    fs::hard_link(&exe, proc.join("exe")).unwrap();
+    fs::write(
+        proc.join("stat"),
+        format!("42 (task) R {}10 0\n", "0 ".repeat(18)),
+    )
+    .unwrap();
+    assert!(identity(&f.0, UNIT_DATA, uid).is_some());
+    assert!(identity(&f.0, UNIT_DATA, uid ^ 1).is_none());
+    for (from, to) in [
+        ("notify", "simple"),
+        ("loaded", "error"),
+        ("running", "dead"),
+        ("MainPID=42", "MainPID=42\nMainPID=42"),
+        ("NRestarts=2", ""),
+        ("900", "0"),
+        (UNIT, "other"),
+    ] {
+        assert!(identity(&f.0, &UNIT_DATA.replace(from, to), uid).is_none());
+    }
+    fs::write(proc.join("stat"), "42 (task) R 0").unwrap();
+    assert!(identity(&f.0, UNIT_DATA, uid).is_none());
+    let seen = Cell::new(false);
+    let raced = |p: &Path| {
+        if p.ends_with("fd/2") && seen.replace(true) {
+            return Some(None);
+        }
+        character(p)
+    };
+    assert_eq!(observe(&f.0, &raced, || Some(MAIN)), UNKNOWN);
 }
