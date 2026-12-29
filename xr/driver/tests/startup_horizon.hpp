@@ -2,8 +2,12 @@
 // Diagnostic only. All lookups for a source finish before the next IMU pair or image.
 struct Horizon {
     static constexpr int offsets[] = {0, 2, 4, 20, 41};
-    static constexpr const char *groups[] = {"90-110", "ramp-tail", "plateau",   "quiet-rest",
-                                             "out",    "back",      "left-only", "restore"};
+    enum Arm { Full, Ramp, Cap, Both, Bounded, Count };
+    static constexpr const char *names[] = {"full", "ramp", "cap", "both", "bounded"};
+    enum Slice { All = 8, Enter, Leave, Overlap, RampStep, FullStep, QuietStep, Slices };
+    static constexpr const char *groups[] = {"90-110", "ramp-tail", "plateau",   "quiet-rest", "out",
+                                             "back",   "left-only", "restore",   "all",        "enter",
+                                             "leave",  "overlap",   "ramp-step", "full-step",  "quiet-step"};
     struct Pair {
         int n = 0, worse = 0, better = 0, old_bad = 0, new_bad = 0, introduced = 0, worst_i = 0;
         double old_peak = 0, new_peak = 0, penalty = 0, degrees = 0;
@@ -22,22 +26,36 @@ struct Horizon {
                 penalty = b - a;
             }
         }
-        void print(Hand h, const char *group, int ms) const {
+        void print(Hand h, const char *group, int ms, int arm) const {
             if (!n)
                 return;
-            std::printf("%c %s +%d n=%d mm=%.7f/%.7f deg=%.6f misses=%d/%d introduced=%d "
+            std::printf("%c %s %s %d n=%d mm=%.7f/%.7f deg=%.6f misses=%d/%d introduced=%d "
                         "worse/better=%d/%d penalty=%.9f at=%d\n",
-                        h ? 'R' : 'L', group, ms, n, old_peak, new_peak, degrees, old_bad, new_bad,
-                        introduced, worse, better, penalty, worst_i);
+                        h ? 'R' : 'L', group, names[arm], ms, n, old_peak, new_peak, degrees, old_bad,
+                        new_bad, introduced, worse, better, penalty, worst_i);
+        }
+    };
+    // Error norms and public float rounding need not preserve vector additivity.
+    struct Comparison {
+        Pair pair[Count];
+        double low = 0, high = 0;
+        int interactions = 0;
+        void add(int i, const double (&mm)[Count], double deg) {
+            for (int k = Ramp; k < Count; ++k)
+                pair[k].add(i, mm[Full], mm[k], deg);
+            const double delta = (mm[Both] - mm[Cap]) - (mm[Ramp] - mm[Full]);
+            low = pair[Ramp].n == 1 ? delta : std::min(low, delta);
+            high = pair[Ramp].n == 1 ? delta : std::max(high, delta);
+            interactions += delta != 0;
         }
     };
     struct Side {
-        Pair phase[8][5], all[5];
+        Comparison scores[Slices][6]; // final column: +4 vs next source
         int64_t prior = -1;
         int next = 0, first = 0, full = 0, capped = 0, bypass = 0;
-        Vec3 common[2];
-        int jumps = 0, worse = 0, largest = 0;
-        double old_jump = 0, new_jump = 0, penalty = 0;
+        Vec3 common[Count];
+        double previous_lead = 0, previous_ramp = 0;
+        bool limited = false;
     } side[2];
     int mismatch = 0;
 
@@ -127,7 +145,21 @@ struct Horizon {
                                                                    : 3.);
         const double a = advance(o, f.ramp_, kv);
         s.bypass += lead == 0;
-        s.capped += kv * o.v_unpredicted.norm() < lead;
+        const double r = std::min(f.ramp_ / 50., 1.), c = std::min(lead, kv * o.v_unpredicted.norm());
+        const double reference[Count] = {lead, r * lead, c, a, lead - (1 - r) * c};
+        const bool adjacent = s.next == i;
+        const bool crossing = adjacent && lead > 0 && s.previous_lead > 0 && s.limited != (c < lead);
+        const int slices[] = {All,
+                              group,
+                              crossing ? int(c < lead ? Enter : Leave) : -1,
+                              r < 1 && c < lead ? Overlap : -1,
+                              adjacent && lead > 0 && r > s.previous_ramp ? int(r == 1 ? FullStep : RampStep)
+                                                                          : -1,
+                              adjacent && lead == 0 && s.previous_lead > 0 ? QuietStep : -1};
+        s.capped += c < lead;
+        s.previous_lead = lead;
+        s.previous_ramp = r;
+        s.limited = c < lead;
         mismatch += o.t_unpredicted_ns != t || (o.still ? lead != 0 : o.t_ns != t + 41'000'000) ||
                     (o.v - o.v_unpredicted).norm() > 1e-10;
         for (int j = 0; j < 5; ++j) {
@@ -145,50 +177,50 @@ struct Horizon {
             const auto &q = rel.pose.orientation;
             const Vec3 old(p.x, p.y, p.z);
             auto query = predict_output(o, at);
-            const Vec3 changed = rounded(query.T_WM.q, adjusted(o, at, a), wrapper.lever[h]);
+            Vec3 positions[Count];
+            positions[Full] = old;
+            for (int k = Ramp; k < Count; ++k) {
+                positions[k] = rounded(query.T_WM.q, adjusted(o, at, reference[k]), wrapper.lever[h]);
+                mismatch += !positions[k].allFinite() || (reference[k] == lead && positions[k] != old);
+            }
             mismatch += old != rounded(query.T_WM.q, query.T_WM.t, wrapper.lever[h]) ||
-                        (j == 0 && old != actual.t) || (a == lead && old != changed) || !changed.allFinite();
+                        (j == 0 && old != actual.t) || ((r == 1 || c == 0) && positions[Bounded] != old) ||
+                        (c == lead && positions[Bounded] != positions[Ramp]);
             auto goal = aim_truth(target(h, at), lever);
             const double deg = angle(Quat(q.w, q.x, q.y, q.z).normalized(), goal.q);
-            const double baseline = 1000 * (old - goal.t).norm(),
-                         analytical = 1000 * (changed - goal.t).norm();
-            s.phase[group][j].add(i, baseline, analytical, deg);
-            s.all[j].add(i, baseline, analytical, deg);
-            if (j == 0 &&
-                (i == 90 || i == 110 || i == 500 || i == 501 || (h == kRight && (i == 952 || i == 3340))))
-                std::printf("%c source=%d ramp=%.3f lead/advance_ms=%.4f/%.6f old/new=%.6f/%.6f\n",
-                            h ? 'R' : 'L', i, std::min(f.ramp_ / 50., 1.), lead * 1000, a * 1000, baseline,
-                            analytical);
-            if (j == 0 && s.next == i) {
-                double x = 1000 * (old - s.common[0]).norm(), y = 1000 * (changed - s.common[1]).norm();
-                ++s.jumps;
-                s.worse += y > x;
-                s.old_jump = std::max(s.old_jump, x);
-                s.new_jump = std::max(s.new_jump, y);
-                if (y - x > s.penalty) {
-                    s.penalty = y - x;
-                    s.largest = i;
-                }
+            double errors[Count], revisions[Count]{};
+            for (int k = Full; k < Count; ++k) {
+                errors[k] = 1000 * (positions[k] - goal.t).norm();
+                if (j == 0 && adjacent)
+                    revisions[k] = 1000 * (positions[k] - s.common[k]).norm();
+                if (offsets[j] == 4)
+                    s.common[k] = positions[k];
             }
-            if (offsets[j] == 4) {
-                s.common[0] = old;
-                s.common[1] = changed;
+            for (int slice : slices) {
+                if (slice < 0)
+                    continue;
+                s.scores[slice][j].add(i, errors, deg);
+                if (j == 0 && adjacent)
+                    s.scores[slice][5].add(i, revisions, 0);
+            }
+            if (offsets[j] == 4)
                 s.next = i + 1;
-            }
         }
     }
     void report() const {
         for (Hand h : {kLeft, kRight}) {
             const auto &s = side[h];
-            for (int j = 0; j < 5; ++j) {
-                s.all[j].print(h, "all", offsets[j]);
-                for (int k = 0; k < 8; ++k)
-                    s.phase[k][j].print(h, groups[k], offsets[j]);
-            }
-            std::printf("%c bypass=%d speed_limited=%d adjacent=%d jump_mm=%.7f/%.7f "
-                        "worse=%d penalty=%.9f at=%d\n",
-                        h ? 'R' : 'L', s.bypass, s.capped, s.jumps, s.old_jump, s.new_jump, s.worse,
-                        s.penalty, s.largest);
+            for (int g = 0; g < Slices; ++g)
+                for (int j = 0; j < 6; ++j) {
+                    const auto &v = s.scores[g][j];
+                    const int ms = j == 5 ? -1 : offsets[j];
+                    for (int k = Ramp; k < Count; ++k)
+                        v.pair[k].print(h, groups[g], ms, k);
+                    if (v.interactions)
+                        std::printf("%c %s interaction %d n=%d range=%.9f/%.9f\n", h ? 'R' : 'L', groups[g],
+                                    ms, v.interactions, v.low, v.high);
+                }
+            std::printf("%c bypass=%d speed_limited=%d\n", h ? 'R' : 'L', s.bypass, s.capped);
         }
         std::printf("horizon replay mismatches=%d\n", mismatch);
     }
