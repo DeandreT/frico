@@ -7,11 +7,9 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import select
 import signal
 import subprocess as sp
 import sys
-import tempfile
 import time
 from typing import Any
 
@@ -41,11 +39,13 @@ class Sequence:
         self.targets = reference[: 218 * 384], reference[218 * 384 :]
         self.window = self.start = self.last = None
         self.previous = [set(), set()]
+        self.last_capture: tuple[bytes, ...] | None = None
         self.generation = 1
 
     def reset(self, reason: str) -> None:
         log("discontinuity", self.generation, reason)
         self.generation += 1
+        self.last_capture = None
         self.window = self.start = self.last = None
 
     def bind(self, window: tuple[str, int]) -> None:
@@ -53,6 +53,26 @@ class Sequence:
             log("replacement", *self.window, *window)
             self.reset("identity")
         self.window = window
+
+    def describe(
+        self, composed: tuple[bytes, ...], frames: list[tuple[bytes | None, ...]]
+    ) -> None:
+        """Compare only verified captures in this generation, outside the verdict."""
+        for i, region in enumerate(composed):
+            log(
+                "capture-region",
+                self.generation,
+                ("controller", "continue")[i],
+                "spread",
+                max(region) - min(region),
+                "paired-equal",
+                region == frames[0][i] == frames[1][i],
+                "previous-equal",
+                region == self.last_capture[i]
+                if self.last_capture is not None
+                else "unobserved",
+            )
+        self.last_capture = composed
 
     def sample(self, frames: list[tuple[bytes | None, ...]], now: float) -> float:
         good = len(frames) == 3
@@ -81,36 +101,54 @@ class Sequence:
         return 0 if self.start is None else now - self.start
 
 
+RUNTIME = Path("/run/user/1000")
+pending = False
+
+
 def request() -> bytes:
-    with tempfile.TemporaryDirectory(dir="/run/user/1000") as folder:
-        fifo = Path(folder) / "frame.png"
-        os.mkfifo(fifo, 0o600)
-        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            log("composition-request")
-            with sp.Popen(
-                ["gamescopectl", "screenshot", str(fifo), "3"],
-                stdout=sp.DEVNULL,
-                stderr=sp.DEVNULL,
-            ) as cmd:
-                try:
-                    buf = bytearray()
-                    end = clock() + 22
-                    while clock() < end and len(buf) < 6000000:
-                        if cmd.poll() not in (None, 0):
-                            raise RuntimeError("composition-command")
-                        if select.select([fd], [], [], 0.2)[0]:
-                            buf.extend(os.read(fd, 65536))
-                            if buf.endswith(b"\0\0\0\0IEND\xaeB`\x82"):
-                                if cmd.wait(3):
-                                    raise RuntimeError("composition-status")
-                                return bytes(buf)
-                    raise RuntimeError("composition-incomplete")
-                finally:
-                    if cmd.poll() is None:
-                        cmd.kill()
-        finally:
-            os.close(fd)
+    """One observer process per boot. A timeout cannot cancel a pending paint."""
+    import seat_capture
+
+    global pending
+    if pending:
+        raise RuntimeError("composition-unresolved")
+    records: list[dict[str, object]] = []
+    pending = True
+    try:
+        data = seat_capture.capture(RUNTIME, timeout=22, report=records.append)
+    finally:
+        if len(records) == 1:
+            info = records[0]
+            # An initial failure is still a failure even with a matched event.
+            pending = info["request"] is not None and info["completion"] is None
+            log(
+                "typed-transfer",
+                info["outcome"],
+                "request",
+                info["request"],
+                "first",
+                info["first"],
+                "completion",
+                info["completion"],
+                "exit",
+                info["exit"],
+                "cleanup",
+                info["cleanup"],
+                "returncode",
+                info["returncode"],
+                "forced",
+                info["forced"],
+                "bytes",
+                info["bytes"],
+            )
+    if (
+        len(records) != 1
+        or pending
+        or info["outcome"] != "ok"
+        or info["completion"] is None
+    ):
+        raise RuntimeError("composition-receipt")
+    return data
 
 
 def png(data: bytes) -> tuple[bytes, ...]:
@@ -250,6 +288,24 @@ class Surfaces:
         )
         self.hint = function(x, "XGetClassHint", I, P, U, c.POINTER(ClassHint))
         self.release = function(x, "XFree", I, P)
+        self.atom = function(x, "XInternAtom", U, P, c.c_char_p, I)
+        self.get_property = function(
+            x,
+            "XGetWindowProperty",
+            I,
+            P,
+            U,
+            U,
+            c.c_long,
+            c.c_long,
+            I,
+            U,
+            c.POINTER(U),
+            c.POINTER(I),
+            c.POINTER(U),
+            c.POINTER(U),
+            c.POINTER(P),
+        )
         self.watch = function(x, "XSelectInput", I, P, U, c.c_long)
         self.get = function(
             x, "XGetImage", c.POINTER(Image), P, U, I, I, c.c_uint, c.c_uint, U, I
@@ -385,6 +441,7 @@ class Surfaces:
 
     def candidates(self) -> list[tuple[str, int]]:
         found = []
+        self.inventory: dict[int, list[tuple[str, str]]] = {}
         inspected = 0
         for display in self.connections:
 
@@ -397,6 +454,22 @@ class Surfaces:
 
             log("tree", display)
             for line in query("-root", "-tree").splitlines():
+                # Include small windows on *both* servers when checking XID reuse.
+                xid = re.match(rb"\s*(0x[0-9a-fA-F]+)\s", line)
+                if xid:
+                    role = (
+                        "steam-class"
+                        if re.search(
+                            rb'\("steam(?:webhelper)?" "steam(?:webhelper)?"\)\s+'
+                            rb"\d+x\d+[+-]\d+[+-]\d+\s+[+-]\d+[+-]\d+\s*$",
+                            line,
+                            re.IGNORECASE,
+                        )
+                        else "unclassified"
+                    )
+                    self.inventory.setdefault(int(xid[1], 16), []).append(
+                        (display, role)
+                    )
                 m = re.match(rb"\s*(0x[0-9a-f]+).*?\s(\d+)x(\d+)[+-]", line)
                 if not m or min(int(m[2]), int(m[3])) < 360:
                     continue
@@ -434,6 +507,71 @@ class Surfaces:
                 if a.map_state == 2 and (a.width, a.height) == (1280, 800):
                     found.append((display, win))
         return found
+
+    def cardinal(self, conn: int, name: bytes) -> int | None:
+        atom = self.atom(conn, name, 1)  # only_if_exists
+        if not atom:
+            return None
+        kind, fmt, count, tail, data = U(), I(), U(), U(), P()
+        try:
+            status = self.get_property(
+                conn,
+                self.roots[conn],
+                atom,
+                0,
+                1,
+                0,
+                6,  # XA_CARDINAL
+                c.byref(kind),
+                c.byref(fmt),
+                c.byref(count),
+                c.byref(tail),
+                c.byref(data),
+            )
+            if status or not kind.value:
+                return None
+            if kind.value != 6 or fmt.value != 32 or tail.value or count.value > 1:
+                return -1
+            if not count.value:
+                return 0  # Gamescope publishes an empty CARDINAL for no selection.
+            return c.cast(data, c.POINTER(U))[0] & 0xFFFFFFFF if data else -1
+        finally:
+            if data:
+                self.release(data)
+
+    def selection(self) -> None:
+        # The publishing root need not own the selected XID.
+        if set(self.connections) != {":0", ":1"}:
+            log("selection", "unknown")
+            return
+        rows = []
+        for conn in self.connections.values():
+            xid = self.cardinal(conn, b"GAMESCOPE_FOCUSED_WINDOW")
+            if xid is not None:
+                rows.append((xid, self.cardinal(conn, b"GAMESCOPE_FOCUSED_APP_GFX")))
+        if len(rows) != 1 or rows[0][0] < 0:
+            log("selection", "ambiguous" if rows else "unknown")
+            return
+        xid, app = rows[0]
+        hits = self.inventory.get(xid, [])
+        gfx = "unknown" if app in (None, -1) else "set" if app else "empty"
+        if not xid or len(hits) != 1:
+            log(
+                "selection",
+                "empty" if not xid else "ambiguous" if hits else "unknown",
+                "gfx",
+                gfx,
+            )
+            return
+        display, role = hits[0]
+        log(
+            "selection",
+            display,
+            "watched" if (display, xid) == self.watched else "other",
+            role,
+            "gfx",
+            gfx,
+        )
 
     def regions(self, conn: int, drawable: int, label: str) -> tuple[bytes | None, ...]:
         result = []
@@ -537,7 +675,10 @@ class Surfaces:
             seq.reset("images")
             return 0
         if all(score(f[0], seq.targets[0])[0] == "match" for f in frames):
-            frames.append(png(request()))
+            self.selection()
+            log("composition-request", seq.generation)
+            composed = png(request())
+            frames.append(composed)
             after = self.regions(conn, win, "after")
             if self.barrier("composition"):
                 seq.reset("composition")
@@ -546,6 +687,7 @@ class Surfaces:
                 log("changed-during-composition")
                 seq.sample(frames[:2], clock())
                 return 0
+            seq.describe(composed, frames)
         return seq.sample(frames, clock())
 
 
