@@ -288,6 +288,7 @@ def score() -> None:
     require(header.endswith("\n"), "incomplete origin")
     a, tick, b = map(int, header.split())
     origin = (a + b) // 2 + 250 * MS
+    print("HANDS scheduled origin ns", origin)
     failures: list[str] = []
     queries = complete_queries(lines, origin, failures)
     groups = []
@@ -343,6 +344,20 @@ def score() -> None:
         if not rates.get(role):
             continue
         last = max(rates[role])
+        previous = None
+        for t, duration, _, devices in queries:
+            if index not in devices:
+                continue
+            status = devices[index][0][2:]
+            if status != previous:
+                print(
+                    "HANDS transition role/ms/duration/status",
+                    role,
+                    t,
+                    duration,
+                    status,
+                )
+                previous = status
         tail = [
             (t - last, d[index][0][2:])
             for t, _, _, d in queries
