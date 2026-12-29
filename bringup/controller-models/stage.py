@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -41,6 +42,9 @@ TOOLS = {
     ),
 }
 DEST = Path("usr/share/qcom/pico4/calibration/controllers")
+RENDER = Path("usr/share/steamvr-monado/resources/rendermodels")
+CONVERTER = "5cb909313ef60c243f88e8f4944010faebe659bf3684841180a2ea987c5ab75d"
+STOCK = "/system/pre_resource/data/misc/user/controller/Neo3Phx"
 
 
 def reconstruct(plan: bytes, data: IO[bytes], image: IO[bytes], size: int) -> None:
@@ -87,6 +91,117 @@ def verify_system(image: Path, build: str) -> None:
             raise ValueError(f"system image differs from {build}")
 
 
+def dump(image: Path, source: str, dest: Path) -> None:
+    with dest.open("xb") as output:
+        subprocess.run(
+            [
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--clearenv",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--symlink",
+                "usr/lib",
+                "/lib",
+                "--symlink",
+                "usr/lib",
+                "/lib64",
+                "--ro-bind",
+                image,
+                "/system.img",
+                "--",
+                "/usr/bin/debugfs",
+                "-R",
+                f"cat {source}",
+                "/system.img",
+            ],
+            stdout=output,
+            check=True,
+        )
+        # debugfs can exit successfully on a missing path.
+        if not output.tell():
+            raise ValueError("missing stock controller input")
+
+
+def verify_render(root: Path) -> None:
+    """Check both driver locators and the converter's local dependency graph."""
+    names = {"pico4_controller_left", "pico4_controller_right"}
+    if {p.name for p in root.iterdir()} != names:
+        raise ValueError("expected both PICO controller directories")
+    for name in names:
+        folder = root / name
+        if folder.is_symlink() or any(
+            not p.is_file() or p.is_symlink() or not p.stat().st_size
+            for p in folder.iterdir()
+        ):
+            raise ValueError("expected local render files")
+        components = json.loads((folder / f"{name}.json").read_bytes())["components"]
+        for group in (
+            ("aim", "openxr_aim", "tip"),
+            ("grip", "openxr_grip", "handgrip"),
+        ):
+            pose = components[group[0]]["component_local"]
+            if any(components[key]["component_local"] != pose for key in group):
+                raise ValueError("inconsistent pose components")
+        if (
+            components["body"]["filename"] not in (f"{name}.obj", f"{name}_body.obj")
+            or components["status"]["filename"] != f"{name}_status.obj"
+        ):
+            raise ValueError("incorrect body or status component")
+        # Animated components use _body.obj; the whole model still serves
+        # callers loading the unqualified hand directly.
+        objects = {v["filename"] for v in components.values() if "filename" in v}
+        objects.add(f"{name}.obj")
+        if objects != {p.name for p in folder.glob("*.obj")}:
+            raise ValueError("missing or unexpected component mesh")
+        for obj in objects:
+            lines = (folder / obj).read_text().splitlines()
+            if (
+                f"mtllib {name}.mtl" not in lines
+                or f"usemtl {name}" not in lines
+                or not any(line.startswith("f ") for line in lines)
+            ):
+                raise ValueError("missing mesh faces or material")
+        material = (folder / f"{name}.mtl").read_text().splitlines()
+        if f"newmtl {name}" not in material or f"map_Kd {name}.png" not in material:
+            raise ValueError("missing controller texture reference")
+        if not (folder / f"{name}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("missing controller texture")
+
+
+def render_models(work: Path, phoenix: Path) -> None:
+    source = (phoenix / "tooling/controllers/controllermodel.py").read_bytes()
+    if hashlib.sha256(source).hexdigest() != CONVERTER:
+        raise ValueError("unexpected Phoenix render converter")
+    (work / "controllers/controllermodel.py").write_bytes(source)
+    stock = work / "Neo3Phx"
+    stock.mkdir()
+    for filename in ("60.obj", "61.obj", "60_idle.png", "61_idle.png"):
+        dump(work / "system.img", f"{STOCK}/{filename}", stock / filename)
+    calibration = work / "overlay" / DEST
+    target = work / "render" / RENDER
+    subprocess.run(
+        [
+            sys.executable,
+            "-EBsS",
+            "-m",
+            "controllers.controllermodel",
+            stock,
+            target,
+            "--aim-to-grip",
+            calibration / "aim-to-grip.json",
+            "--check",
+            calibration / "led-models.json",
+            calibration / "lever-arm.json",
+        ],
+        cwd=work,
+        check=True,
+    )
+    verify_render(target)
+
+
 def extract(ota: Path, phoenix: Path, work: Path, build: str) -> None:
     tools = work / "controllers"
     tools.mkdir()
@@ -117,34 +232,7 @@ def extract(ota: Path, phoenix: Path, work: Path, build: str) -> None:
         raise ValueError("failed to decode system image")
     verify_system(image, build)
     for name, (_, library, filename) in TOOLS.items():
-        with (work / library).open("xb") as output:
-            subprocess.run(
-                [
-                    "/usr/bin/bwrap",
-                    "--unshare-all",
-                    "--die-with-parent",
-                    "--clearenv",
-                    "--ro-bind",
-                    "/usr",
-                    "/usr",
-                    "--symlink",
-                    "usr/lib",
-                    "/lib",
-                    "--symlink",
-                    "usr/lib",
-                    "/lib64",
-                    "--ro-bind",
-                    image,
-                    "/system.img",
-                    "--",
-                    "/usr/bin/debugfs",
-                    "-R",
-                    f"cat /system/lib64/{library}",
-                    "/system.img",
-                ],
-                stdout=output,
-                check=True,
-            )
+        dump(image, f"/system/lib64/{library}", work / library)
         subprocess.run(
             [
                 sys.executable,
@@ -165,6 +253,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ota", type=Path, required=True)
     parser.add_argument("--phoenix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--render-output",
+        type=Path,
+        help="new private sibling overlay for b10102 SteamVR models",
+    )
     parser.add_argument(
         "--expected-component-set",
         choices=tuple(SYSTEMS),
@@ -187,6 +280,14 @@ def main() -> None:
         parser.error("use a new absolute private output path without aliases")
     if Path(__file__).resolve().parents[2] in output.parents:
         parser.error("keep extracted data outside the checkout")
+    render: Path | None = args.render_output
+    if render is not None and (
+        args.expected_component_set != "b10102"
+        or render.parent != output.parent
+        or render == output
+        or os.path.lexists(render)
+    ):
+        parser.error("use a separate new sibling directory and select b10102")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
         extract(
@@ -195,8 +296,11 @@ def main() -> None:
             work,
             args.expected_component_set,
         )
-        output.mkdir()
-        (work / "overlay/usr").rename(output / "usr")
+        if render is not None:
+            render_models(work, args.phoenix)
+        (work / "overlay").rename(output)
+        if render is not None:
+            (work / "render").rename(render)
 
 
 if __name__ == "__main__":

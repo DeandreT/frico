@@ -68,8 +68,9 @@ for precedence and limits.
 
 Set `OTA` to an authorized local copy of the global PICO OS 5.13.8 b10102 full OTA.
 Use it for both [firmware](../firmware/README.md) with Bluetooth and the
-[three controller models](../controller-models/README.md). Specify b10102
-in both commands: the model extractor defaults to b10113. Export the paired
+[controller calibration and private render resources](../controller-models/README.md).
+Specify b10102 in both commands: the calibration extractor defaults to b10113.
+Keep the render layer separate from the audited open bundle. Export the paired
 `FRICO_FIRMWARE_IMAGE_BIN` and set `PHOENIX` to the extractor checkout
 pinned in the model instructions. `GUARD` is the static
 ARM64 [battery guard](../power/README.md).
@@ -77,6 +78,7 @@ ARM64 [battery guard](../power/README.md).
 ```bash
 FIRMWARE_STAGE="$WORK/firmware"
 MODELS="$WORK/models"
+RENDER_MODELS="$WORK/render-models"
 POWER="$WORK/power"
 RADIOS="$WORK/radios"
 python3 -B bringup/firmware/stage.py stage --ota "$OTA" \
@@ -84,7 +86,7 @@ python3 -B bringup/firmware/stage.py stage --ota "$OTA" \
   --expected-component-set b10102 --bluetooth --output "$FIRMWARE_STAGE"
 python3.15 -IB bringup/controller-models/stage.py \
   --ota "$OTA" --expected-component-set b10102 \
-  --phoenix "$PHOENIX" --output "$MODELS"
+  --phoenix "$PHOENIX" --output "$MODELS" --render-output "$RENDER_MODELS"
 bash bringup/power/stage.sh "$GUARD" "$POWER"
 bash bringup/radios/stage.sh "$FRAME_ROOT" "$RADIOS"
 ```
@@ -117,7 +119,7 @@ common=(
   --overlay "$PROVIDERS" --overlay "$DRIVER" --overlay "$SESSION"
   --overlay "$REPAIR"
   --overlay bringup/tracking/overlay --overlay system/sensors/overlay
-  --overlay "$MODELS" --overlay bringup/controllers/overlay
+  --overlay "$MODELS" --overlay "$RENDER_MODELS" --overlay bringup/controllers/overlay
   --overlay "$POWER" --overlay bringup/graphics/overlay
   --overlay bringup/audio/overlay --overlay "$RADIOS"
 )
