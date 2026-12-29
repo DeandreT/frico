@@ -43,6 +43,12 @@ p.write_text(src)
 PY
 flags=(-std=c++17 -O2 -ffp-contract=off -pthread -ffunction-sections -fdata-sections
        -isystem /usr/include/eigen3 -isystem "$xrt/include" -isystem "$xrt/auxiliary" -I.)
+if [[ ${4-} == --candidate ]]; then
+    python3 -IB "$here/ctrack_candidate.py"
+    flags+=(-DCTRACK_CANDIDATE)
+elif (( $# != 3 )); then
+    exit 2
+fi
 for part in model solve init blob imu engine calib runner; do
     observe=()
     if [[ $part == imu ]]; then

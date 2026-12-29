@@ -18,6 +18,8 @@ inline thread_local Before latest[2];
 // Each Runner owns one worker. Retain its observations after joining the
 // worker, without giving the estimator access to the offline calculation.
 struct Call {
+    double step = .002;
+    bool six = false;
     int64_t ns = 0;
     int resets = 0, channels = 0;
     bool initialized = false, rate = false, complete = false;
