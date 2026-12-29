@@ -397,7 +397,9 @@ within 30 seconds. No listener, service change or capture is required.
   configured groups without writing. Neither sysfs nor readiness confirms
   light, display acquisition or presented frames.
 - `worn` and file age in seconds describe the last recorded state, which
-  can outlive its producer. `station_socket` checks only socket type, UID
+  can outlive its producer. The volatile marker's wall-clock age is unknown
+  if negative, greater than boot time including suspend, or unverifiable.
+  Smaller clock changes can still distort it. `station_socket` checks only socket type, UID
   and mode. The VR process flags check non-zombie user processes by name;
   `monado_mapped` checks the server's driver mapping. None establishes
   tracking or controller connectivity. Compare available RAM and total/free
@@ -514,6 +516,7 @@ later samples show a different process or successful startup.
   `.txt` files; `_previous` reads `.previous.txt`. `steam_output` reads
   `steam_output.log`. These labels describe filenames, **not boot or
   attempt identity**. `age_s` is file modification age, not event time.
+  These files can predate boot. Exclude ages spanning a wall-clock correction.
   Missing or rejected files yield null. The helper reads up to 128 KiB per
   file (first and last 64 KiB for larger files), skipping lines over 4 KiB.
   It keeps the first and last three marker runs when necessary and marks

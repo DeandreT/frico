@@ -5,6 +5,19 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 
 #[test]
+fn worn_age_across_wall_clock_steps() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let written = UNIX_EPOCH + Duration::from_secs(1000);
+    let at = |seconds| written + Duration::from_secs(seconds);
+    assert_eq!(worn_age(written, at(233), Some(281)), Some(233));
+    assert_eq!(worn_age(written, at(26_633_445), Some(311)), None);
+    assert_eq!(worn_age(written, UNIX_EPOCH, Some(311)), None);
+    assert_eq!(worn_age(written, at(233), None), None);
+    assert_eq!(worn_age(written, at(311), Some(311)), Some(311));
+    assert_eq!(worn_age(at(26_633_445), at(26_633_446), Some(312)), Some(1));
+}
+
+#[test]
 fn previous_abort_and_later_vulkan_error() {
     let log = |time: &str, text: &str| {
         json!({"_TRANSPORT":"stdout","_SYSTEMD_USER_UNIT":UNITS[0],"MESSAGE":text.as_bytes(),"__MONOTONIC_TIMESTAMP":time}).to_string()
@@ -73,6 +86,12 @@ fn synthetic_panel_station_and_memory() {
     fs::write(p.join("maps"), "private/driver_monado.so\n").unwrap();
     let report = snapshot_at(&root, &root, &root, uid, Some(true));
     assert!(report.starts_with("101101011 4 "), "{report}");
+    let marker = root.join("pico4-worn");
+    File::open(&marker)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(worn(&marker, uid), Some(('0', "?".into())));
     assert_eq!(
         memory(
             "SwapFree: 5 kB\nMemAvailable: 42 kB\nSwapTotal: 10 kB",
