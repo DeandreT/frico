@@ -47,8 +47,11 @@ class Prepared:
         if peer.family != socket.AF_UNIX:
             raise ValueError("expected private socket")
         peer.setblocking(False)
+        self.transfer_fd(peer.fileno(), key)
+
+    def transfer_fd(self, fd: int, key: bytes) -> None:
+        """Use a caller-owned, already configured nonblocking session descriptor."""
         self.unchanged()
-        fd = peer.fileno()
         if not self.wire.startswith(b"FRICOU01\x00") or len(key) != 32:
             raise ValueError("expected whole-userdata return")
         total = self.stamp.st_size

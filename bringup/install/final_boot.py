@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Final boot only, on an already connected private fixture socket."""
+"""Final boot only, on an already connected session."""
 
 from dataclasses import dataclass
 import hmac
@@ -53,7 +53,16 @@ class Prepared:
             raise ValueError("expected a private session")
         self.unchanged()
         peer.setblocking(False)
-        fd = peer.fileno()
+        return self._transfer(peer.fileno(), key)
+
+    def transfer_fd(self, fd: int, key: bytes) -> bytes:
+        """Use a caller-owned nonblocking descriptor and return the verified ID."""
+        if len(key) != 32:
+            raise ValueError("expected a private session")
+        self.unchanged()
+        return self._transfer(fd, key)
+
+    def _transfer(self, fd: int, key: bytes) -> bytes:
         host = os.urandom(32)
         identity = sha(self.operation)
         send(fd, b"!" + host)
