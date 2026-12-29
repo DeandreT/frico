@@ -1,0 +1,118 @@
+# Controller wake and digital edges
+
+This opt-in arm uses one Background client, the [first-use](../FIRST_USE.md)
+client bindings and the [raw-hand](RAW_HANDS.md) SSC and station transport.
+It replaces the motion schedule and scorer. Keep the original signed-motion
+qualification separate. There is no action-pose read, dashboard application
+key, UI, host input, radio hardware or frame submission.
+
+## Generated controls
+
+Use the pinned `openvr_capi.h` from [OpenVR lifecycle](../OPENVR_LIFECYCLE.md),
+absolute paths and a new private `$work` directory. The native control uses
+an in-memory input table. Check both restricted reads, origin resolution,
+failed update and complete outgoing packets (including the version-one
+header, clock and length) against the Python decoder.
+
+```bash
+clang -O2 -Wall -Wextra -Werror -isystem "$SDK" "$tests/wake_control.c" -o "$work/control"
+(cd "$work" && ./control > packets)
+python3 -B "$tests/test_wake_score.py" "$work"
+(cd "$tests" && python3 -B -m unittest test_wake_score test_hand_score test_passive_exit)
+```
+
+## One fresh guest
+
+Use the direct-server [raw recipe](RAW_HANDS.md) and its fixed instruction
+clock, stopped barrier, read-only disk, isolated RAM home and deadlines.
+Use the early Background dispatch with `hand-pulse` for the guest's audio
+daemons. Omit `audio`, recovery/seal, aim, lookup, optical and shutdown
+arms. Use the non-recovery clock preflight in the staged session. Keep the
+approved #472 plugin (`77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a`),
+calibration, device roles, input resources and inert motor. Only use approved
+read-only inputs for the manifest generator.
+
+With `$frame` the restored Frame root, `$run` the overlay's `$add/run`,
+and the [native pose](../PICO_SERVER.md) `cc` array and `exports` map, use
+these replacements for the raw recipe:
+
+```bash
+python3 -IB "$tests/first_use.py" "$frame" "$add" "$run"
+chmod 644 "$run"/first_{use,hmd,controller}.json
+"${cc[@]}" -Dpico4_ssc_read=unused_read -Dpico4_station_get_controller=unused_hand \
+    -Dpico4_station_close=hand_base_close -c "$tests/pico_sensors.c" -o base.o
+"${cc[@]}" -shared -DFRICO_HAND_CLOSE -DFRICO_WAKE -Wl,--version-script=exports \
+    "$tests/hand_transport.c" base.o -o "$run/sensors.so"
+"${cc[@]}" -DFRICO_WAKE "$tests/raw_hands.c" -ldl -o "$run/raw_hands"
+install -m644 "$tests/hand_guest.py" "$run/native_pose.py"
+install -m644 "$tests/native_pose.py" "$run/pose_support.py"
+install -m644 "$tests"/{hand_score,wake_score}.py "$run/"
+touch "$run/hand-early-background" "$run/hand-pulse"
+```
+
+Include the staged session, clock preflight, both binaries, four Python
+files, three JSON files, driver, stock server, loader and client library in
+the guest checksum manifest. Check every entry before accepting a result.
+The `wake_score.py` marker selects the joint scorer. Do not reuse this tree
+for an ordinary observation.
+
+## Reading the observation
+
+After HMD readiness and the 250 ms lead, pass 0 uses primary select with
+left as target, pass 1 secondary switch with right as target. Both hands
+are read in each pass. Each pass lasts nine seconds, 500 ms per phase:
+
+* `away`, `no-imu`, `warm`, `fresh`: connect both without IMU, press the
+  target, release, warm up on gravity, then supply opposite gyro rates.
+* `hold`, `silent`, `release`, `neutral-wake`: press the target, stop its
+  IMU only, press the peer while it keeps moving, release both during
+  target silence, then restore target motion with neutral key reports.
+* `press`, `omit-silent`, `omit-wake`: press, withhold target key reports
+  and IMU, then restore IMU alone. The other hand keeps sending both.
+* `held-silent`, `held-wake`: supply held reports through another expiry
+  and return. `travel` and `bit` isolate full travel and physical click.
+  Each of these last three pulses ends with 140 ms of neutral reports.
+* `pre-drop`, `drop`, `reconnect`: hold the target, disconnect both at
+  the station without a release, then reconnect with no hand records.
+  Check the original slots and roles across the link transition.
+
+`hands.txt` retains raw zero-prediction transforms and velocities.
+`wake.txt` joins by raw entry time, followed by update entry, pass, update
+error, two groups of (read error, active, down, changed, origin error, path
+match, index) and completion time. A skipped call has error −1. Calls are
+sequential; the bracket cannot establish simultaneous sampling. Compare
+the emitted 250 Hz records and radio polls with the common 19.2 MHz clock.
+Coverage checks include the endpoints, 50 ms maximum observation and
+transport gaps, 25 ms pair and delivery limits and 2 ms clock checks.
+
+`WAKE` reports pass, phase and role (1 left, 2 right). Settled counts use
+raw `(connected, valid, result)` and action `(active, down, changed, source)`
+separately at 300–470 ms,
+or 150–330 ms for the three shortened pulses. Source 0 means absent, 1
+matches path and connected role index, 2 mismatches, 3 lookup failure.
+Before the first assigned role, raw `(-1, -1, -1)` means unknown. Missing
+fixed, resolved or locked slots invalidate the observation. Edges and
+transitions show entry and completion in milliseconds from the common epoch.
+Bin raw calls by their own bracket and digital actions by update entry through
+read completion. Each bracket must fit its window. A bracket crossing a phase
+or short-pulse boundary is `unbinned` and cannot satisfy an expected edge.
+Phase edge counts include all binned changes with up to four examples.
+`unattributed` reports absent, mismatched and failed origins on changes,
+including releases. An attributed edge requires the matching path and index
+on that sample. State transitions span phase boundaries, including the
+action-set change at nine seconds; that change can itself affect state.
+An unavailable digital result uses −1 and fails paired coverage.
+
+Read `WAKE semantic gaps` (zero-based phase across both passes, zero-based
+hand, reason; phase −1 for unbinned changes) separately. Check ordinary press/release controls, attribution
+and raw status before interpreting the wake rows. Retention, extra changes,
+reconnect state and which isolated component drives an action are measured
+outcomes. Do not treat missing reports as releases or a held value as a
+new press.
+
+Require `WAKE paired coverage complete`, independent `HANDS lifecycle True`,
+matched zero waits, passive idle shutdown, no Quit or compositor request,
+`HANDS final PASS`, `FINISH 0` and poweroff for a complete observation.
+Coverage and lifecycle can pass with semantic gaps. Keep raw rows and logs
+private. These observations cannot establish physical wake behavior, Valve
+pointer focus, visible selection or navigation.

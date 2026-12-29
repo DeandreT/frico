@@ -1,5 +1,8 @@
 # Raw controller orientation in the offline PICO guest
 
+For a separate same-client observation of trigger edges across IMU loss,
+recovery and a radio disconnect, see [Controller wake](wake.md).
+
 Use a fresh [direct-server guest](../PICO_SERVER.md) with the approved
 driver, runtime, seed and resources. Use its stock `pico_server_init.sh`
 and `pico_server.sh` native dispatch. Omit the action client, camera

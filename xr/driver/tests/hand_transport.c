@@ -13,6 +13,9 @@
 
 #define RUN "/run/user/1000/"
 #define HZ 19200000LL
+#ifdef FRICO_WAKE
+#include "wake_schedule.h"
+#endif
 
 #ifdef FRICO_HAND_SEAL
 #include "hand_seal.h"
@@ -61,6 +64,11 @@ void pico4_station_get_controller(struct pico4_station *s, enum pico4_station_ha
     bool on = start && t >= start + 2 * HZ && t < start + 16 * HZ;
     *out = (struct pico4_station_controller){
         .connected = on, .paired = true, .connects = start && t >= start + 2 * HZ};
+#ifdef FRICO_WAKE
+    int phase = start && t >= start ? (int)((t - start) / (HZ / 2)) : 0;
+    out->connected = wake_link(phase);
+    out->connects = (phase >= 1) + (phase >= 17) + (phase >= 19) + (phase >= 35);
+#endif
 #ifdef FRICO_HAND_SEAL
     seal_window(&log, RUN "radio.tmp", RUN "radio.closed", start, t);
 #endif
@@ -104,13 +112,26 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
     assert(log);
     fprintf(log, "%ld %ld %ld", t, ts.tv_sec * 1000000000L + ts.tv_nsec, end);
     int n = 2;
+#ifdef FRICO_WAKE
+    while (sample < 4500 && n < count) {
+        int64_t event = start + sample * (HZ / 250) + HZ / 1000;
+#else
     while (sample < 2500 && n < count) {
         int64_t event = start + 4 * HZ + sample * (HZ / 250) + HZ / 1000;
+#endif
         if (event > t)
             break;
         struct pico4_ssc_sample *v = &out[n++];
         *v = (struct pico4_ssc_sample){.suid = {3, 0}, .ticks = event, .count = 3, .raw_len = 200};
         uint8_t *p = v->raw;
+#ifdef FRICO_WAKE
+        wake_packet(p, sample, event, record);
+        if (!p[12]) {
+            n--;
+            sample++;
+            continue;
+        }
+#else
         p[0] = 0x5a;
         p[1] = 1;
         uint64_t us = event * 10 / 192;
@@ -121,6 +142,7 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
         }
         record(p + 13 + p[12], 2, sample, sample / 500 == 2 ? 256 : sample / 500 == 3 ? -256 : 0);
         p[12] += 21;
+#endif
         fprintf(log, " %ld:", event);
         for (int i = 0; i < 13 + p[12]; i++)
             fprintf(log, "%02x", p[i]);
