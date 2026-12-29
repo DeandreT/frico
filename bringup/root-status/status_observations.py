@@ -448,7 +448,9 @@ _CAMERA = {
 }
 
 
-def interval(payload: str, previous_ms: int | None, keep: int) -> dict[str, Any]:
+def interval(
+    payload: str, previous_ms: int | None, keep: int, *, detailed: bool = False
+) -> dict[str, Any]:
     if payload == "unavailable":
         return {"sample_ms": None, "incomplete": True, "gap": True}
     fields = payload.split(" ")
@@ -494,6 +496,13 @@ def interval(payload: str, previous_ms: int | None, keep: int) -> dict[str, Any]
         for _ in range(min(count, keep)):
             code, stamp = take().split("/")
             ms = number(stamp)
+            values = {}
+            if detailed and key == "lifecycle" and code.startswith("ph:"):
+                code, speed, error = code.split(":")
+                values = {
+                    "speed_cm_s": _counter(speed, 65535),
+                    "velocity_disagreement_cm_s": _counter(error, 65535),
+                }
             scene = key == "camera" and re.fullmatch("[fm][begn][slu]", code)
             if (not scene and code not in names) or not last <= ms < end:
                 raise ValueError("invalid tracking interval event")
@@ -517,7 +526,7 @@ def interval(payload: str, previous_ms: int | None, keep: int) -> dict[str, Any]
                 )
             else:
                 starts |= code in ("ts", "pt", "ir", "fsu")
-                events.append({"event": names[code], "ms": ms})
+                events.append({"event": names[code], "ms": ms, **values})
         result[key] = {
             "coverage": coverage,
             "observed": count,
@@ -673,7 +682,7 @@ def tracking_detail(text: str, previous_ms: int | None, stock: bool) -> dict[str
     else:
         head, controller = text.rsplit(" ", 1)
         details = {"controllers": controller}
-        result = interval(head, previous_ms, 16)
+        result = interval(head, previous_ms, 16, detailed=True)
     if result["sample_ms"] is None or result["start_ms"] >= result["sample_ms"]:
         raise ValueError("invalid tracking detail window")
     window = result["sample_ms"] - result["start_ms"]

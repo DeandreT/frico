@@ -275,7 +275,7 @@ pub(crate) fn basalt() -> impl FnMut() -> String {
         );
         let camera = query("--lines=128", interval::CAMERA);
         let lane = |data: Option<&[u8]>, cam| {
-            data.and_then(|d| interval::bounded_tail(d, cam, start, end, 16))
+            data.and_then(|d| interval::bounded_tail(d, cam, start, end, 16, true))
                 .unwrap_or_else(|| "unavailable".into())
         };
         format!(

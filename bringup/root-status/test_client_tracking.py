@@ -12,6 +12,68 @@ import status_observations
 
 
 class TrackingTests(unittest.TestCase):
+    def test_detailed_hold_values(self) -> None:
+        payload = "100 200 ok/3 ph:250:1/120 ph:0:65535/120 ph/122 ok/0 unknown"
+        with patch.object(client, "_query", return_value=payload) as query:
+            result = client.tracking_detail(7, 100, False)
+            query.assert_called_once_with(7, 4.5, False, b"TRACKING3", strict=True)
+        self.assertTrue(result["ties"] and result["gap"])
+        self.assertEqual(
+            result["lifecycle"]["events"],
+            [
+                {
+                    "event": "runaway-hold",
+                    "ms": 120,
+                    "speed_cm_s": 250,
+                    "velocity_disagreement_cm_s": 1,
+                },
+                {
+                    "event": "runaway-hold",
+                    "ms": 120,
+                    "speed_cm_s": 0,
+                    "velocity_disagreement_cm_s": 65535,
+                },
+                {"event": "runaway-hold", "ms": 122},
+            ],
+        )
+        for code in (
+            "ph:1",
+            "ph:0:1:2",
+            "ph:00:2",
+            "ph:1:-2",
+            "ph:1.0:2",
+            "ph:65536:0",
+            "ph:0:65536",
+            "rr:2:3",
+        ):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                status_observations.tracking_detail(
+                    f"0 10 ok/1 {code}/3 ok/0 unknown", None, False
+                )
+        with self.assertRaises(ValueError):
+            status_observations.interval("0 10 ok/1 ph:1:2/3 ok/0", None, 24)
+        with self.assertRaises(ValueError):
+            status_observations.tracking_detail(
+                "0 10 ok/0 ok/1 ph:1:2/3 unknown", None, False
+            )
+
+    def test_detailed_hold_frame_bound(self) -> None:
+        payload = (
+            "9999999969998 9999999999999 limited/127"
+            + " ph:65535:65535/9999999999998" * 16
+            + " limited/127"
+            + " mbs/9999999999998" * 16
+            + " 30000/baseline"
+            + "/18446744073709551500" * 3
+            + "/untracked/off/2147483647/2147483647" * 2
+        )
+        self.assertLessEqual(
+            len(f"FRICO_TRACKING3_V1 0123456789abcdef {payload}\n"), 1024
+        )
+        result = status_observations.tracking_detail(payload, 9999999969998, False)
+        self.assertEqual(result["lifecycle"]["omitted"], 111)
+        self.assertTrue(result["gap"])
+
     def test_staged_client(self) -> None:
         with tempfile.TemporaryDirectory() as work:
             script = Path(work) / "client.py"

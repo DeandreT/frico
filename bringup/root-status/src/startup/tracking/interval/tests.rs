@@ -3,6 +3,33 @@ use super::super::tests::{SET, record};
 use super::*;
 
 #[test]
+fn hold_values_stay_with_one_warning() {
+    let warning = "WARN [track_slam_pose] 6DoF: SLAM ran away (2.50 m/s, its velocity 0.01 m/s off the IMU's): holding the position";
+    let other = warning.replace("2.50", "0.00").replace("0.01", "655.35");
+    let rows = record(false, warning, 3)
+        + &record(false, &other, 3)
+        + &record(false, warning, 4)
+        + &record(true, warning, 2)
+        + &record(false, &format!("{warning} {other}"), 2)
+        + &record(false, &warning.replace("track_slam_pose", "other"), 2);
+    let detail = |s: &str| bounded_tail(s.as_bytes(), false, 0, 4, 16, true).unwrap();
+    assert_eq!(detail(&rows), "ok/2 ph:250:1/3 ph:0:65535/3");
+    assert_eq!(
+        tail(rows.as_bytes(), false, 0, 4).unwrap(),
+        "ok/2 ph/3 ph/3"
+    );
+    for invalid in ["655.36", "0.1", "-1.00", "01.22", "1.123"] {
+        let row = record(false, &warning.replace("0.01", invalid), 2);
+        assert_eq!(detail(&row), "ok/1 ph/2");
+    }
+    let many = record(false, warning, 1) + &record(false, &other, 2).repeat(16);
+    assert_eq!(
+        detail(&many),
+        format!("ok/17{}", " ph:0:65535/2".repeat(16))
+    );
+}
+
+#[test]
 fn only_one_complete_emission() {
     let reset = "Failed to reset VIT tracker";
     for text in [reset, " WARN [t_slam_reset] Failed to reset VIT tracker"] {

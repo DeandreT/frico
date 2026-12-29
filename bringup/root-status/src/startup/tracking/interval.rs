@@ -197,7 +197,23 @@ fn classify(row: &Value, text: &str, camera: bool) -> Option<&'static str> {
 }
 
 fn tail(data: &[u8], camera: bool, start: u64, end: u64) -> Option<String> {
-    bounded_tail(data, camera, start, end, KEEP)
+    bounded_tail(data, camera, start, end, KEEP, false)
+}
+
+// Only called for a complete, source-checked position-hold warning. Keep
+// both %.2f values from this row or leave the legacy marker intact.
+fn hold_values(text: &str) -> Option<(u16, u16)> {
+    fn hundredths(value: &str) -> Option<u16> {
+        let (whole, fraction) = value.split_once('.')?;
+        if fraction.len() != 2 || whole.starts_with('0') && whole.len() > 1 {
+            return None;
+        }
+        format!("{whole}{fraction}").parse().ok()
+    }
+    let (_, body) = text.split_once("6DoF: SLAM ran away (")?;
+    let (speed, rest) = body.split_once(" m/s, its velocity ")?;
+    let (error, _) = rest.split_once(" m/s off the IMU's")?;
+    Some((hundredths(speed)?, hundredths(error)?))
 }
 
 pub(super) fn bounded_tail(
@@ -206,6 +222,7 @@ pub(super) fn bounded_tail(
     start: u64,
     end: u64,
     keep: usize,
+    detailed: bool,
 ) -> Option<String> {
     if data.len() > LIMIT || (!data.is_empty() && !data.ends_with(b"\n")) {
         return None;
@@ -250,7 +267,12 @@ pub(super) fn bounded_tail(
                 classify(&row, &text, camera).map(str::to_owned)
             };
             if let Some(code) = code {
-                events.push((ms, code));
+                let values = if detailed && code == "ph" {
+                    hold_values(&text)
+                } else {
+                    None
+                };
+                events.push((ms, code, values));
             }
         }
     }
@@ -262,10 +284,14 @@ pub(super) fn bounded_tail(
     } else {
         "gap"
     };
-    events.sort_unstable();
+    events.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let mut result = format!("{coverage}/{}", events.len());
-    for (ms, code) in events.iter().skip(events.len().saturating_sub(keep)) {
-        result.push_str(&format!(" {code}/{ms}"));
+    for (ms, code, values) in events.iter().skip(events.len().saturating_sub(keep)) {
+        if let Some((speed, error)) = values {
+            result.push_str(&format!(" ph:{speed}:{error}/{ms}"));
+        } else {
+            result.push_str(&format!(" {code}/{ms}"));
+        }
     }
     Some(result)
 }
