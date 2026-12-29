@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Include the pinned wrapper to own its Runner and observe the publication barrier.
 #include "pico4_ctrack.cpp"
+#include "ctrack_timing.hpp"
 #include <cjson/cJSON.h>
 #define main engine_fixture_main
 #include "ctrack_motion.cpp"
@@ -41,12 +42,85 @@ struct Error {
     }
 };
 
+struct Stage {
+    Error worst;
+    int misses = 0;
+    void check(const Pose &p, const Pose &target) {
+        if (!p.t.allFinite() || !(std::abs(p.q.norm() - 1) < 1e-5))
+            throw std::runtime_error("nonfinite stage");
+        worst.add(p, target);
+        misses += (p.t - target.t).norm() >= .005 || angle(p.q, target.q) >= 2;
+    }
+    void report(const char *label) const {
+        std::printf("%s %.6f mm %.6f deg misses=%d\n", label, worst.mm, worst.deg, misses);
+    }
+};
+
+struct Window {
+    Stage optical, sample, effective, before, filtered, before_adjusted, adjusted, converted;
+    Error smoothing_delta, adjustment_delta, conversion_delta;
+    int n = 0;
+    int64_t min_p = 41'000'000, max_p = 0, min_q = 41'000'000, max_q = 0;
+
+    void observe(const timing::Before &pre, const OutputPose &out, const HandFrameStats &st,
+                 const Pose &query, const Pose &aim, const Vec3 &lever, int64_t t) {
+        if (pre.sample != t || out.t_unpredicted_ns != t || out.t_ns != t + 41'000'000 ||
+            !st.accepted || out.is_3dof || pre.translation < t || pre.rotation < t ||
+            pre.translation > out.t_ns || pre.rotation > out.t_ns)
+            throw std::runtime_error("incomplete restored-left observation");
+        ++n;
+        min_p = std::min(min_p, pre.translation - t);
+        max_p = std::max(max_p, pre.translation - t);
+        min_q = std::min(min_q, pre.rotation - t);
+        max_q = std::max(max_q, pre.rotation - t);
+        auto model = [](int64_t at) { return truth(kLeft, at, 3).pose; };
+        auto to_aim = [&](const Pose &p) { return aim_truth(p, lever); };
+        const Pose now = to_aim(model(t)), stamp = to_aim(model(out.t_ns));
+        optical.check(to_aim(st.T_WM), now);
+        sample.check(to_aim(out.T_WM_unpredicted), now);
+        // The two channels can represent different instants. Compare the model
+        // origin and rotation separately; no single aim pose exists at split times.
+        effective.check(pre.pose, Pose(model(pre.rotation).q, model(pre.translation).t));
+        before.check(to_aim(pre.pose), stamp);
+        filtered.check(to_aim(out.T_WM), stamp);
+        smoothing_delta.add(to_aim(out.T_WM), to_aim(pre.pose));
+        OutputPose copy = out;
+        copy.T_WM = pre.pose;
+        copy.v = pre.velocity;
+        before_adjusted.check(to_aim(predict_output(copy, t).T_WM), now);
+        adjusted.check(to_aim(query), now);
+        converted.check(aim, now);
+        adjustment_delta.add(to_aim(query), to_aim(out.T_WM));
+        conversion_delta.add(aim, to_aim(query));
+    }
+
+    void report(int expected) const {
+        if (n != expected)
+            throw std::runtime_error("missing stage samples");
+        std::printf("restored L n=%d horizons ms p=%.6f..%.6f q=%.6f..%.6f\n", n,
+                    min_p * 1e-6, max_p * 1e-6, min_q * 1e-6, max_q * 1e-6);
+        optical.report("optical");
+        sample.report("sample");
+        effective.report("effective-model");
+        before.report("before-at-stamp");
+        filtered.report("filtered-at-stamp");
+        before_adjusted.report("before-adjusted");
+        adjusted.report("adjusted");
+        converted.report("converted");
+        std::printf("max changes mm/deg smooth=%.6f/%.6f adjust=%.6f/%.6f convert=%.8f/%.8f\n",
+                    smoothing_delta.mm, smoothing_delta.deg, adjustment_delta.mm, adjustment_delta.deg,
+                    conversion_delta.mm, conversion_delta.deg);
+    }
+};
+
 struct Result {
     int first = -1, tracked = 0, losses = 0, accepted = 0, valid = 0, flagged = 0;
     int scored = 0, fresh = 0, strict = 0, still = 0, predicted = 0, held = 0, bad = 0;
     int misses = 0, first_miss = -1, last_miss = -1;
     Error conversion, motion, peak, fallback, unpredicted, lookup_delta, optical;
 };
+
+#include "ctrack_shadow.hpp"
 
 struct Session {
     const Rig &rig;
@@ -56,8 +130,10 @@ struct Session {
     std::condition_variable published;
     int64_t now = 2'000'000'000, imu_time = 0, image_time = 0;
     OutputPose raw[2];
+    timing::Before pre[2];
     OutputPose previous[2];
     bool ok = true;
+    std::shared_ptr<timing::Log> trace;
     uint64_t count = 0;
     pico4_ctrack wrapper{}; // Destroy Runner before the callback's other state.
 
@@ -70,9 +146,14 @@ struct Session {
         };
         auto observe = [this](int64_t t, const Pose &, const HandFrameStats *, const OutputPose *out) {
             std::lock_guard<std::mutex> lock(mutex);
+            if (!trace)
+                trace = timing::logbook;
+            if (!t)
+                trace->batches.push_back(out[kRight].t_unpredicted_ns);
             if (t) {
                 image_time = t;
                 std::copy_n(out, 2, raw);
+                std::copy_n(timing::latest, 2, pre);
             } else {
                 imu_time = std::min(out[0].t_unpredicted_ns, out[1].t_unpredicted_ns);
             }
@@ -84,6 +165,8 @@ struct Session {
     void run(const char *name, int frames, int lit, int moving, int acquire, int blackout = 0) {
         auto &runner = *wrapper.runner;
         Result results[2];
+        Window restored, failures;
+        const bool restore = std::string(name) == "restore";
         for (int i = 0; i < frames; ++i) {
             std::array<Pose, 2> poses;
             for (int j = 0; j < frame / tick; ++j, now += tick)
@@ -127,6 +210,12 @@ struct Session {
                     &wrapper, h == kLeft ? PICO4_BLEMCU_LEFT : PICO4_BLEMCU_RIGHT, t, &rel);
                 const auto flags = rel.relation_flags;
                 bool flagged = flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+#ifdef CTRACK_CANDIDATE
+                if (valid && int(flags) != (o.is_3dof ? 31 : 63))
+                    ++s.bad;
+#endif
+                if (std::string(name) == "left" && h == kRight && i >= 45)
+                    shadow::visibility(t, o, valid, flags, st);
                 s.valid += valid;
                 s.flagged += flagged;
                 if (valid && !flagged && previous[h].has_position &&
@@ -163,9 +252,24 @@ struct Session {
                     continue;
                 }
                 Pose actual(rotation, position);
+                if (restore && h == kLeft && score)
+                    shadow::save(i, t, pre[h], o, actual);
+                if (restore && h == kLeft && score && i >= 8 && i <= 48) {
+                    auto query = runner.pose_at(h, t).T_WM;
+                    restored.observe(pre[h], o, st, query, actual, xyz[h], t);
+                    if (i <= 16)
+                        failures.observe(pre[h], o, st, query, actual, xyz[h], t);
+                }
                 s.conversion.add(actual, aim_truth(runner.pose_at(h, t).T_WM, xyz[h]));
                 if (score) {
                     auto target = aim_truth(poses[h], xyz[h]);
+#ifdef CTRACK_CANDIDATE
+                    if ((h == kRight && std::string(name) == "right" && i < 5) ||
+                        (actual.t - target.t).norm() >= .005 || angle(actual.q, target.q) >= 2)
+                        std::printf("query %s %c set=%d mm=%.6f deg=%.6f flags=%d lead_ns=%ld\n",
+                                    name, h ? 'R' : 'L', i, 1000*(actual.t-target.t).norm(),
+                                    angle(actual.q,target.q),int(flags),o.t_ns-t);
+#endif
                     auto sample = aim_truth(o.T_WM_unpredicted, xyz[h]);
                     s.motion.add(actual, target);
                     s.unpredicted.add(sample, target);
@@ -182,6 +286,11 @@ struct Session {
                     s.fallback.add(actual, aim_truth(poses[h], xyz[h]));
                 }
             }
+        }
+        if (restore) {
+            restored.report(41);
+            failures.report(9);
+            shadow::reference(restored, failures);
         }
         for (Hand h : {kLeft, kRight}) {
             const auto &s = results[h];
@@ -209,14 +318,17 @@ struct Session {
                             "misses=%d first=%d last=%d\n",
                             s.optical.mm, s.optical.deg, s.unpredicted.mm, s.unpredicted.deg,
                             s.lookup_delta.mm, s.lookup_delta.deg, s.misses, s.first_miss, s.last_miss);
+            shadow::baseline(s, pass, restore && h == kLeft);
             ok &= pass;
         }
     }
 };
 
 int main(int argc, char **argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc != 2)
         return 2;
+    shadow::controls();
     fs::path path(argv[1]);
     Models models;
     Levers lever;
@@ -240,5 +352,8 @@ int main(int argc, char **argv) {
     both.run("restore", 50, 3, 3, 1);
     std::printf("Delivered %llu sets, 10 IMU/hand/set, no drops, missing heads or timeouts\n",
                 (unsigned long long)(left.count + right.count + both.count));
+    for (Session *session : {&left, &right, &both})
+        session->wrapper.runner->stop();
+    shadow::report(*left.trace, *right.trace, *both.trace, xyz[kLeft]);
     return left.ok && right.ok && both.ok ? 0 : 1;
 }
