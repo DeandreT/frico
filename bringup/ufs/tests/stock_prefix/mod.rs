@@ -10,6 +10,7 @@ use std::time::Duration;
 use stock_return::{Approval, StockTarget};
 use whole_return::Target;
 
+mod adapter;
 mod interrupted;
 mod trial;
 

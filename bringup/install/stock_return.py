@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Generated AF_UNIX stock-prefix peer only. No installer or device dispatch."""
+"""Stock-prefix host session. No installer dispatch or port selection."""
 
 from argparse import Namespace
 from collections.abc import Callable, Iterator
@@ -104,9 +104,11 @@ class Prepared:
 
     def send(self, peer: socket.socket, key: bytes) -> bytes | None:
         measure.check(peer.family == socket.AF_UNIX and len(key) == 32)
-        measure.check(self.table.startswith(PURPOSE + b"\0"))
         peer.setblocking(False)
-        fd = peer.fileno()
+        return self.transfer(peer.fileno(), key)
+
+    def transfer(self, fd: int, key: bytes) -> bytes | None:
+        measure.check(len(key) == 32 and self.table.startswith(PURPOSE + b"\0"))
         operation = (
             PURPOSE
             + installer.sha(self.table)

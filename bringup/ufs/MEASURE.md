@@ -187,6 +187,9 @@ It does not check CAP1 placement against the measurement, establish device
 identity, freshness or trial order, select a trusted checkpoint, or change
 any return decision. Neither record establishes what is on the device now.
 
+The separate [stock recovery operation](STOCK-RECOVERY.md) requires the
+independently selected checkpoint and checks the live bytes again.
+
 The [five images](BACKUP.md#what-the-five-images-cover) exclude Android
 metadata and hardware-backed state. Restoring matching bytes alone would
 not establish that Android can mount or decrypt them. The supported

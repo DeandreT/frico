@@ -37,6 +37,18 @@ fn mounts(text: &str) -> io::Result<()> {
 }
 
 pub(crate) fn check() -> io::Result<()> {
+    environment()?;
+    for fd in fs::read_dir("/proc/1/fd")? {
+        require(
+            !fs::metadata(fd?.path())?.file_type().is_block_device(),
+            "inherited block fd",
+        )?;
+    }
+    Ok(())
+}
+
+// Recheck while PID 1 itself holds the approved block descriptors.
+pub(crate) fn environment() -> io::Result<()> {
     require(std::process::id() == 1, "requires RAM PID 1")?;
     mounts(&fs::read_to_string("/proc/mounts")?)?;
     require(
@@ -56,12 +68,6 @@ pub(crate) fn check() -> io::Result<()> {
                 "other userspace process",
             )?;
         }
-    }
-    for fd in fs::read_dir("/proc/1/fd")? {
-        require(
-            !fs::metadata(fd?.path())?.file_type().is_block_device(),
-            "inherited block fd",
-        )?;
     }
     Ok(())
 }

@@ -50,7 +50,7 @@ pub(super) fn placement(links: &Links) -> io::Result<[u8; 6]> {
 
 type Pins = std::collections::BTreeMap<&'static str, Record>;
 
-fn references(plan: &[u8]) -> io::Result<([u8; 16], Pins)> {
+pub(super) fn references(plan: &[u8]) -> io::Result<([u8; 16], Pins)> {
     if plan.len() != 176 || plan[..16] == [0; 16] {
         return Err(invalid());
     }

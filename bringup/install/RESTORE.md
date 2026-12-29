@@ -1,5 +1,9 @@
 # Restore the installed Android boot partition after Frico
 
+If original boot is still installed over a used guarded trial, see the
+separate [stock userdata operation](../ufs/STOCK-RECOVERY.md). It cannot
+return userdata under an installed Linux boot.
+
 The [generated final boot check](tests/FINAL-BOOT.md) covers a separate
 transition after complete userdata return. It has no device dispatch and
 does not change this procedure's eligibility.
