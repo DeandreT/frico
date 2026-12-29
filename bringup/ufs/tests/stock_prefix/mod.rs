@@ -80,6 +80,7 @@ struct Link<'a> {
     socket: UnixStream,
     case: &'a str,
     sent: usize,
+    injected: bool,
 }
 impl Read for Link<'_> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
@@ -93,6 +94,7 @@ impl Write for Link<'_> {
         if (self.case == "drop" && self.sent == 2 * greeting)
             || (self.case == "reply" && self.sent == 4 * greeting)
         {
+            self.injected = true;
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         let n = self.socket.write(b)?;
@@ -197,6 +199,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
         socket,
         case,
         sent: 0,
+        injected: false,
     };
     let evidence: [u8; 562] = fs::read(dir.join("observation"))?.try_into().unwrap();
     assert_eq!(&evidence[..224], request);
@@ -261,6 +264,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
             .write_all_at(&original[at..at + 512], BLOCK)?;
     }
     let result = approved.session(&files, &mut link, &key, &table, &evidence);
+    assert_eq!(link.injected, matches!(case, "drop" | "reply"), "{case}");
     drop(link);
     if used && matches!(case, "boot" | "revert") {
         let reason = if case == "boot" {
