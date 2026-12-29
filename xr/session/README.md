@@ -46,8 +46,11 @@ includes a repair overlay that rewrites the Steam unit. Keep that overlay
 out of this comparison and check the final merged inventories.
 
 The volume check models the normal system-wide user unit directories in
-the base and board, including `service.d` and `steam.service.d`. It rejects
-conflicting volume settings and unsupported environment sources. Separate
+the base and board, including `service.d` and `steam.service.d`. It compares
+the effective control with the pinned vendor environment before adding
+the volume request. Unrelated owner settings remain in place. Conflicting
+settings, Steam aliases, byte order marks and unsupported environment
+sources stop generation. Separate
 layers, writable overrides, home files and the live manager can change
 the result. Offline selection cannot establish Steam input delivery,
 handler activation, sink gain or audible output.

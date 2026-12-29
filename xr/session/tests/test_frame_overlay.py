@@ -36,10 +36,23 @@ class FrameOverlayTests(unittest.TestCase):
 
     def recovery_inputs(self) -> dict[str, str]:
         pins = {}
+        vendor = {
+            "steam.service": (
+                "[Service]\nExecStart=/usr/bin/true\n"
+                "Environment=STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xf8\n"
+                "Environment=STEAM_DESKTOP_APP_AFFINITY_LIST=0xf8\n"
+                "Environment=STEAM_CEF_USE_AUTOMATIC_PROXY=0\n"
+                "Environment=STEAM_EXTRA_ARGS=\n"
+                "EnvironmentFile=/usr/share/deckard/mesavars.sh\n"
+            ),
+            "disable_bootstrapper.conf": (
+                '[Service]\nEnvironment=STEAM_EXTRA_ARGS="-skipinitialbootstrap"\n'
+            ),
+        }
         for name in handoff._RECOVERY_INPUTS:
             path = self.base / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"# fixture\n")
+            path.write_text(vendor.get(path.name, "# fixture\n"))
             pins[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         return pins
 
@@ -58,20 +71,16 @@ class FrameOverlayTests(unittest.TestCase):
                 frame_recovery_steam_client_env=True,
             )
         pins = self.recovery_inputs()
-        unit = "usr/lib/systemd/user/steam.service"
-        args = unit + ".d/disable_bootstrapper.conf"
-        for path, content in (
-            (unit, "Environment=STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xf8"),
-            (args, "Environment=STEAM_EXTRA_ARGS=-skipinitialbootstrap"),
-        ):
-            data = f"[Service]\n{content}\n".encode()
-            (self.base / path).write_bytes(data)
-            pins[path] = hashlib.sha256(data).hexdigest()
         drop = Path("etc/systemd/user/steam.service.d")
         fragment = drop / "60-pico4-volume.conf"
         owner = self.pico / drop / "90-owner.conf"
         owner.parent.mkdir(parents=True, exist_ok=True)
         owner.write_text("[Service]\nEnvironment=OWNER=keep\n")
+        # The later vendor fragment restores the original effective arguments.
+        (owner.parent / "10-owner.conf").write_text(
+            "[Service]\nEnvironment=STEAM_EXTRA_ARGS=-other\n"
+        )
+        (owner.parent.parent / "other.service").symlink_to("unrelated.service")
         # A lower-priority fragment of the same name has no effect.
         hidden = self.base / "usr/lib/systemd/user/steam.service.d/90-owner.conf"
         hidden.write_text("[Service]\nEnvironment=STEAM_ENABLE_VOLUME_HANDLER=0\n")
@@ -110,12 +119,22 @@ class FrameOverlayTests(unittest.TestCase):
         pins = self.recovery_inputs()
         drop = Path("etc/systemd/user/steam.service.d")
         key = "STEAM_ENABLE_VOLUME_HANDLER"
+        early = drop / "10-owner.conf"
+        late = drop / "zz.conf"
         for root, path, directive in (
             (self.base, drop / "60-pico4-volume.conf", "Environment=OTHER=1"),
             (self.pico, drop / "disable_bootstrapper.conf", "Environment=OTHER=1"),
             (self.base, drop / "10-owner.conf", f'Environment="{key}=0"'),
             (self.pico, drop / "95-owner.conf", f"Environment={key}=1"),
             (self.pico, drop / "95-owner.conf", "Environment="),
+            (self.base, early, "Environment="),
+            (self.pico, early, "UnsetEnvironment=STEAM_EXTRA_ARGS"),
+            (self.pico, late, "Environment=STEAM_EXTRA_ARGS=-cef-use-vulkan"),
+            (self.base, early, "Environment=MESA_LOADER_DRIVER_OVERRIDE=zink"),
+            (self.pico, early, "UnsetEnvironment=MESA_GL_VERSION_OVERRIDE"),
+            (self.pico, early, "Environment=STEAM_CEF_USE_AUTOMATIC_PROXY=1"),
+            (self.base, early, "Environment=STEAM_DESKTOP_APP_AFFINITY_LIST=0xf0"),
+            (self.pico, early, "Environment=STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xf0"),
             (self.base, drop / "95-owner.conf", "EnvironmentFile=/etc/custom"),
             (self.pico, drop / "95-owner.conf", f"UnsetEnvironment={key}=1"),
             (
@@ -150,6 +169,27 @@ class FrameOverlayTests(unittest.TestCase):
             self.assertRaisesRegex(SessionAuditError, "Conflicting"),
         ):
             build(self.base, self.pico, self.out, steam_volume_only=True)
+
+    def test_volume_alias_and_bom(self) -> None:
+        units = self.pico / "etc/systemd/user"
+        alias = units / "client.service"
+        fragment = units / "client.service.d/90-owner.conf"
+        fragment.parent.mkdir(parents=True, exist_ok=True)
+        conflict = "[Service]\nEnvironment=STEAM_ENABLE_VOLUME_HANDLER=0\n"
+        fragment.write_text(conflict)
+        with patch.object(handoff, "_RECOVERY_INPUTS", self.recovery_inputs()):
+            for target in ("/usr/lib/systemd/user/steam.service", "steam.service"):
+                alias.symlink_to(target)
+                with self.assertRaisesRegex(SessionAuditError, "alias"):
+                    build(self.base, self.pico, self.out, steam_volume_only=True)
+                self.assertFalse(self.out.exists())
+                alias.unlink()
+            owner = units / "steam.service.d/90-owner.conf"
+            owner.parent.mkdir(exist_ok=True)
+            owner.write_text("\ufeff" + conflict)
+            with self.assertRaisesRegex(SessionAuditError, "byte order mark"):
+                build(self.base, self.pico, self.out, steam_volume_only=True)
+            self.assertFalse(self.out.exists())
 
     def test_recovery_client_is_additive_and_requires_reviewed_inputs(self) -> None:
         def selected() -> None:
