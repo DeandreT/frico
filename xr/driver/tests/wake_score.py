@@ -2,6 +2,8 @@
 """Check generated stimuli and summarize paired public observations in guest RAM."""
 
 from collections import Counter
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import pairwise
 import math
@@ -10,9 +12,7 @@ import runpy
 import struct
 
 # The guest runs under python -I. Keep the original raw slot decoder.
-complete_queries = runpy.run_path(str(Path(__file__).with_name("hand_score.py")))[
-    "complete_queries"
-]
+decode = runpy.run_path(str(Path(__file__).with_name("hand_score.py")))["decode"]
 HZ = 19_200_000
 MS = 1_000_000
 PHASES = [
@@ -37,9 +37,50 @@ PHASES = [
 ]
 
 
+class Rejected(ValueError):
+    """Only fixed local reason codes may cross the guest reporting boundary."""
+
+
 def require(ok: bool, reason: str) -> None:
     if not ok:
-        raise ValueError(reason)
+        raise Rejected(reason)
+
+
+class Evidence:
+    def __init__(self) -> None:
+        self.failures: Counter[tuple[str, str]] = Counter()
+
+    @contextmanager
+    def check(self, stage: str) -> Generator[None]:
+        try:
+            yield
+        except Rejected as exc:
+            self.failures[stage, exc.args[0]] += 1
+        except (ValueError, IndexError, OverflowError, struct.error):
+            self.failures[stage, "malformed"] += 1
+        except OSError:
+            self.failures[stage, "unreadable"] += 1
+
+    def rows(self, stage: str, path: Path) -> list[bytes]:
+        # Only LF commits a writer row. Do not repair a partial line or let
+        # splitlines() turn a stray control byte into a row boundary.
+        with self.check(stage):
+            data = path.read_bytes()
+            require(bool(data), "empty")
+            rows = data.split(b"\n")
+            if rows.pop():
+                self.failures[stage, "partial"] += 1
+            for i, row in enumerate(rows):
+                if not row.isascii() or not row.decode().isprintable() or b"_" in row:
+                    # Keep its position, but never parse embedded separators.
+                    rows[i] = b""
+            return rows
+        return []
+
+    def status(self, stage: str, count: int) -> None:
+        reasons = {r: n for (s, r), n in self.failures.items() if s == stage}
+        state = "unavailable" if not count else "unqualified" if reasons else "observed"
+        print("WAKE", stage, state, count, reasons)
 
 
 def payload(i: int) -> bytes:
@@ -66,40 +107,65 @@ def payload(i: int) -> bytes:
     return data
 
 
-def stimuli(run: Path, start: int, origin: int) -> None:
-    times = {1: [0], 2: [0], 0: [0]}
-    for row in lines(run / "radio"):
-        tick, role, on = map(int, row.split())
-        dt = tick - start
-        phase = dt // (HZ // 2) % 18
-        require(role in (1, 2) and on == (phase not in (0, 16)), "radio")
-        times[role].append(dt)
-    events = ((i, p) for i in range(4500) if (p := payload(i)))
-    for row in lines(run / "transport"):
-        a, ns, b, *packets = row.split()
-        t, end = int(a), int(b)
-        times[0].append(t - start)
-        require(0 <= end - t <= HZ // 500, "bracket")
-        require(abs(int(ns) - origin - (t - start) * 1e9 / HZ) <= 2 * MS, "clock")
-        for packet in packets:
-            stamp, raw = packet.split(":")
-            tick = int(stamp)
-            i, expected = next(events)
-            require(tick == start + (4 * i + 1) * (HZ // 1000), "cadence")
-            require(tick <= t and end - tick <= 24 * (HZ // 1000), "delivery")
-            header = struct.pack("<BB2xQB", 90, 1, tick * 10 // 192, len(expected))
-            require(bytes.fromhex(raw) == header + expected, "payload")
-    require(next(events, None) is None, "missing stimulus")
-    for stream in times.values():
-        require(
-            all(0 <= b - a <= HZ // 20 for a, b in pairwise([*stream, 18 * HZ])), "gap"
-        )
+def coverage(ev: Evidence, stage: str, times: list[int]) -> None:
+    with ev.check(stage):
+        require(bool(times), "missing")
+        require(times[0] <= HZ // 20, "leading-gap")
+        require(all(0 <= b - a <= HZ // 20 for a, b in pairwise(times)), "interior-gap")
+        require(18 * HZ - times[-1] <= HZ // 20, "terminal-gap")
 
 
-def lines(path: Path) -> list[str]:
-    text = path.read_text()
-    require(text.endswith("\n"), "partial trace")
-    return text.splitlines()
+def stimuli(ev: Evidence, run: Path, start: int, origin: int | None) -> None:
+    times: list[list[int]] = [[], [], []]
+    for row in ev.rows("radio", run / "radio"):
+        with ev.check("radio"):
+            tick, role, on = map(int, row.split())
+            dt = tick - start
+            require(0 <= dt < 18 * HZ, "window")
+            phase = dt // (HZ // 2) % 18
+            require(role in (1, 2) and on == (phase not in (0, 16)), "state")
+            times[role].append(dt)
+    for role in (1, 2):
+        coverage(ev, "radio", times[role])
+        print("WAKE radio polls", role, len(times[role]))
+    ev.status("radio", len(times[1]) + len(times[2]))
+    events = {
+        start + (4 * i + 1) * (HZ // 1000): p for i in range(4500) if (p := payload(i))
+    }
+    previous = start
+    count = 0
+    if origin is None:
+        ev.failures["transport", "clock-unavailable"] += 1
+    for row in ev.rows("transport", run / "transport"):
+        with ev.check("transport"):
+            a, ns, b, *packets = row.split()
+            t, end, stamp_ns = int(a), int(b), int(ns)
+            require(0 <= t - start < 18 * HZ, "window")
+            times[0].append(t - start)
+            with ev.check("transport"):
+                require(0 <= end - t <= HZ // 500, "bracket")
+                if origin is not None:
+                    require(
+                        abs((stamp_ns - origin) * 12 - (t - start) * 625) <= 24 * MS,
+                        "clock",
+                    )
+            for packet in packets:
+                with ev.check("transport"):
+                    stamp, raw = packet.split(b":")
+                    tick = int(stamp)
+                    require(tick > previous and tick in events, "cadence")
+                    previous = tick
+                    expected = events.pop(tick)
+                    require(tick <= t and end - tick <= 24 * (HZ // 1000), "delivery")
+                    header = struct.pack(
+                        "<BB2xQB", 90, 1, tick * 10 // 192, len(expected)
+                    )
+                    require(raw == (header + expected).hex().encode(), "payload")
+                    count += 1
+    if events:
+        ev.failures["transport", "missing stimulus"] += len(events)
+    coverage(ev, "transport", times[0])
+    ev.status("transport", count)
 
 
 @dataclass(frozen=True)
@@ -107,6 +173,7 @@ class Sample:
     begin: int  # ns from epoch
     end: int
     state: tuple[int, ...]
+    line: int
 
     @property
     def period(self) -> int:
@@ -123,108 +190,212 @@ class Sample:
         return self.begin / MS, self.end / MS, self.state
 
 
-def score(run: Path = Path("/run/user/1000"), home: Path = Path(".")) -> None:
-    header, *raw = lines(home / "hands.txt")
-    a, tick, b = map(int, header.split())
-    require(0 <= b - a <= 2 * MS, "origin")
-    origin = (a + b) // 2 + 250 * MS
-    require(int((run / "start.tick").read_text()) == tick + HZ // 4, "start")
-    stimuli(run, tick + HZ // 4, origin)
-    digital = lines(home / "wake.txt")
-    failures: list[str] = []
-    queries = complete_queries([line + "\n" for line in raw], origin, failures)
-    require(not failures, "raw slots")
-    poses: list[list[Sample]] = [[], []]
-    actions: list[list[Sample]] = [[], []]
-    errors: Counter[tuple[int, int, int, int]] = Counter()
-    last = origin
+Streams = list[list[Sample]]
+
+
+@dataclass(frozen=True)
+class Entry:
+    returned: int
+    slots: tuple[int | None, int | None]
+
+
+def raw_samples(
+    ev: Evidence, rows: list[bytes], origin: int, poses: Streams
+) -> dict[int, Entry]:
+    entries: dict[int, Entry] = {}
     ids: tuple[int, int] | None = None
-    for row, query, action in zip(raw, queries, digital, strict=True):
-        start, before, cycle, update, *data, end = map(int, action.split())
-        entry, returned = map(int, row.split()[:2])
-        period = (start - origin) // (500 * MS)
-        require(0 <= period < 36 and cycle == int(before - origin >= 9000 * MS), "set")
-        require(last <= start == entry <= returned <= before <= end, "pair order")
-        require(end - last <= 50 * MS and end - start <= 25 * MS, "pair gap")
-        last = end
-        require(len(data) == 14, "update")
-        _, _, roles, devices = query
-        hmd, transform = devices[0]
-        require(
-            hmd[2:] == (1, 1, 200)
-            and len(transform) == 18
-            and all(map(math.isfinite, transform)),
-            "HMD",
-        )
-        offset = (start - origin) // MS % 500
-        phase = period % 18
-        if phase == 1 and offset >= 300 and ids is None:
-            ids = roles
-            require(0 < ids[0] < 64 and 0 < ids[1] < 64 and ids[0] != ids[1], "roles")
-        for hand in range(2):
-            read, active, down, changed, error, path, index = data[
-                7 * hand : 7 * hand + 7
-            ]
-            require({active, down, changed, path} <= {0, 1}, "read")
-            if update or read:
-                errors[
-                    Sample(before - origin, end - origin, ()).period,
-                    hand + 1,
-                    update,
-                    read,
-                ] += 1
-                active = down = changed = -1  # unavailable, never a release
-            slot = ids[hand] if ids else roles[hand]
-            if ids is None and slot == 0xFFFFFFFF:
-                # Before role assignment no raw slot can be attributed to this hand.
-                cls = reverse = on = valid = result = -1
-            else:
-                require(0 < slot < 64 and slot in devices, "missing hand")
-                (cls, reverse, on, valid, result), pose = devices[slot]
-                if valid:
-                    require(all(map(math.isfinite, pose)), "pose")
-            if 300 <= offset < 470 and phase:
-                if phase == 16:
-                    require(slot in devices and not on and not valid, "disconnect")
-                else:
-                    require(
-                        roles[hand] == slot and (cls, reverse, on) == (2, hand + 1, 1),
-                        "identity",
-                    )
-            # 0 absent, 1 path and current role match, 2 mismatch, 3 lookup error.
-            source = (
-                (0 if error == -1 else 3)
-                if error
-                else (
-                    1
-                    if path
-                    and index == roles[hand] == slot
-                    and on == 1
-                    and (cls, reverse) == (2, hand + 1)
-                    else 2
+    last = origin
+    for line, data in enumerate(rows):
+        with ev.check("raw"):
+            row = data.decode("ascii")
+            entry, returned = map(int, row.split()[:2])
+            require(
+                origin <= entry < origin + 18000 * MS
+                and last <= entry <= returned <= entry + 25 * MS,
+                "time",
+            )
+            require(entry not in entries, "duplicate")
+            last = returned
+            _, _, roles, devices = decode(row, origin)
+            require(
+                len(devices) == row.count("|")
+                and all(
+                    0 <= k < 64 and len(s) == 5 and len(p) == 18
+                    for k, (s, p) in devices.items()
                 )
+                and {0, 1, 2, *(i for i in roles if i < 64)}.issubset(devices),
+                "raw slots",
             )
-            poses[hand].append(
-                Sample(entry - origin, returned - origin, (on, valid, result))
+            require(
+                all(i == 0xFFFFFFFF or 0 < i < 64 for i in roles)
+                and (roles[0] != roles[1] or roles[0] == 0xFFFFFFFF),
+                "roles",
             )
-            actions[hand].append(
-                Sample(before - origin, end - origin, (active, down, changed, source))
+            hmd, transform = devices[0]
+            require(
+                hmd[2:] == (1, 1, 200) and all(map(math.isfinite, transform)), "HMD"
             )
-    require(origin + 18_000 * MS - last <= 50 * MS, "short trace")
-    print("WAKE action errors", dict(errors))
-    summarize(poses, actions)
-    require(not errors, "action errors")
+            phase = (entry - origin) // (500 * MS) % 18
+            offset = (entry - origin) % (500 * MS)
+            settled = 300 * MS <= offset and offset + returned - entry < 470 * MS
+            lock = ids is None and phase == 1 and settled
+            slots: list[int | None] = [None, None]
+            states: list[tuple[int, ...]] = []
+            for hand, role in enumerate(roles):
+                slot = ids[hand] if ids else role
+                if slot == 0xFFFFFFFF:
+                    require(not (settled and phase), "roles")
+                    states.append((-1, -1, -1))
+                    continue
+                require(slot in devices, "missing hand")
+                (cls, reverse, on, valid, result), pose = devices[slot]
+                require(
+                    on in (0, 1)
+                    and valid in (0, 1)
+                    and (
+                        result in (1, 100, 101, 200, 201, 300)
+                        or (not on and not valid and result == 0)
+                    ),
+                    "status",
+                )
+                require(not valid or all(map(math.isfinite, pose)), "pose")
+                if role == slot and on and (cls, reverse) == (2, hand + 1):
+                    slots[hand] = slot
+                if ids is None and slots[hand] is None:
+                    require(not (settled and phase), "identity")
+                    states.append((-1, -1, -1))
+                    continue
+                if settled and phase == 16:
+                    require(not on and not valid, "disconnect")
+                elif settled and phase:
+                    require(slots[hand] is not None, "identity")
+                states.append((on, valid, result))
+            if lock:
+                ids = roles
+            entries[entry] = Entry(returned, (slots[0], slots[1]))
+            for hand, state in enumerate(states):
+                poses[hand].append(
+                    Sample(entry - origin, returned - origin, state, line)
+                )
+    if not ids:
+        ev.failures["raw", "roles"] += 1
+    return entries
+
+
+def digital_samples(
+    ev: Evidence,
+    rows: list[bytes],
+    origin: int,
+    entries: dict[int, Entry],
+    actions: Streams,
+) -> int:
+    last = origin
+    joined = 0
+    for line, row in enumerate(rows):
+        with ev.check("digital"):
+            start, before, cycle, update, *data, end = map(int, row.split())
+            require(len(data) == 14, "update")
+            require(
+                origin <= start < origin + 18000 * MS
+                and last <= start <= before <= end <= start + 25 * MS,
+                "time",
+            )
+            require(cycle == int(before - origin >= 9000 * MS), "set")
+            if end - last > 50 * MS:
+                ev.failures["pair", "gap"] += 1
+            last = end
+            entry = entries.pop(start, None)
+            if entry is None or entry.returned > before:
+                ev.failures["pair", "unmatched"] += 1
+                entry = None
+            else:
+                joined += 1
+            require(not update, "update")
+            for hand in range(2):
+                with ev.check("digital"):
+                    read, active, down, changed, error, path, index = data[
+                        7 * hand : 7 * hand + 7
+                    ]
+                    require(
+                        not read and {active, down, changed, path} <= {0, 1}, "read"
+                    )
+                    if error:
+                        source = 0 if error == -1 else 3
+                    elif entry is None:
+                        source = 4
+                    else:
+                        source = 1 if path and index == entry.slots[hand] else 2
+                    actions[hand].append(
+                        Sample(
+                            before - origin,
+                            end - origin,
+                            (active, down, changed, source),
+                            line,
+                        )
+                    )
+    if entries:
+        ev.failures["pair", "missing"] += len(entries)
+    if origin + 18000 * MS - last > 50 * MS:
+        ev.failures["pair", "short trace"] += 1
+    return joined
+
+
+def score(run: Path = Path("/run/user/1000"), home: Path = Path(".")) -> None:
+    ev = Evidence()
+    raw = ev.rows("raw", home / "hands.txt")
+    origin = start = expected = None
+    with ev.check("origin"):
+        a, tick, b = map(int, raw[0].split())
+        require(0 < a <= b <= a + 2 * MS and tick > 0, "bracket")
+        origin = (a + b) // 2 + 250 * MS
+        expected = tick + HZ // 4
+    with ev.check("start"):
+        rows = ev.rows("start", run / "start.tick")
+        require(len(rows) == 1, "count")
+        tick = int(rows[0])
+        require(0 < tick < 2**63, "tick")
+        start = tick
+        require(expected is not None, "origin-unavailable")
+        require(start == expected, "epoch-mismatch")
+    ev.status("origin", int(origin is not None))
+    ev.status("start", int(start is not None))
+    if start is not None:
+        stimuli(ev, run, start, origin)
+    else:
+        print("WAKE radio unavailable; transport unavailable")
+    if origin is None:
+        ev.status("raw", 0)
+        print("WAKE digital unavailable; pair unavailable; semantics unavailable")
+    else:
+        poses: Streams = [[], []]
+        actions: Streams = [[], []]
+        entries = raw_samples(ev, raw[1:], origin, poses)
+        joined = digital_samples(
+            ev, ev.rows("digital", home / "wake.txt"), origin, entries, actions
+        )
+        summarize(ev, poses, actions)
+        ev.status("raw", len(poses[0]))
+        ev.status("digital", sum(map(len, actions)))
+        if any(stage in ("raw", "digital") for stage, _ in ev.failures):
+            ev.failures["pair", "incomplete"] += 1
+        ev.status("pair", joined)
+    if ev.failures:
+        print("WAKE paired coverage unqualified")
+        raise Rejected(next(iter(ev.failures))[1])
     print("WAKE paired coverage complete")
 
 
-def summarize(poses: list[list[Sample]], actions: list[list[Sample]]) -> None:
+def summarize(ev: Evidence, poses: Streams, actions: Streams) -> None:
     gaps = set()
     for hand, stream in enumerate(actions):
         for label, records, width in (("raw", poses[hand], 3), ("action", stream, 2)):
             changes = [
                 b.report()
                 for a, b in pairwise(records)
-                if a.state[:width] != b.state[:width]
+                if b.line == a.line + 1
+                and b.begin - a.end <= 50 * MS
+                and -1 not in (a.state[0], b.state[0])
+                and a.state[:width] != b.state[:width]
             ]
             ambiguous = [r.report() for r in records if r.period < 0]
             print(
@@ -238,12 +409,20 @@ def summarize(poses: list[list[Sample]], actions: list[list[Sample]]) -> None:
                 len(ambiguous),
                 ambiguous[:40],
             )
+        unattributed = Counter()
         for sample in stream:
             changed, source = sample.state[2:]
             if changed == 1 and source != 1:
-                reason = ("absent", "matched", "mismatch", "lookup-failed")[source]
+                reason = (
+                    "absent",
+                    "matched",
+                    "mismatch",
+                    "lookup-failed",
+                    "unavailable",
+                )[source]
                 gaps.add((sample.period, hand, "edge-" + reason))
-                print("WAKE unattributed", hand + 1, reason, sample.report())
+                unattributed[reason] += 1
+        print("WAKE unattributed", hand + 1, dict(unattributed))
     for period in range(36):
         cycle, phase = divmod(period, 18)
         for hand in range(2):
@@ -254,7 +433,10 @@ def summarize(poses: list[list[Sample]], actions: list[list[Sample]]) -> None:
             tracking = [
                 r.state for r in poses[hand] if left <= r.begin <= r.end < right
             ]
-            require(min(len(settled), len(tracking)) >= 3, "sparse phase")
+            if len(settled) < 3:
+                ev.failures["digital", "sparse"] += 1
+            if len(tracking) < 3:
+                ev.failures["raw", "sparse"] += 1
             target = hand == cycle
             if phase not in (0, 2, 16):
                 fresh = phase not in (1, 17) and not (target and phase in (5, 6, 9, 11))
@@ -266,8 +448,11 @@ def summarize(poses: list[list[Sample]], actions: list[list[Sample]]) -> None:
                 if any(r[:2] != (1, int(pressed)) for r in settled):
                     gaps.add((period, hand, "control"))
                 expect_edge = phase in ((4, 6, 8) if target else (5, 6))
-                if expect_edge and not any(
-                    r.state == (1, int(pressed), 1, 1) for r in edges
+                if (
+                    expect_edge
+                    and len(settled) >= 3
+                    and not ev.failures
+                    and not any(r.state == (1, int(pressed), 1, 1) for r in edges)
                 ):
                     gaps.add((period, hand, "edge"))
             if any(r[:2] == (1, 1) and r[3] != 1 for r in settled):
@@ -278,11 +463,17 @@ def summarize(poses: list[list[Sample]], actions: list[list[Sample]]) -> None:
                 PHASES[phase],
                 hand + 1,
                 "raw",
-                dict(Counter(tracking)),
+                dict(Counter(tracking)) or "unavailable",
                 "action",
-                dict(Counter(settled)),
+                dict(Counter(settled)) or "unavailable",
                 "edges",
-                len(edges),
+                len(edges) if samples else "unavailable",
                 [r.report() for r in edges[:4]],
             )
-    print("WAKE semantic gaps", sorted(gaps))
+    print(
+        "WAKE semantic gaps",
+        sorted(gaps)[:72],
+        "total",
+        len(gaps),
+        "unqualified" if ev.failures else "observed",
+    )

@@ -12,11 +12,13 @@ import unittest
 import wake_score as wake
 
 
-def generate(root: Path) -> None:
-    tick = 10 * wake.HZ
-    ns = 10_000 * wake.MS
-    (root / "start.tick").write_text(f"{tick}\n")
-    raw = ["9750000000 187200000 9750000000"]
+def generate(root: Path, *, native: bool = False) -> None:
+    tick = 349012347 if native else 10 * wake.HZ
+    ns = 18178259001 if native else 10_000 * wake.MS
+    if not native:
+        (root / "start.tick").write_text(f"{tick}\n")
+    base = ns - 250 * wake.MS
+    raw = [f"{base - 100} {tick - wake.HZ // 4} {base + 100}"]
     digital = []
     transport = []
     radio = []
@@ -56,10 +58,100 @@ def generate(root: Path) -> None:
         ("radio", radio),
         ("transport", transport),
     ):
-        (root / name).write_text("\n".join(rows) + "\n")
+        if not native or name.endswith(".txt"):
+            (root / name).write_text("\n".join(rows) + "\n")
+
+
+def rejected(root: Path) -> str:
+    out = StringIO()
+    with redirect_stdout(out), unittest.TestCase().assertRaises(wake.Rejected):
+        wake.score(root, root)
+    text = out.getvalue()
+    for forbidden in (
+        "PRIVATE",
+        str(root),
+        "ValueError",
+        "paired coverage complete",
+        "PASS",
+    ):
+        unittest.TestCase().assertNotIn(forbidden, text)
+    return text
 
 
 class WakeTests(unittest.TestCase):
+    def test_independent_streams(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            generate(root)
+            for name, marker, survivor in (
+                ("radio", "radio", "digital observed 1800"),
+                ("transport", "transport", "raw observed 900"),
+                ("wake.txt", "digital", "raw observed 900"),
+                ("hands.txt", "origin", "radio observed 1800"),
+                ("start.tick", "start", "digital observed 1800"),
+            ):
+                path = root / name
+                data = path.read_bytes()
+                for bad in (None, b"", b"PRIVATE\xff\n", data[:-1]):
+                    with self.subTest(name=name, size=len(bad or b"")):
+                        if bad is None:
+                            path.unlink()
+                        else:
+                            path.write_bytes(bad)
+                        text = rejected(root)
+                        self.assertIn(survivor, text)
+                        if bad == data[:-1]:
+                            self.assertIn("'partial'", text)
+                        else:
+                            self.assertIn(f"WAKE {marker} unavailable", text)
+                        path.write_bytes(data)
+
+    def test_no_shift_or_inferred_edges(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            generate(root)
+            path = root / "hands.txt"
+            data = path.read_bytes()
+            rows = data.split(b"\n")
+            rows[101] = b"PRIVATE"
+            path.write_bytes(b"\n".join(rows))
+            text = rejected(root)
+            self.assertIn("edge-unavailable", text)
+            self.assertIn("(2001.0, 2001.0, (1, 1, 1, 4))", text)
+            self.assertIn("(3001.0, 3001.0, (1, 0, 1, 1))", text)
+            path.write_bytes(data)
+            path = root / "wake.txt"
+            rows = path.read_bytes().split(b"\n")
+            rows[100] = rows[100].replace(b" ", b"\r", 1)
+            path.write_bytes(b"\n".join(rows))
+            text = rejected(root)
+            self.assertIn("digital unqualified 1798", text)
+            self.assertNotIn("(2021.0, 2021.0,", text)
+            self.assertIn("raw observed 900", text)
+
+    def test_clocks_and_poll_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            generate(root)
+            for name, pos, field, value, reason in (
+                ("transport", 0, 1, "10003000001", "clock"),
+                ("transport", 0, 2, "192057601", "bracket"),
+                ("radio", 0, 2, "1", "state"),
+                ("radio", -1, 0, str(28 * wake.HZ), "window"),
+                ("start.tick", 0, 0, str(10 * wake.HZ + 1), "epoch-mismatch"),
+            ):
+                path = root / name
+                data = path.read_text()
+                rows = data.split("\n")
+                fields = rows[pos if pos >= 0 else pos - 1].split()
+                fields[field] = value
+                rows[pos if pos >= 0 else pos - 1] = " ".join(fields)
+                path.write_text("\n".join(rows))
+                text = rejected(root)
+                self.assertIn(reason, text)
+                self.assertIn("digital observed 1800", text)
+                path.write_text(data)
+
     def test_raw_slots(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -150,7 +242,10 @@ class WakeTests(unittest.TestCase):
             drop = 1 + 16 * 25 + 18
             records[drop] = records[drop].replace("| 1 2 1 0 0 1 ", "| 1 2 1 1 0 201 ")
             raw.write_text("\n".join(records) + "\n")
-            with self.assertRaisesRegex(ValueError, "disconnect"):
+            with (
+                redirect_stdout(StringIO()),
+                self.assertRaisesRegex(ValueError, "disconnect"),
+            ):
                 wake.score(root, root)
             raw.write_text(original)
             path = root / "wake.txt"
@@ -165,10 +260,10 @@ class WakeTests(unittest.TestCase):
                     with redirect_stdout(StringIO()), self.assertRaises(ValueError):
                         wake.score(root, root)
             path.write_text("\n".join(rows[:-1]))
-            with self.assertRaises(ValueError):
+            with redirect_stdout(StringIO()), self.assertRaises(ValueError):
                 wake.score(root, root)
             path.write_text("\n".join(rows[:-1]) + "\n")
-            with self.assertRaises(ValueError):
+            with redirect_stdout(StringIO()), self.assertRaises(ValueError):
                 wake.score(root, root)
             # A mismatched origin is a measured gap, not a missing observation.
             fields = rows[118].split()  # primary hold, settled
@@ -185,7 +280,10 @@ class WakeTests(unittest.TestCase):
             self.assertIn("'edge'", out.getvalue())
             stream = root / "transport"
             stream.write_text(stream.read_text().replace(":5a01", ":5a00", 1))
-            with self.assertRaisesRegex(ValueError, "payload"):
+            with (
+                redirect_stdout(StringIO()),
+                self.assertRaisesRegex(ValueError, "payload"),
+            ):
                 wake.score(root, root)
 
     def test_omission(self) -> None:
@@ -197,15 +295,37 @@ if __name__ == "__main__":
     control = Path(sys.argv[1])
     case = unittest.TestCase()
     case.assertEqual(
-        wake.lines(control / "wake.txt"),
+        (control / "wake.txt").read_text().splitlines(),
         [
             "1 42 0 0 0 1 1 1 0 1 1 0 1 0 0 0 1 2 42",
             "8999999999 9000000001 1 0 0 1 0 0 0 1 1 0 1 1 1 0 1 2 9000000001",
             "9000000001 9000000001 1 1 -1 0 0 0 -1 0 0 -1 0 0 0 -1 0 0 9000000001",
         ],
     )
-    for i, row in zip(range(4500), wake.lines(control / "packets"), strict=True):
+    for i, row in zip(
+        range(4500), (control / "packets").read_text().splitlines(), strict=True
+    ):
         on = int(i // 125 % 18 not in (0, 16))
         body = wake.payload(i)
         header = struct.pack("<BB2xQB", 90, 1, 10_001_000 + 4000 * i, len(body))
         case.assertEqual(row, f"{on}:" + ((header + body).hex() if body else ""))
+    for mode in ("normal", "gap"):
+        folder = control / mode
+        generate(folder, native=True)
+        if mode == "gap":
+            report = rejected(folder)
+            case.assertIn("radio unqualified 3860 {'terminal-gap': 2}", report)
+        else:
+            output = StringIO()
+            with redirect_stdout(output):
+                wake.score(folder, folder)
+            report = output.getvalue()
+            case.assertIn("radio observed 3872", report)
+            case.assertIn("paired coverage complete", report)
+        for marker in (
+            "transport observed 3750",
+            "raw observed 900",
+            "digital observed 1800",
+            "(3001.0, 3001.0, (1, 0, 1, 1))",
+        ):
+            case.assertIn(marker, report)
