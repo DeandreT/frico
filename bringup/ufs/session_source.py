@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import lun_guest  # ty: ignore[import-not-found]
+import lun_guest
 
 
 def exercise(work: Path, kernel: Path, helper: Path) -> None:

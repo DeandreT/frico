@@ -13,7 +13,7 @@ import tempfile
 
 from backup_receive import REFERENCE, START, validate
 from continuity import _exact, _layout, _measure, _regular
-from frico_vm.initramfs import CpioEntry, encode_cpio_newc  # ty: ignore[import-not-found]
+from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 import pack
 import preserve
 import receive

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """One dedicated receive attempt. The caller owns authorization and launch."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 import os
@@ -145,7 +145,7 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def _receiver(plan: Plan) -> Iterator[subprocess.Popen[bytes]]:
+def _receiver(plan: Plan) -> Generator[subprocess.Popen[bytes], None, None]:
     # Run on the operator's main thread. Defer a signal during creation
     # until we own the child, and during cleanup until it has been reaped.
     pending = False

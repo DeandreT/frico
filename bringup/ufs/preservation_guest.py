@@ -26,7 +26,7 @@ from continuity import Receipt
 import generated_observation as observation
 
 # The launcher adds bringup/install to PYTHONPATH for this fixture only.
-import lun_guest  # ty: ignore[import-not-found]
+import lun_guest
 import preservation_transport as transport
 import preserve
 import receive

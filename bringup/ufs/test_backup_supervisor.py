@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Generated backup plan, fake sysfs, PTY, and an inert launch callback."""
 
+from contextlib import ExitStack
 from dataclasses import replace
 import fcntl
 from hashlib import sha256
@@ -27,10 +28,6 @@ def _receiver() -> None:
     import root_acm
 
     root, node, case = sys.argv[1:4]
-    root_acm._SYS = Path(root)
-    root_acm._node = lambda _: Path(node)
-    preserve.CAPACITY = len(test_backup.DATA)
-    pack.verify_static_aarch64_elf = Mock()
     send = backup_receive.send
 
     def fail_dot(fd: int, data: bytes, end: float) -> None:
@@ -38,13 +35,18 @@ def _receiver() -> None:
             raise BrokenPipeError
         send(fd, data, end)
 
-    if case == "dot":
-        backup_receive.send = fail_dot
-    if case == "observation":
-        backup.publish = Mock(side_effect=OSError)
-    if case == "timeout":
-        backup_receive.IDLE = 1
-    sys.exit(backup.main(sys.argv[4:]))
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(root_acm, "_SYS", Path(root)))
+        stack.enter_context(patch.object(root_acm, "_node", return_value=Path(node)))
+        stack.enter_context(patch.object(preserve, "CAPACITY", len(test_backup.DATA)))
+        stack.enter_context(patch.object(pack, "verify_static_aarch64_elf"))
+        if case == "dot":
+            stack.enter_context(patch.object(backup_receive, "send", fail_dot))
+        if case == "observation":
+            stack.enter_context(patch.object(backup, "publish", side_effect=OSError))
+        if case == "timeout":
+            stack.enter_context(patch.object(backup_receive, "IDLE", 1))
+        sys.exit(backup.main(sys.argv[4:]))
 
 
 class Supervision(test_backup.test_root_acm.RootAcmFixture):

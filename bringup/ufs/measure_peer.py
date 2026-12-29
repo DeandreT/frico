@@ -16,13 +16,13 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from installer import plan  # ty: ignore[import-not-found]
+from installer import plan
 import measure as m
 import preserve
 import receive
 from state_spec import GUARD, StateSpec
 from storage import verity_digest
-from test_prefix import wrap_fixture  # ty: ignore[import-not-found]
+from test_prefix import wrap_fixture
 
 PREFIX = 12 << 20
 END = PREFIX - 4096
