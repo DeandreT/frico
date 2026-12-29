@@ -26,11 +26,16 @@ FIELDS = (
     "retired",
 )
 LIMIT = 64
+LATE = ("sampled", "cutoff", "late_first", "teardown", "exit", "size_at", "cleanup")
 
 
 def record(path: Path, info: dict) -> None:
     # Private datagrams only. No journal work or waiting in the visual bracket.
-    payload = json.dumps([str(path), *(info[k] for k in FIELDS)]).encode()
+    values = [str(path), *(info[k] for k in FIELDS)]
+    if "cutoff" in info:
+        values.extend(info.get(k) for k in LATE)
+        values.extend((info["bytes"], info["returncode"], info["forced"]))
+    payload = json.dumps(values, separators=(",", ":")).encode()
     if len(payload) <= 512:
         os.write(int(os.environ["SEAT_PROGRESS_FD"]), payload)
 
@@ -51,13 +56,29 @@ def receipts(reader: socket.socket) -> list:
                 r"/run/user/1000/tmp[a-z0-9_]{8}/live/frame\.png", path
             ):
                 raise ValueError
+            extra = {}
+            fields = FIELDS
+            if len(values) == len(FIELDS) + len(LATE) + 3:
+                size, rc, forced = values[-3:]
+                if (
+                    type(size) is not int
+                    or not 0 <= size <= 2**63 - 1
+                    or type(rc) is not int
+                    or not -64 <= rc <= 255
+                    or type(forced) is not bool
+                ):
+                    raise ValueError
+                extra = {"bytes": size, "returncode": rc, "forced": forced}
+                fields += LATE
+                values = values[:-3]
             if any(
                 v is not None
                 and (type(v) is not float or not math.isfinite(v) or v < 0)
                 for v in values
             ):
                 raise ValueError
-            info = dict(zip(FIELDS, values, strict=True))
+            info = dict(zip(fields, values, strict=True))
+            info.update(extra)
             if info["request"] is None:
                 raise ValueError
         except (ValueError, TypeError, RecursionError):
@@ -193,6 +214,12 @@ def classify(raw: bytes, records: list, end: float) -> None:
                 phase = "before"
             elif after is not None and us > after * 1e6:
                 phase = "after"
+            if (
+                phase == "before"
+                and info.get("cutoff") is not None
+                and us > info["cutoff"] * 1e6
+            ):
+                phase = "after-cutoff-before-retirement"
             log("journal-received", us / 1e6, label, phase, "request", info["request"])
     log("journal-coverage", coverage, "snapshot-end", end)
 

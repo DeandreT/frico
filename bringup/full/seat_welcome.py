@@ -111,6 +111,7 @@ class Sequence:
 RUNTIME = Path("/run/user/1000")
 pending = False
 progress: Callable[[Path, dict], None] | None = None
+late = None
 
 
 def request() -> bytes:
@@ -124,6 +125,8 @@ def request() -> bytes:
     pending = True
     try:
         options = {} if progress is None else {"progress": progress}
+        if late is not None:
+            options["late"] = late
         data = seat_capture.capture(
             RUNTIME, timeout=22, report=records.append, **options
         )
@@ -131,7 +134,10 @@ def request() -> bytes:
         if len(records) == 1:
             info = records[0]
             # An initial failure is still a failure even with a matched event.
-            pending = info["request"] is not None and info["completion"] is None
+            pending = info["request"] is not None and (
+                info["completion"] is None
+                or (late is not None and info["outcome"] == "timeout")
+            )
             if info.get("progress_lost"):
                 optional_log("progress-coverage", "lost")
             optional_log(

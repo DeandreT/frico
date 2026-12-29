@@ -265,6 +265,14 @@ def main() -> int:
             from seat_progress import record
 
             visual.progress = record
+            if "frico.late=once" in markers:
+                from seat_capture import Late
+
+                visual.late = Late(record)
+                try:
+                    return visual.main(Settled)
+                finally:
+                    visual.late.stop()
     return visual.main(Settled)
 
 
