@@ -22,6 +22,7 @@ if [[ $# == 1 ]]; then
 fi
 bwrap --unshare-all --die-with-parent --clearenv --setenv PATH /usr/bin \
     --ro-bind /usr /usr --symlink usr/lib /lib64 --symlink usr/lib /lib \
+    --ro-bind "$PWD/fixture-setpriv" /usr/bin/setpriv \
     --ro-bind "$rules" /usr/lib/udev/rules.d --dev /dev --proc /proc \
     --tmpfs /sys --dir /etc --dir /run --dir /tmp --uid 0 --gid 0 \
     --ro-bind "$PWD/overlay" /overlay "${extra[@]}" \
@@ -34,6 +35,8 @@ udevadm verify "$rule"
 devpath=/devices/platform/backlight/pico4-panel
 path=/sys$devpath
 mkdir -p "$path"
+mkdir -p /sys/class/backlight
+ln -s "$path" /sys/class/backlight/pico4-panel
 echo 4 > "$path/bl_power"
 touch "$path/brightness"
 # udevadm test rejects tmpfs as sysfs. Check the match predicates separately.
@@ -42,10 +45,13 @@ match='ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="pico4-panel", TEST=="bl_p
 [[ $line == "$match"* ]]
 commands=${line#"$match"}
 [[ $commands == 'RUN+="/usr/bin/chgrp video /sys%p/bl_power", RUN+="/usr/bin/chmod g+w /sys%p/bl_power"' ]]
-while IFS= read -r cmd; do
-    read -ra argv <<<"${cmd//%p/$devpath}"
-    "${argv[@]}"
-done < <(cut -d '"' -f 2,4 --output-delimiter=$'\n' <<<"$commands")
+grant() {
+    while IFS= read -r cmd; do
+        read -ra argv <<<"${cmd//%p/$devpath}"
+        "${argv[@]}"
+    done < <(cut -d '"' -f 2,4 --output-delimiter=$'\n' <<<"$commands")
+}
+grant
 [[ $(stat -c %a "$path/bl_power") == 664 && $(cat "$path/bl_power") == 4 ]]
 [[ $(stat -c %a "$path/brightness") == 644 ]]
 
@@ -101,8 +107,48 @@ for status in unknown connected; do
     rm -r class/drm/card12/card12-DSI-2
 done
 connector card12-DSI-2 connected enabled $'1024x768\n'
+: > /tmp/access
 if "$@" "$probe" >/tmp/log 2>&1; then exit 1; fi
 grep -q 'leaving encoder untouched' /tmp/log
+[[ ! -s /tmp/access && $(<"$panel/status") == connected ]]
+
+# Native mode can precede the backlight add event. Never request detection
+# while waiting, even on an idle encoder. Root already sees a writable file.
+echo disabled > "$panel/enabled"
+echo 4320x2160 > "$panel/modes"
+chmod 644 "$path/bl_power"
+[[ -w $path/bl_power ]]
+: > /tmp/access
+(
+    for ((i=0; i<80; i++)); do
+        if [[ -s /tmp/access ]]; then
+            [[ $(tail -1 /tmp/access) == waiting ]]
+            grant
+            exit 0
+        fi
+        sleep 0.05
+    done
+    exit 1
+) &
+responder=$!
+"$@" "$probe"
+wait "$responder"
+[[ $(head -1 /tmp/access) == waiting && $(tail -1 /tmp/access) == ready ]]
+[[ $(<"$panel/status") == connected ]]
+
+# Already enabled with access needs just one check. Without a grant the
+# same encoder must be left alone through the original bounded interval.
+echo enabled > "$panel/enabled"
+: > /tmp/access
+"$@" "$probe"
+[[ $(</tmp/access) == ready ]]
+chmod 644 "$path/bl_power"
+: > /tmp/access
+if "$@" "$probe" >/tmp/log 2>&1; then exit 1; fi
+grep -q 'steamos lacks bl_power access' /tmp/log
+[[ $(grep -cx waiting /tmp/access) == 21 ]]
+[[ $(stat -c %a "$path/bl_power") == 644 && $(<"$path/bl_power") == 4 ]]
+[[ $(<"$panel/enabled") == enabled ]]
 [[ $(<"$panel/status") == connected ]]
 [[ $(<class/drm/card0-DSI-1/status) == unknown ]]
 [[ $(<class/drm/card12-DP-1/status) == unknown ]]

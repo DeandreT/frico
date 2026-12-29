@@ -1,0 +1,12 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+# The fixture namespace maps only root. Model video membership using the
+# actual group permission granted by the rule on the fake backlight.
+set -eu
+[[ $# == 6 && $1 == --reuid=steamos && $2 == --regid=steamos && $3 == --init-groups ]]
+[[ $4 == /usr/bin/test && $5 == -w && $6 == /sys/class/backlight/pico4-panel/bl_power ]]
+if [[ ! -f $6 || $(stat -c %g "$6") != 0 || $(stat -c %A "$6") != ?????w???? ]]; then
+    echo waiting >> /tmp/access
+    exit 1
+fi
+echo ready >> /tmp/access
