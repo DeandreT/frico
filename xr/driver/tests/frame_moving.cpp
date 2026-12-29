@@ -189,6 +189,8 @@ using Views = std::array<View, 4>;
 static bool images_ok(const Views &views, int i, const Rig &rig, const Models &models) {
     unsigned mask = 0;
     for (const auto &v : views) {
+        if (v.slot != &v - views.data())
+            return false;
         if (v.pulse != 2 * i + 1 || unsigned(v.slot) >= 4 || (mask & (1u << v.slot)) ||
             v.factory != (v.slot % 2) * 2 + v.slot / 2)
             return false;
@@ -225,6 +227,9 @@ static void images(const Rig &rig, const Models &models) {
         previous = e.pixels;
         if (i == 16) {
             auto bad = views;
+            std::swap(bad[0], bad[1]);
+            assert(!images_ok(bad, i, rig, models));
+            bad = views;
             bad[1] = bad[0];
             assert(!images_ok(bad, i, rig, models));
             bad = views;
@@ -306,6 +311,7 @@ static void transforms(const Levers &lever, const Levers &xyz) {
     puts("Stationary body, moving truth, calibrated aims and signed predictor controls passed");
 }
 
+#ifndef FRAME_LIVE
 int main(int argc, char **argv) {
     assert(argc == 2);
     radio_checks();
@@ -318,3 +324,4 @@ int main(int argc, char **argv) {
     transforms(lever, read_xyz(root / "lever-arm.json"));
     images(cameras(), models);
 }
+#endif
