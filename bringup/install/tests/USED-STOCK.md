@@ -15,23 +15,31 @@ read-only filesystem check and file readback. The first file survives the
 second edit. These are genuine filesystem changes, not boots or a run of
 fs-verity, login or persistence services.
 
-Before creating the candidate, Python keeps both closed snapshots and
-their separate prefix hashes, verified stock context, saved userdata hash
-and placement. Rust independently retains both hashes and the selected
-trial index, stock measurement request, specification hash, original hash
-and placement. It checks both layouts and pages against the fresh image
-and checks that the bodies differ. The case selects the intended checkpoint;
-the target cannot choose whichever snapshot happens to match.
+Before creating the working copy, the peer combines each closed edit with
+the original tail and runs the normal preservation writer on generated
+records. Each backup has its own geometry, manifest, manifest pin and full
+userdata image. Rust checks each separate prefix against its full image,
+checks the tail against the original and retains both sets of hashes.
+Both peers select the intended trial before the working copy exists.
 
 The stock request binds the guarded stage plan, root, specification,
-geometry and manifests. The peer rechecks the five saved images and
-compares every protected MSR1 field to the selected snapshot plus the
-original tail. Rust independently checks the retained prefix and suffix
+geometry and manifests. Ordinary `compare` reports `unknown` for the edits.
+The peer uses [compare-capture](../../ufs/MEASURE.md#compare-a-separately-retained-full-capture-offline)
+to check every protected MSR1 field against the selected backup and verify
+the original tail. Rust independently checks the retained prefix and suffix
 against the candidate and builds the original chunk table before approving
 the existing `FRICOS01` session. Original equality goes through the existing
 verify-only path. There is no fallback from unknown contents to a write.
 
-## Evidence and limits
+## Planning recovery
+
+Keep the original five images and `check-stage` inputs together. Only the
+original userdata supplies return bytes. Keep each later capture and its
+independent pin separate. A matching report for another capture cannot
+select it, establish boot order or grant permission to discard changes.
+If the original tail differs, prefix replacement cannot restore the whole
+volume. Even exact equality leaves separate Android metadata and hardware
+keys unverified. There is no headset userdata restore command here.
 
 The test checks the two successful returns, stale selection, an unrelated
 healthy guarded filesystem, changed tail, boot padding and a sector reverted
@@ -48,5 +56,5 @@ Returning the prefix discards changes within it. This test preserves the
 generated checkpoints through comparison; it supplies no authority to
 discard owner data. It establishes no physical entry, exclusion, confidential
 transport, power-loss durability, Android key availability or usability.
-Recognition of other stage cuts and recovery from a second interruption
-remain separate.
+See the [separate interrupted comparison](INTERRUPTED-STOCK.md) for how
+the earlier checkpoint constrains a later decision.

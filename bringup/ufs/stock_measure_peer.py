@@ -69,20 +69,23 @@ def setup() -> None:
     (p.ROOT / "changed-recovery").write_bytes(b"?" * receive.CHUNK)
 
 
-def identical_backup() -> Path:
+def capture(source_path: Path, directory: Path) -> tuple[Path, str]:
     def records() -> Iterator[bytes]:
         yield p.GEOMETRY
         yield b"userdata"
-        with p.CURRENT.open("rb") as source:
+        with source_path.open("rb") as source:
             while data := source.read(receive.CHUNK):
                 yield data
-        yield bytes.fromhex(p.pin(p.CURRENT))
+        yield bytes.fromhex(p.pin(source_path))
         yield b"complete"
 
-    directory = p.ROOT / "identical"
     directory.mkdir()
-    preserve.preserve(directory, p.GEOMETRY, records().__next__)
-    return directory / "preserved"
+    pin = preserve.preserve(directory, p.GEOMETRY, records().__next__)
+    return directory / "preserved", pin
+
+
+def identical_backup() -> Path:
+    return capture(p.CURRENT, p.ROOT / "identical")[0]
 
 
 def peer(case: str) -> None:
