@@ -80,8 +80,10 @@ from seat_pixels import expected
 s.HOME = s.DRIVE = Path.cwd()
 def sample(mode, timeout):
     phase = int((s.DRIVE / 'seen').exists())
-    return (b'' if mode == 'full' else b'42 1\\n') + expected(phase)
-with patch.object(s, 'sample', sample), patch.object(s.time, 'sleep'):
+    return b'42 1\\n' + expected(phase)
+def full(end):
+    return expected(int((s.DRIVE / 'seen').exists()))
+with patch.object(s, 'sample', sample), patch.object(s.Composition, 'capture', side_effect=full), patch.object(s.time, 'sleep'):
     s.seat()
 """
         for bad in (False, True):

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Two cooperating observers: SteamRT owns the PE, the seat owns composition."""
 from concurrent import futures
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ DRIVE = HOME / "compat/pfx/drive_c"
 STAGES = (("first", "seen"), ("second", "checked"))
 FIRST_WAIT = 480
 SECOND_WAIT = 100
+CAPTURE_MODULE = Path("/usr/libexec/seat_capture.py")
 
 
 def begin_exchange(drive: Path) -> bytes:
@@ -112,6 +114,54 @@ def sample(mode: str, timeout: float) -> bytes:
     return sp.check_output([sys.executable, "seat_pixels.py", mode], timeout=timeout)
 
 
+def load_capture():
+    spec = importlib.util.spec_from_file_location("seat_capture", CAPTURE_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Composition:
+    """One serial requester across both phases, owned by the outer seat."""
+
+    pending = False
+
+    def capture(self, end: float) -> bytes:
+        if self.pending:
+            raise RuntimeError("unresolved composition")
+        deadline = min(end, time.monotonic() + 41)
+        helper = load_capture()
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        # The helper has no dispatch timestamp. Include setup in the delivery cap.
+        budget = min(30, deadline - time.monotonic())
+        if budget <= 0:
+            raise TimeoutError("phase expired")
+        records = []
+        self.pending = True
+        try:
+            data = helper.capture(runtime, timeout=budget, report=records.append)
+        finally:
+            if len(records) == 1:
+                info = records[0]
+                self.pending = info["request"] is not None and info["completion"] is None
+                event("typed-transfer", info["outcome"], "request", info["request"],
+                      "first", info["first"], "completion", info["completion"],
+                      "exit", info["exit"], "cleanup", info["cleanup"],
+                      "returncode", info["returncode"], "forced", info["forced"],
+                      "bytes", info["bytes"])
+        if len(records) != 1 or info["outcome"] != "ok" or info["completion"] is None:
+            raise RuntimeError("missing successful composition receipt")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("decode deadline")
+        # Only the decoder can be interrupted here. The requester is already reaped.
+        pixels = sp.check_output([sys.executable, "seat_pixels.py", "full"],
+                                 input=data, timeout=remaining)
+        if time.monotonic() > deadline:
+            raise TimeoutError("late decode")
+        return pixels
+
+
 def runtime(tool: Path, target: str) -> None:
     failed = False
     child = None
@@ -186,6 +236,7 @@ def runtime(tool: Path, target: str) -> None:
 
 
 def seat() -> None:
+    composition = Composition()
     baseline: dict[str, bytes] = {}
     passed = True
     xid = None
@@ -212,8 +263,12 @@ def seat() -> None:
                         break
                     time.sleep(4)
                     event("sample", ready, attempt)
-                    jobs = {pool.submit(sample, mode, min(timeout, max(1, end-time.monotonic()))): mode
-                            for mode, timeout in (("window", 8), ("pixmap", 8), ("full", 41))}
+                    remaining = end - time.monotonic()
+                    if remaining <= 0 or (DRIVE / ack).exists():
+                        break
+                    jobs = {pool.submit(sample, mode, min(8, remaining)): mode
+                            for mode in ("window", "pixmap")}
+                    jobs[pool.submit(composition.capture, end)] = "full"
                     for job in futures.as_completed(jobs):
                         mode = jobs[job]
                         try:
@@ -235,13 +290,15 @@ def seat() -> None:
                                 if not phase:
                                     baseline[mode] = pixels
                         except Exception as exc:  # noqa: BLE001 - record each independent delivery
-                            event(ready, attempt, mode, "unavailable", exc)
+                            event(ready, attempt, mode, "unavailable",
+                                  type(exc).__name__ if mode == "full" else exc)
                     if len(hits) == 3:
                         break
                 identity = DRIVE / (ready + ".xid")
                 while not identity.exists() and time.monotonic() < end and not (DRIVE / ack).exists():
                     time.sleep(.2)
-                passed &= (len(hits) == 3 and identity.exists() and identity.read_bytes() == xid
+                passed &= (not composition.pending and time.monotonic() <= end
+                           and len(hits) == 3 and identity.exists() and identity.read_bytes() == xid
                            and not (DRIVE / ack).exists())
             finally:
                 (DRIVE / ack).touch()
