@@ -49,6 +49,46 @@ def generate(dest: Path) -> None:
         (dest / name).write_text(text)
 
 
+_STAMP = re.compile(rb"\[ *([0-9]{1,10}\.[0-9]{6})\] ")
+_OP = re.compile(
+    rb"\b(?:req_op:(READ|WRITE|FLUSH)\([0-9]+\)"
+    rb"|op 0x[0-9a-f]+:\((READ|WRITE|FLUSH)\)"
+    rb"|opcode (?:0|0x[0-9a-f]+) \((READ|WRITE|FLUSH)\))(?= |$)",
+    re.IGNORECASE,
+)
+
+
+def storage_fields(line: bytes) -> tuple[str, str]:
+    """Only extract fixed operation labels and an unambiguous printk prefix."""
+    if not line.endswith(b"\n") or len(line) > 1024:
+        return "unknown", "unknown"
+    row = line.removesuffix(b"\n").removesuffix(b"\r")
+    stamp = _STAMP.match(row)
+    if b"\r" in row or b"\n" in row or _STAMP.search(row, 1):
+        return "unknown", "unknown"
+    body = row[stamp.end() :] if stamp else row
+    if not body.lower().startswith(
+        (
+            b"nvme ",
+            b"i/o error, dev ",
+            b"blk_update_request:",
+            b"buffer i/o error",
+            b"ext4-fs",
+            b"jbd2:",
+            b"loop",
+        )
+    ):
+        return "unknown", "unknown"
+    ops = {
+        value.lower()
+        for match in _OP.finditer(body)
+        for value in match.groups()
+        if value
+    }
+    op = ops.pop().decode("ascii") if len(ops) == 1 else "unknown"
+    return op, stamp[1].decode("ascii") if stamp else "unknown"
+
+
 class Trace:
     """A stage is an entry, never proof that its syscall completed."""
 
@@ -57,6 +97,8 @@ class Trace:
         self.stop: str | int | None = None
         self.invalid = False
         self.events: Counter[str] = Counter()
+        self.boundary = "unknown"
+        self.storage: dict[tuple[str, str], tuple[str, str]] = {}
 
     def read(self, line: bytes, tag: str | None, elapsed: float) -> None:
         row = line.rstrip(b"\r\n")
@@ -112,6 +154,33 @@ class Trace:
         ):
             if re.search(pattern, row, re.IGNORECASE):
                 self.events[key] += 1
+                op, kernel = storage_fields(line)
+                point = f"host={elapsed:.3f} kernel={kernel} after={self.boundary}"
+                first, _ = self.storage.get((key, op), (point, point))
+                self.storage[key, op] = first, point
+
+        # Last observed console marker only. Never infer the current guest stage.
+        if line.endswith(b"\n"):
+            if tag in (
+                "tree",
+                "measure",
+                "home",
+                "bind",
+                "state-unmount-start",
+                "detach",
+                "reboot",
+            ):
+                self.boundary = tag
+            elif row == b"LOGIN_GATE_PASSED":
+                self.boundary = "gate"
+            elif re.fullmatch(
+                rb"OBS \d+\.\d{3} qualified flags 9 paint True stable \d+\.\d+", row
+            ):
+                self.boundary = "qualified"
+            elif re.fullmatch(rb"OBS \d+\.\d{3} invocation-timeout (True|False)", row):
+                self.boundary = "collected"
+            elif row == b"SEAT_FINISH":
+                self.boundary = "finish"
 
     def report(self) -> bool:
         expected = [
@@ -131,6 +200,8 @@ class Trace:
         print(
             "early", stage, "stop", self.stop, "events", dict(self.events), flush=True
         )
+        for (key, op), (first, last) in self.storage.items():
+            print("storage", key, op, "first", first, "last", last, flush=True)
         return ordered and self.steps == expected and self.stop is None
 
 

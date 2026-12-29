@@ -33,3 +33,32 @@ line establishes entry only. Console warning counts cannot exclude silent
 errors. Require the independent launch, reset, loop, journal and detached
 checks even when the full stage sequence appears. Never use this diagnostic
 to reclassify an earlier run.
+
+## Storage warnings
+
+The existing `early` summary counts matching console lines. One line can
+match several classes, including both NVMe timeout and reset. A reset
+message alone cannot establish that the controller finished resetting.
+
+For each observed class and operation, `storage` reports the first and last
+matches in reader order. A single observation occupies both endpoints.
+Explicit request, opcode or block operation names identify `read`, `write`
+or `flush`; absent, unsupported or conflicting names give `unknown`. The
+reader keeps at most 20 pairs of endpoints, without console text. Missing
+or intervening events cannot be reconstructed from endpoints.
+
+- `host` is elapsed monotonic seconds at line processing, relative to the
+  existing host launch clock. Buffering can delay it.
+- `kernel` is the leading bracketed guest kernel time in seconds, when
+  recognizable on a complete storage line. Missing, mixed, truncated or
+  oversized lines can leave it `unknown`. Do not subtract it from host
+  time or substitute observer timestamps.
+- `after` names the last recognized prior console boundary, or `unknown`.
+  These include verity construction and measurement, login gate passage,
+  seat qualification, return from invocation collection (`collected`),
+  seat finish, unmounts, detach and reboot. Qualification precedes launch;
+  collection can return on timeout. These labels describe receipt order,
+  without establishing which command was executing or what caused a delay.
+
+Run `python3 -B -m unittest test_storage_chronology` here for generated
+console controls. Warnings do not change early acceptance or handback.
