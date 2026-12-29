@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Final boot only, on an already connected private fixture socket."""
+"""Final boot only, on an already connected session."""
 
 from dataclasses import dataclass
 import hmac
@@ -27,6 +27,7 @@ class Evidence:
     spec: str
     final: str
     links: bytes
+    stock_suffix: bool = False
 
 
 def stamp(path: Path) -> tuple[int, int, int, int]:
@@ -52,7 +53,16 @@ class Prepared:
             raise ValueError("expected a private session")
         self.unchanged()
         peer.setblocking(False)
-        fd = peer.fileno()
+        return self._transfer(peer.fileno(), key)
+
+    def transfer_fd(self, fd: int, key: bytes) -> bytes:
+        """Use a caller-owned nonblocking descriptor and return the verified ID."""
+        if len(key) != 32:
+            raise ValueError("expected a private session")
+        self.unchanged()
+        return self._transfer(fd, key)
+
+    def _transfer(self, fd: int, key: bytes) -> bytes:
         host = os.urandom(32)
         identity = sha(self.operation)
         send(fd, b"!" + host)
@@ -118,6 +128,8 @@ def prepare(
         manifest_sha256=pins.manifest,
         geometry_sha256=pins.geometry,
     )
+    if not isinstance(pins.stock_suffix, bool):
+        raise TypeError("expected boolean stock suffix mode")
     plan = restore_plan(
         images,
         pins.installed,
@@ -125,6 +137,7 @@ def prepare(
         pins.final,
         state_spec_sha256=pins.spec,
         root=frame,
+        stock_suffix=pins.stock_suffix,
     )
     if not plan.startswith(b"FRICOR02"):
         raise ValueError("expected guarded installation")

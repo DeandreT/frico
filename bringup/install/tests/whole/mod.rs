@@ -8,6 +8,8 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
+mod paired_suffix;
+
 const SIZE: usize = 64 << 20;
 const END: usize = SIZE - 4096;
 pub(super) const TOTAL: usize = SIZE + 69_017_600;

@@ -30,6 +30,7 @@ class Operation:
     measurement: str
     links: bytes
     cut: int
+    stock_suffix: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,8 +47,11 @@ class Prepared:
         if peer.family != socket.AF_UNIX:
             raise ValueError("expected private socket")
         peer.setblocking(False)
+        self.transfer_fd(peer.fileno(), key)
+
+    def transfer_fd(self, fd: int, key: bytes) -> None:
+        """Use a caller-owned, already configured nonblocking session descriptor."""
         self.unchanged()
-        fd = peer.fileno()
         if not self.wire.startswith(b"FRICOU01\x00") or len(key) != 32:
             raise ValueError("expected whole-userdata return")
         total = self.stamp.st_size
@@ -121,8 +125,16 @@ def prepare(
         or prefix % installer.BLOCK
     ):
         raise ValueError("unsupported guarded ranges")
+    if not isinstance(op.stock_suffix, bool):
+        raise TypeError("expected boolean stock suffix mode")
     context = restore_plan(
-        images, op.installed, media, op.final, state_spec_sha256=op.spec, root=frame
+        images,
+        op.installed,
+        media,
+        op.final,
+        state_spec_sha256=op.spec,
+        root=frame,
+        stock_suffix=op.stock_suffix,
     )
     if not context.startswith(b"FRICOR02") or not context.endswith(spec):
         raise ValueError("expected guarded return context")

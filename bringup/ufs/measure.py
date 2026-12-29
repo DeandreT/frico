@@ -77,7 +77,9 @@ def reference(args: argparse.Namespace) -> tuple[bytes, bytes, bytes]:
         and args.cut % BLOCK == prefix % BLOCK == 0
     )
     # Reconstruct the exact final installation plan and check its receipt.
-    # The return context includes original padding beyond the paired image.
+    # Both modes require the same full boot context. Only the install plan differs.
+    stock_suffix = getattr(args, "stock_suffix", False)
+    check(isinstance(stock_suffix, bool))
     stock = restore_plan(
         args.images,
         args.installed_sha256,
@@ -85,6 +87,7 @@ def reference(args: argparse.Namespace) -> tuple[bytes, bytes, bytes]:
         args.final_sha256,
         root=args.frame,
         state_spec_sha256=args.spec_sha256,
+        stock_suffix=stock_suffix,
     )
     context = stock[-len(spec) - 128 : -len(spec)]
     check(
@@ -298,6 +301,11 @@ def main() -> int:
     for name in ("geometry", "installed", "manifest", "spec", "final"):
         common.add_argument("--" + name + "-sha256", required=True)
     common.add_argument("--cut", type=int, required=True)
+    common.add_argument(
+        "--stock-suffix",
+        action="store_true",
+        help="use the retained full-partition installation record from boot_update.py",
+    )
     commands = cli.add_subparsers(dest="action", required=True)
     for name in ("prepare", "observe", "compare"):
         cmd = commands.add_parser(name, parents=[common], allow_abbrev=False)
