@@ -112,8 +112,8 @@ fn emitted(text: &str, level: Option<&str>, emitter: &str, pattern: &str) -> boo
     if prefix.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
         return false;
     }
-    if let Some(expected) = level {
-        if prefix
+    if let Some(expected) = level
+        && (prefix
             .split(|c: char| !c.is_ascii_alphabetic())
             .any(|word| {
                 matches!(word, "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR") && word != expected
@@ -122,13 +122,17 @@ fn emitted(text: &str, level: Option<&str>, emitter: &str, pattern: &str) -> boo
                 .split('[')
                 .skip(1)
                 .filter_map(|s| s.split_once(']'))
-                .any(|(tag, _)| tag.contains('_') && tag != emitter)
-        {
-            return false;
-        }
+                .any(|(tag, _)| tag.contains('_') && tag != emitter))
+    {
+        return false;
     }
     for literal in parts {
-        let Some((number, tail)) = rest.split_once(literal) else {
+        // The four-camera stall report ends directly in the last gain.
+        let (number, tail) = if literal.is_empty() {
+            (rest, "")
+        } else if let Some(pair) = rest.split_once(literal) {
+            pair
+        } else {
             return false;
         };
         let digits = number.strip_prefix('-').unwrap_or(number);
