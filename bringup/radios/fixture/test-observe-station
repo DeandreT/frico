@@ -1,0 +1,178 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Generated command replies and status files only. No system bus or radio."""
+
+from collections.abc import Iterable, Iterator
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+observer = runpy.run_path(str(Path(__file__).with_name("observe-station")))
+main = observer["main"]
+CALL = "/usr/bin/busctl --system --auto-start=no --allow-interactive-authorization=no --timeout=2s call"
+BUS = f"{CALL} org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus"
+NM = f"{CALL} org.freedesktop.NetworkManager /org/freedesktop/NetworkManager"
+GET = "org.freedesktop.DBus.Properties Get ss org.freedesktop.NetworkManager"
+COMMANDS = {
+    "/usr/bin/ip netns pids lab": "pids",
+    f"{BUS} NameHasOwner s fi.w1.wpa_supplicant1": "NameHasOwner",
+    f"{BUS} GetNameOwner s fi.w1.wpa_supplicant1": "GetNameOwner",
+    f"{NM} org.freedesktop.NetworkManager GetDeviceByIpIface s wlan0": "GetDeviceByIpIface",
+    f"{NM} {GET} WirelessEnabled": "WirelessEnabled",
+    f"{NM} {GET} WirelessHardwareEnabled": "WirelessHardwareEnabled",
+    f"{NM}/Devices/77 {GET}.Device StateReason": "StateReason",
+}
+
+
+class Station(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.write("sys/firmware/devicetree/base/compatible", "linux,dummy-virt\0")
+        self.write("proc/cmdline", "wifi.phase=seat")
+        (self.root / "sys/module/mac80211_hwsim").mkdir(parents=True)
+        self.write("sys/class/net/wlan0/ifindex", "2\n")
+        for key, value in (("type", "wlan"), ("soft", "0"), ("hard", "0")):
+            self.write("sys/class/rfkill/rfkill0/" + key, value)
+        self.ap_start(400)
+        (self.root / "proc/723/exe").symlink_to("/run/lab-ap")
+        self.replies: dict[str, str | Exception] = {
+            "pids": "723\n",
+            "WirelessEnabled": "v b true",
+            "WirelessHardwareEnabled": "v b true",
+            "NameHasOwner": "b true",
+            "GetNameOwner": 's ":1.9753"',
+            "StateReason": "v (uu) 30 42",
+            "GetDeviceByIpIface": 'o "/org/freedesktop/NetworkManager/Devices/77"',
+        }
+        self.command = Mock(side_effect=self.generated)
+        for guard in (
+            patch.dict(main.__globals__, ROOT=self.root),
+            patch("subprocess.check_output", self.command),
+            patch("time.monotonic_ns", side_effect=range(100, 150)),
+        ):
+            guard.start()
+            self.addCleanup(guard.stop)
+
+    def write(self, name: str, value: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+
+    def ap_start(self, ticks: int) -> None:
+        self.write("proc/723/stat", "723 (lab-ap) S " + "0 " * 18 + str(ticks))
+
+    def generated(self, argv: tuple[str, ...], **kwargs: object) -> str:
+        self.assertEqual(kwargs["timeout"], 3)
+        self.assertIn(" ".join(argv), COMMANDS)
+        value = self.replies[COMMANDS[" ".join(argv)]]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def collect(self, requests: Iterable[str]) -> list[dict[str, object]]:
+        out = io.StringIO()
+        with patch("sys.stdin", requests), redirect_stdout(out):
+            main()
+        self.assertNotRegex(out.getvalue(), r"723|9753|lab-ap|Devices|secret")
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_generations_loss_and_teardown(self) -> None:
+        def steps() -> Iterator[str]:
+            yield "sample\n"
+            self.ap_start(410)
+            self.replies["GetNameOwner"] = 's ":1.9754"'
+            yield "sample\n"
+            self.replies.update(
+                StateReason="v (uu) 20 8",
+                WirelessEnabled="v b false",
+                NameHasOwner="b false",
+            )
+            self.write("sys/class/rfkill/rfkill0/soft", "1")
+            yield "sample\n"
+            yield "teardown\n"
+            self.replies.update(pids="", GetDeviceByIpIface="bad")
+            (self.root / "sys/class/net/wlan0/ifindex").unlink()
+            (self.root / "sys/class/net/wlan0").rmdir()
+            yield "sample\n"
+
+        first, changed, lost, marker, after = self.collect(steps())
+        self.assertEqual(
+            [first["ifindex"], first["StateReason"], first["rfkill"]],
+            [2, [30, 42], [[False, False]]],
+        )
+        self.assertEqual(
+            [(x["ap"], x["supplicant"]) for x in (first, changed, lost, after)],
+            [(1, 1), (2, 2), (2, "absent"), ("absent", "absent")],
+        )
+        self.assertEqual(
+            (
+                lost["WirelessEnabled"],
+                lost["WirelessHardwareEnabled"],
+                lost["rfkill"],
+                lost["StateReason"],
+            ),
+            (False, True, [[True, False]], [20, 8]),
+        )
+        self.assertEqual(
+            (lost["phase"], lost["start_ns"], lost["end_ns"]), ("before", 104, 105)
+        )
+        self.assertEqual(marker, {"event": "teardown", "ns": 106})
+        self.assertEqual(
+            (after["phase"], after["start_ns"], after["ifindex"], after["StateReason"]),
+            ("after", 107, "absent", "unknown"),
+        )
+
+    def test_stable_until_teardown(self) -> None:
+        def steps() -> Iterator[str]:
+            yield "sample\n"
+            yield "sample\n"
+            yield "teardown\n"
+            self.replies.update(
+                NameHasOwner="b false", WirelessHardwareEnabled="v b false"
+            )
+            self.write("sys/class/rfkill/rfkill0/hard", "1")
+            yield "sample\n"
+
+        first, last, marker, after = self.collect(steps())
+        for row in (first, last):
+            self.assertEqual((row["ap"], row["supplicant"]), (1, 1))
+        self.assertEqual(
+            (last["end_ns"], marker["ns"], after["start_ns"]), (103, 104, 105)
+        )
+        self.assertEqual(after["supplicant"], "absent")
+        self.assertIs(after["WirelessHardwareEnabled"], False)
+        self.assertEqual(after["rfkill"], [[False, True]])
+
+    def test_uncertain_reads_never_report_loss(self) -> None:
+        self.replies.update(
+            pids=subprocess.CalledProcessError(1, "secret"),
+            GetNameOwner=subprocess.TimeoutExpired("secret", 3),
+            WirelessHardwareEnabled="secret",
+            StateReason="v (uu) 20",
+        )
+        (self.root / "sys/class/rfkill/rfkill0/hard").unlink()
+        row, _ = self.collect(["sample\n", "teardown\n"])
+        self.assertEqual(row["supplicant"], "timeout")
+        for key in ("ap", "WirelessHardwareEnabled", "StateReason", "rfkill"):
+            self.assertEqual(row[key], "unknown")
+
+    def test_gate_and_marker(self) -> None:
+        for requests in ([], ["teardown\n"] * 2, ["bad\n"]):
+            with self.assertRaises(SystemExit):
+                self.collect(requests)
+        self.write("proc/cmdline", "wifi.phase=first")
+        with self.assertRaises(SystemExit):
+            self.collect(["sample\n", "teardown\n"])
+        self.command.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Generated records, a private PTY and synthetic Android wrapper inputs only."""
 
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 import errno
 import gzip
+import hashlib
 from hashlib import sha256
+from io import BufferedReader
 import json
 import os
 from pathlib import Path
@@ -45,18 +48,24 @@ PINS = b"".join(struct.pack("<Q32s", len(v), sha256(v).digest()) for v in REFS.v
 PLAN = bytes(range(16)) + PINS
 
 
-def observation(plan: bytes) -> bytes:
+def observation(
+    plan: bytes, geometry: bytes = GEOMETRY, size: int = len(DATA)
+) -> bytes:
     return (
         b"CAP1"
         + plan[:16]
-        + sha256(GEOMETRY).digest()
+        + sha256(geometry).digest()
         + bytes([2, 5, 3, 0, 1, 4])
         + plan[16:]
-        + struct.pack("<Q", len(DATA))
+        + struct.pack("<Q", size)
     )
 
 
 def protected(root: Path, *tail: bytes) -> bytes:
+    return frames(root, GEOMETRY, b"userdata", DATA, sha256(DATA).digest(), *tail)
+
+
+def frames(root: Path, *parts: bytes) -> bytes:
     key = receive.load_recipient(root).public_key()
     secret = receive.AESGCM.generate_key(bit_length=256)
     cipher = receive.AESGCM(secret)
@@ -67,12 +76,157 @@ def protected(root: Path, *tail: bytes) -> bytes:
             secret, receive.padding.OAEP(receive.padding.MGF1(digest), digest, None)
         )
     )
-    for i, part in enumerate(
-        (GEOMETRY, b"userdata", DATA, sha256(DATA).digest(), *tail)
-    ):
+    for i, part in enumerate(parts):
         frame = cipher.encrypt(i.to_bytes(12, "big"), part, None)
         raw.extend(len(frame).to_bytes(4, "big") + frame)
     return bytes(raw)
+
+
+class PartialCapture(unittest.TestCase):
+    def test_production_framing(self) -> None:
+        # Arithmetic only. Geometry varies; at most 512 canonical rows of 70 bytes.
+        chunks, tail = divmod(preserve.CAPACITY, 1 << 20)
+        self.assertEqual((chunks, tail), (108609, 860160))
+        trailer = 32 + 226 + 8 + 3 * 20  # digest, CAP1, complete
+        self.assertEqual(trailer, 326)
+        forward = 13 + 384 + 8 + preserve.CAPACITY + (chunks + 3) * 20 + trailer
+        self.assertEqual(forward, 113_887_823_915)
+        for geometry_bytes in (1, 512 * 70):
+            windows, last = divmod(forward + geometry_bytes, 65536)
+            self.assertEqual(windows, 1737790)
+            self.assertGreater(last, trailer + 16)  # last credit inside tail data
+
+    def exchange(self, *, short: bool) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        receive.prepare(root)
+        original = set(root.iterdir())
+        chunks = (b"A" * (1 << 20), b"B" * (1 << 20))
+        tail = b"".join(i.to_bytes(4, "little") for i in range(1, 860_160 // 4 + 1))
+        payload = b"".join(chunks) + tail
+        geometry = GEOMETRY.replace(b"136 userdata", b"5776 userdata")
+        obs = observation(PLAN, geometry, len(payload))
+        if short:
+            wire = frames(root, geometry, b"userdata", *chunks, tail[:-1])
+        else:
+            wire = frames(
+                root,
+                geometry,
+                b"userdata",
+                *chunks,
+                tail,
+                sha256(payload).digest(),
+                obs,
+                b"complete",
+            )
+            self.assertEqual(divmod(len(wire), 65536), (45, 9140))
+            # Offset within the scaled tail ciphertext, excluding its tag.
+            tail_start = 13 + 384 + len(geometry) + 8 + 4 * 20 + 2 * (1 << 20) + 4
+            self.assertEqual(45 * 65536 - tail_start, 851362)
+
+        receiver, peer = socket.socketpair()
+        events: list[str] = []
+        credits: list[int] = []
+        consumed = 0
+        read, write = os.read, os.write
+
+        def track_read(fd: int, count: int) -> bytes:
+            nonlocal consumed
+            data = read(fd, count)
+            if fd == receiver.fileno():
+                consumed += len(data)
+            return data
+
+        def track_write(fd: int, data: bytes) -> int:
+            written = write(fd, data)
+            if fd == receiver.fileno() and data == b"\x06" and written:
+                credits.append(consumed)
+            return written
+
+        def transmit() -> None:
+            with peer:
+                peer.settimeout(5)
+                self.assertEqual(
+                    peer.recv(17, socket.MSG_WAITALL), b"FRICO_CAPTURE_V1\n"
+                )
+                for offset in range(0, len(wire), 65536):
+                    if offset:
+                        self.assertEqual(peer.recv(1), b"\x06")
+                    peer.sendall(wire[offset : offset + 65536])
+                peer.shutdown(socket.SHUT_WR)
+                if not short:
+                    self.assertEqual(peer.recv(1), b".")
+                    events.append("dot")
+                self.assertEqual(peer.recv(1), b"")
+
+        @contextmanager
+        def acquire() -> Generator[int, None, None]:
+            sender = pool.submit(transmit)
+            try:
+                yield receiver.fileno()
+            finally:
+                receiver.close()
+                sender.result(timeout=6)
+                events.append("released")
+
+        sync, digest = os.fsync, hashlib.file_digest
+
+        def track_sync(fd: int) -> None:
+            sync(fd)
+            if os.fstat(fd).st_size == len(payload):
+                events.append("synced")
+
+        def track_readback(source: BufferedReader, algorithm: str) -> object:
+            events.append("readback")
+            return digest(source, algorithm)
+
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            receiver,
+            peer,
+            patch.object(preserve, "CAPACITY", len(payload)),
+            patch.object(os, "read", track_read),
+            patch.object(os, "write", track_write),
+            patch.object(os, "fsync", track_sync),
+            patch.object(hashlib, "file_digest", track_readback),
+        ):
+            if short:
+                with self.assertRaisesRegex(ValueError, "wrong userdata record length"):
+                    host.capture(root, geometry, PLAN, acquire, output=output)
+                self.assertEqual(events, ["released"])
+                self.assertEqual(list(output.iterdir()), [])
+            else:
+                result = host.capture(root, geometry, PLAN, acquire, output=output)
+                self.assertEqual(events, ["dot", "released", "synced", "readback"])
+                self.assertTrue(result.receipt_queued)
+                self.assertEqual(result.observation, obs)
+                dest = output / "preserved"
+                with (dest / "userdata.img").open("rb") as image:
+                    for part in (*chunks, tail):
+                        self.assertEqual(image.read(len(part)), part)
+                    self.assertEqual(image.read(1), b"")
+                self.assertEqual((dest / "geometry.txt").read_bytes(), geometry)
+                raw = (dest / "manifest.json").read_bytes()
+                self.assertEqual(sha256(raw).hexdigest(), result.manifest_pin)
+                self.assertEqual(
+                    json.loads(raw),
+                    {
+                        "role": "userdata",
+                        "bytes": len(payload),
+                        "sha256": sha256(payload).hexdigest(),
+                        "geometry_sha256": sha256(geometry).hexdigest(),
+                    },
+                )
+                self.assertEqual(list(output.iterdir()), [dest])
+        self.assertEqual(consumed, len(wire))
+        self.assertEqual(credits, list(range(65536, len(wire), 65536)))
+        self.assertEqual(set(root.iterdir()), original | {root / "attempted"})
+
+    def test_partial_tail(self) -> None:
+        self.exchange(short=False)
+
+    def test_short_tail(self) -> None:
+        self.exchange(short=True)
 
 
 class Records(unittest.TestCase):

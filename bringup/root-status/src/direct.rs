@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 const UNIT: &str = "frico-display-test.service";
 const DIR: &str = "/run/frico-display-test";
-const PASS: &str = "10 1 ? 90 3 1 2";
+const PASS: [&str; 2] = ["10 1 ? 90 3 1 2 1", "10 1 ? 90 3 1 2 2"];
 
 fn armed() -> bool {
     let path = "/run/frico-display-test.boot";
@@ -32,16 +32,21 @@ fn reason(fields: &str) -> Option<u8> {
     let ack = parts.next()?.parse::<u8>().ok()?;
     let kms = parts.next()?.parse::<u8>().ok()?;
     let release = parts.next()?.parse::<u8>().ok()?;
+    let legacy = parts.next()?.parse::<u8>().ok()?;
     (stage <= 10
         && reason <= 11
         && (vk == "?" || vk.parse::<i32>().is_ok_and(|n| n.to_string() == vk))
         && matches!(hz, "0" | "90")
         && ack <= 3
-        && kms <= 2
+        && kms <= 12
+        && legacy <= 2
+        && (kms != 0 || legacy == 0)
+        && (legacy != 0 || matches!(kms, 0 | 2 | 3))
+        && (reason != 9 || (stage == 6 && kms >= 2 && ack & 1 == 1))
         && release <= 3
-        && fields == format!("{stage} {reason} {vk} {hz} {ack} {kms} {release}")
-        && (reason != 1 || fields == PASS))
-        .then_some(reason)
+        && fields == format!("{stage} {reason} {vk} {hz} {ack} {kms} {release} {legacy}")
+        && (reason != 1 || PASS.contains(&fields)))
+    .then_some(reason)
 }
 
 fn publish(dir: &Path, fields: &str) -> io::Result<()> {
@@ -61,7 +66,7 @@ fn consume(pipe: impl Read, dir: &Path) -> io::Result<u8> {
         }
         let fields = std::str::from_utf8(&buf)
             .ok()
-            .and_then(|s| s.strip_prefix("FRICO_PRESENT_V1 "))
+            .and_then(|s| s.strip_prefix("FRICO_PRESENT_V2 "))
             .and_then(|s| s.strip_suffix('\n'))
             .filter(|_| i < 16 && buf.len() <= 64 && last == 0)
             .ok_or(io::ErrorKind::InvalidData)?;
@@ -162,7 +167,7 @@ fn project(unit: &str, fields: Option<&str>) -> String {
     } else if has("ActiveState=active")
         && has("Result=success")
         && has("ExecMainStatus=0")
-        && data == PASS
+        && PASS.contains(&data)
     {
         "passed"
     } else if has("ActiveState=failed")
@@ -198,27 +203,38 @@ mod tests {
     fn strict_terminal_and_timeout() {
         let good = "LoadState=loaded\nActiveState=active\nExecMainStatus=0\nResult=success";
         let bad = "LoadState=loaded\nActiveState=failed\nExecMainStatus=1\nResult=exit-code";
-        assert_eq!(project(good, Some(PASS)), format!("passed {PASS}"));
-        assert_eq!(project(bad, Some(PASS)), "unavailable");
-        for data in ["1 3 ? 0 0 0 0", "0 2 ? 0 0 0 0", "4 7 -1000000000 90 0 0 2"] {
+        for pass in PASS {
+            assert_eq!(project(good, Some(pass)), format!("passed {pass}"));
+            assert_eq!(project(bad, Some(pass)), "unavailable");
+        }
+        assert_eq!(project(good, Some("10 1 ? 90 3 1 2")), "unavailable");
+        for data in [
+            "1 3 ? 0 0 0 0 0",
+            "0 2 ? 0 0 0 0 0",
+            "4 7 -1000000000 90 0 0 2 0",
+            "6 9 ? 90 3 2 2 0",
+            "6 9 ? 90 3 8 2 1",
+        ] {
             assert_eq!(project(bad, Some(data)), format!("failed {data}"));
             assert_eq!(project(good, Some(data)), "unavailable");
         }
         assert_eq!(
             project(
                 "LoadState=loaded\nActiveState=failed\nResult=timeout",
-                Some("7 0 ? 90 1 1 1")
+                Some("7 0 ? 90 1 1 1 1")
             ),
-            "timeout 7 0 ? 90 1 1 1"
+            "timeout 7 0 ? 90 1 1 1 1"
         );
         assert_eq!(project("", None), "unavailable");
         for data in [
-            "10 1 ? 90 3 1 1",
+            "10 1 ? 90 3 1 1 2",
+            "10 1 ? 90 3 1 2 0",
+            "6 9 ? 90 3 13 2 1",
             "1 3 ? 0 0 0 0 extra",
-            "1 3 +1 0 0 0 0",
-            "1 3 2147483648 0 0 0 0",
-            "1 3 ? 0 4 0 0",
-            "1 3 ? 0 0 3 0",
+            "1 3 +1 0 0 0 0 0",
+            "1 3 2147483648 0 0 0 0 0",
+            "1 3 ? 0 4 0 0 0",
+            "1 3 ? 0 0 3 0 3",
         ] {
             assert_eq!(reason(data), None);
         }
@@ -228,8 +244,8 @@ mod tests {
     fn bounded_atomic_records() {
         let root = std::env::temp_dir().join(format!("frico-pipe-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        let step = "FRICO_PRESENT_V1 7 0 ? 90 1 1 1\n";
-        let end = format!("FRICO_PRESENT_V1 {PASS}\n");
+        let step = "FRICO_PRESENT_V2 7 0 ? 90 1 1 1 1\n";
+        let end = format!("FRICO_PRESENT_V2 {}\n", PASS[0]);
         for data in [
             step.repeat(16) + &end,
             end.clone() + &end,
@@ -237,6 +253,7 @@ mod tests {
             "x".repeat(1024),
             step.into(),
             "private\n".into(),
+            "FRICO_PRESENT_V1 10 1 ? 90 3 1 2\n".into(),
         ] {
             assert!(consume(data.as_bytes(), &root).is_err());
         }
@@ -244,7 +261,7 @@ mod tests {
             consume((step.repeat(15) + &end).as_bytes(), &root).unwrap(),
             1
         );
-        assert_eq!(fs::read_to_string(root.join("summary")).unwrap(), PASS);
+        assert_eq!(fs::read_to_string(root.join("summary")).unwrap(), PASS[0]);
         symlink("summary", root.join("other")).unwrap();
         fs::rename(root.join("other"), root.join("summary")).unwrap();
         assert!(read(&root).is_none());
@@ -275,7 +292,7 @@ mod tests {
 import os,sys,time
 assert os.getuid()==os.geteuid()==1000
 assert dict(os.environ)==dict(PATH='/usr/bin',LC_ALL='C',HOME='/home/steamos')
-print('FRICO_PRESENT_V1 1 3 ? 0 0 0 0',flush=True)
+print('FRICO_PRESENT_V2 1 3 ? 0 0 0 0 0',flush=True)
 if sys.argv[1]=='true':time.sleep(20)
 sys.exit(1)
 "#,
@@ -287,7 +304,7 @@ sys.exit(1)
             if hang {
                 assert!(read(&root).is_none());
             } else {
-                assert_eq!(read(&root).as_deref(), Some("1 3 ? 0 0 0 0"));
+                assert_eq!(read(&root).as_deref(), Some("1 3 ? 0 0 0 0 0"));
             }
             assert_eq!(
                 run(&root, &mut cmd).unwrap_err().kind(),

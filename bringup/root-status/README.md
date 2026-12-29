@@ -601,6 +601,55 @@ the pose callback. Neither thread start nor presence establishes position
 tracking. Even an accepted fusion event cannot establish continuity or
 tracking quality. The responder exports no message text or sensor values.
 
+## Tracking intervals
+
+Build the normal responder with `--features tracking2` and select
+`--tracking --tracking2` in the [transfer](../full/README.md). Default
+and `display-test` builds ignore `FRICO_OS_TRACKING2 <id>`. The new request
+clears the reboot challenge and uses the same deadline, sources and helper
+limits as TRACKING. Both searches take the newest candidates, separately
+for lifecycle and camera events, so rejection bursts cannot evict wear or
+fusion markers.
+
+`FRICO_TRACKING2_V1 <id> <start_ms> <sample_ms> <lifecycle> <camera>`
+uses device monotonic journal times in `[start_ms, sample_ms)`. The first
+interval starts at boot. The responder cuts each interval before searching
+and advances even if a helper fails. A clock failure returns `unavailable`
+instead of an interval. A changed boundary (including a responder restart)
+flags a gap. `ties` and `start_marker` describe only retained events.
+Repeated start markers may span launches; no process identity
+or continuous wear is inferred.
+
+Each search returns `unavailable` or `coverage/observed` followed by up to
+24 newest `code/ms` entries. `ok` means fewer than 128 candidates, `limited`
+means 128 reach back before the interval, and `gap` means the cap may hide
+its beginning, including ties. `observed` counts recognized rows in the
+interval before reply clipping. The client reports `omitted` and flags gaps
+on clipping or unavailable evidence. Equal milliseconds have no implied
+order. Even `ok` cannot rule out missing, buffered or rotated messages.
+
+The client distinguishes sensor and adapter transitions, IMU recovery,
+runaway hold, correction after a gap, re-anchor, automatic and test reset
+requests and VIT reset failure. A request cannot confirm success. Camera
+events distinguish inconsistent exposure or analog gain across cameras,
+counter mismatch, adopted offset, timeout, scene stall and capture restart
+reason. Basalt's throttled IMU and frame replacement notices indicate
+queue pressure; their frequency cannot quantify losses.
+
+In the pinned `pico4_slam.c`, `push_group` reports Basalt scene mailbox submission
+1 and every 250 thereafter. The client compares the driver's current scene
+settings to the default exposure limit (400 lines of 19,069 ns) and analog
+gain limit (248, or 15.5×). These fields cannot verify applied settings or
+runtime limits. The stock tracker returns after `stock_publish` before this
+summary. Its separate `to pico4-slamd` message is excluded, so stock settings
+and submission age are unknown through this observation.
+`submission_age` compares the rounded `latency` in ms (monotonic time minus
+the first scene frame's grouping key, SOF less half exposure) to one nominal
+25 Hz scene period (40 ms); negative values are unknown. This excludes the
+controller LED stream, digital gain and IMU offset. Neither these categories
+nor synchronization errors establish darkness, texture, pose age or
+motion-to-photon latency.
+
 ## SteamVR startup evidence on a dark display
 
 On a new image with this responder, use `client.steamvr(fd)` or
@@ -638,6 +687,123 @@ software. **Different attempts can set different flags in one response.**
 No ordering, latest attempt or live state is implied. All nulls can also
 mean an empty journal. Silence never establishes platform acceptance.
 Even a reported swapchain does not establish a present or panel scanout.
+
+### Compositor SIGXCPU limits
+
+`client.xcpu(fd)` or `client.py "$ACM" --xcpu` requests one current-boot
+journal tail. The strict `FRICO_OS_XCPU <id>` request clears any pending
+return challenge. Allow eight seconds. The helper has a four-second timeout,
+one second to terminate, a 256 MiB address-space ceiling, 64 KiB output
+and 8 KiB per row. No message, core, environment or command line is requested.
+
+`FRICO_XCPU_V1 <id>` carries `unavailable` (query or framing failure), or
+`candidates verified` followed **only for `1 1`** by
+`reported_us cpu_seconds rt_us`. Counts cover at most eight retained rows;
+eight means capped. Zero says nothing about lost or delayed reports.
+The fixed filter selects native coredump journal reports for UID 1000,
+`steamvr.service`, the packaged ARM64 `vrcompositor` executable and comm,
+and signal 24. Verification rechecks these fields, the collector executable
+and its socket service instance. Repeated or non-scalar fields, missing
+sender evidence or conflicting matches prevent selection. Multiple candidates
+remain ambiguous even if only one verifies.
+
+Time is the journal's device monotonic report time in microseconds or
+`unknown`. Each pair is `soft/hard` with decimal values or `unlimited`;
+`absent` means missing metadata or row, `unusable` means elided or malformed
+data, and `ambiguous` means repeated limit rows. The CPU pair uses seconds,
+the real-time pair microseconds. These are report-time snapshots: the kernel
+can advance a soft limit before collection, even past hard. They establish
+neither earlier limits, scheduling grants, signal source, invocation nor
+cause. No RT promotion is attributed.
+
+### Compositor abort callers (matched images only)
+
+`client.aborts(fd)` or `client.py "$ACM" --aborts` requests one anonymous
+summary. Ordinary requests never run this query. The strict request
+`FRICO_OS_ABORTS <id>` clears a pending reboot challenge. Allow eight seconds.
+`FRICO_ABORTS_V1 <id>` carries `unavailable` (client `None`) or eight decimal
+counts: `reports missing truncated unusable ambiguous usable abort_chain perception`.
+
+The middle five partition the last 16 matching reports this boot. The query
+requires the native systemd core message ID, UID 1000, `steamvr.service`,
+SIGABRT, `vrcompositor` comm and the packaged ARM64 executable. The parser
+also checks the reporting system unit and matches the victim PID in the
+message. Missing means a selected report lacks a trace. An absent report
+cannot be counted. Zero reports cannot rule out a crash.
+
+- Truncated includes the core truncation flag, elision, a missing architecture
+  trailer, or reaching the first thread's frame cap. Unusable includes a
+  malformed sequence or no recognized abort chain. Ambiguous includes repeated
+  fields, conflicting evidence and an unresolved caller.
+- `abort_chain` requires ordered libc pthread kill, raise and abort symbols
+  starting at frame zero of the first dumping thread. `usable` additionally
+  requires a named immediate caller. `perception` counts only an adjacent
+  `oc_fatal_error` or `oc_assert_failure` in `libArcturusPerception.so`.
+  These local names may be unavailable. Other named callers may be wrappers;
+  no count identifies a platform check, another attempt or the underlying cause.
+
+This relies on Phoenix's [dumping thread first](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/fs/binfmt_elf.c#L1873-L1895),
+elfutils 0.191 note order and [systemd 257.7 formatting](https://github.com/systemd/systemd/blob/v257.7/src/shared/elf-util.c).
+Only the first thread contributes callers. Module inventories, offsets and
+other messages never supply evidence. A silently incomplete unwind can hide
+frames even in a well-formed report.
+
+The query uses `--all` with a fixed field list to avoid JSON's 4096-byte
+elision. It requests no dump or dump filename. The journal reader has a
+256 MiB address-space limit and a four-second timeout with one second to
+exit. Failed queries, incomplete JSON lines and output over 8 MiB discard
+the whole result. No journal text or identities cross the protocol.
+
+### Platform rejection detail (matched images only)
+
+Use `client.platform(fd)` or `client.py "$ACM" --platform`. In `transfer.py`
+add `--platform` to `--steamvr` for one strict request after the ordinary
+SteamVR query, outside the sampling windows. Allow eight seconds for the
+reply. Like other observations it clears a pending reboot challenge.
+
+`FRICO_OS_PLATFORM <id>` returns `FRICO_PLATFORM_V1 <id>` followed by
+proc compatible, proc model, sysfs compatible, sysfs model, coverage,
+rows, skipped, matches, classes, first and last. The responder reads only
+`compatible` and `model` under `/proc/device-tree` and
+`/sys/firmware/devicetree/base` (4096 bytes per property). The two views
+can alias. Compatible lists preserve order with `/` separators (up to eight
+entries); the first element is the leading string. `unavailable` denotes
+a failed read, `empty` an empty value and `malformed` invalid or oversized
+data. These are the responder's observations at query time. They cannot
+establish what a process read in its own namespace or at launch.
+
+The independent current-boot tail uses the same time and byte limits as
+STEAMVR, selecting only UID 1000 `steamvr.service` stdout. `limited` means
+the 512-row ceiling was reached; even `tail` cannot establish completeness.
+On `unavailable` all six journal values are `?`. Skipped rows include
+unreadable messages, split lines and unrecognized fatal framing. Zero
+matches means no selected, classifiable record. Classes are the sorted
+distinct labels across matches. First and last give `monotonic-us/class/journal_exe`
+in journal receipt order by device clock (ties retain input order); all
+three fields are `?` without matches. Only exact trusted `_EXE` paths under
+`/opt/steamvr/bin/linuxarm64/` yield `vrstartup`, `vrserver` or
+`vrcompositor`; otherwise `journal_exe` is `unknown`. This is journal
+metadata only. Inherited stdout can retain the stream opener's executable,
+and forwarded text can carry a relay's metadata. It establishes no actual
+writer, originating PID, launch or association with a core.
+
+After removing terminal SGR colors and an optional leading `❌ `, the
+fixed fatal must start the line. The exact stem ending in `got platform`
+alone means `empty` (no visible payload): journald can strip trailing
+whitespace. A payload requires a literal space after the stem. The parser
+removes `. Maybe a new device to be added to the supported list?` only
+once, at the very end of that same message. Plain values still work.
+The model's terminating NUL ends the `%s` substitution without appearing
+in the output. A newline in the model can split stdout; the parser never
+joins rows. A plain value alone cannot distinguish those cases, and
+`empty` cannot distinguish an empty model from a read failure.
+The remaining text and device-tree strings
+use the same exact labels: `phoenix` (`pico,phoenix`), `pico4`
+(`PICO 4 (phoenix)`), `virt` (`linux,dummy-virt`), `deckard`
+(`valve,deckard`), `sm8250`, `sm8650`, `kona` and `kona-mtp` (each with
+`qcom,` prefix), `bare8250` and `bare8650` (`SM8250` and `SM8650`).
+Other printable text, including unfamiliar punctuation, becomes `other`.
+No unknown strings, journal identifiers or paths cross the link.
 
 ## Tests
 

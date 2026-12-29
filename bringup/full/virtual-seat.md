@@ -270,6 +270,7 @@ Before boot, mask `steam`, `steamvr`, `steamvr-logs`,
 Omit the Steam and SteamVR service overrides. Keep the guest root-status
 override after `trial.conf` in lexical order, for example `zz-guest.conf`.
 
+Stage the [typed capture client and module](seat-capture.md) first.
 Build [seat_pointer.c](seat_pointer.c) for ARM64 with the matching
 guest headers and libraries. From `bringup/full`, with an ARM64 compiler
 and complete sysroot, stage the observers **instead of** `observe-seat`:
@@ -388,8 +389,17 @@ ExecStart=
 ExecStart=/usr/bin/bash -ec 'test "$(findmnt -n -M /home -o FSTYPE)" = tmpfs && test "$(blkid -s LABEL -o value /dev/vda)" = SEAT475 && mount -t ext4 -o nodev,nosuid /dev/vda /home'
 ```
 
-Confirm `/dev/vda` backs `/home` in the observer. Allow up to 480 seconds
-for Steam's start job under TCG. After the health check writes its marker,
+For the ext4 checkpoint, include [seat_home.py](seat_home.py) in the
+guest overlay as `/usr/libexec/seat_home.py`. Once SteamOS has created
+the UID 1000 home, run `python3 -IB /usr/libexec/seat_home.py` as root
+before seed provisioning and in the observer on each cold boot. Capture
+its check line on the console and stop on failure before writing to the
+home. It checks the visible mount ID, whole `/dev/vda` device, ext4 root
+and magic, and the account directory on that same mount. The earlier
+tmpfs check applies only before mounting the checkpoint.
+
+Allow up to 480 seconds for Steam's start job under TCG. After the health
+check writes its marker,
 reboot normally, wait for QEMU to exit and verify the filesystem is clean
 with `dumpe2fs -h home.img`. For every subsequent boot append `,snapshot=on`
 to the **home** drive and keep temporary files inside the private directory.
@@ -419,9 +429,17 @@ ExecStopPost=-/usr/bin/grep -Fo -e "XOpenDisplay failed" -e "unable to open disp
 
 Correlate the user journal with the Gamescope and Xwayland PIDs, Steam's
 main start timestamp and its exit status. A failed `vrstartup` pre-start
-skips `ExecStop=…vrstartup -shutdown`. `ExecStopPost` still runs, starting
-with health tracking. A timeout there does not prove that the subsequent
-`displays_turn_off_drm_master` command ran. That helper targets MSM DSI.
+skips `ExecStop=…vrstartup -shutdown`. The `ExecStopPost` sequence starts
+with health tracking. If that command times out, systemd can skip the next
+command, `/usr/bin/displays_turn_off_drm_master`.
+
+In the [standard Phoenix assembly](ASSEMBLY.md), the PICO board overlay
+supplies an executable no-op at that path. It exits successfully without
+touching DRM. The [mount order](src/main.rs) puts it ahead of Frame's
+`modetest` script. If the layers differ, check which file the path resolves
+to. Check the command's own start and exit records for the same SteamVR
+invocation. Assess DRM master ownership, visible display changes and
+Gamescope teardown separately.
 
 On this image, `gamescope-session.service` declares `PartOf=steamvr.service`.
 When systemd retries SteamVR, it stops Gamescope and its X servers. Steam

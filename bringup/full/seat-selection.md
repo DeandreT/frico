@@ -13,7 +13,9 @@ emulator build](../radios/hogp/README.md) and stock Frame Bluetooth daemon,
 present. Use an empty, volatile home and Bluetooth state. Do not stage the
 radio test login, gamepad executable or the ordinary HOGP check services.
 
-From `bringup/full`, with the virtual seat's complete ARM64 toolchain:
+Stage the [typed capture client and module](seat-capture.md) used by
+`seat_pointer.composition`. From `bringup/full`, with the virtual seat's
+complete ARM64 toolchain:
 
 ```bash
 bin="$WORK/extra/private/usr/libexec"

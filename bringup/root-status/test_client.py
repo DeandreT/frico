@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -27,11 +28,34 @@ def exercise_pty(trial: bool) -> None:
         feed(0, stream, "a" * 64)
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
+    assert client.aborts(0) == {
+        "reports": 6,
+        "missing": 1,
+        "truncated": 1,
+        "unusable": 1,
+        "ambiguous": 1,
+        "usable": 2,
+        "abort_chain": 3,
+        "perception": 1,
+    }
+    if os.environ.get("FRICO_TEST_DIRECT2") == "1":
+        # The real responder is unarmed in this PTY fixture.
+        assert client._query(0, 3, False, b"DIRECT2", strict=True) == "unavailable"
     assert termios.tcgetattr(0) == original
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
+    limits = client.xcpu(0)
+    assert limits["reported_us"] == 1234000
+    assert limits["cpu_seconds"] == {"soft": "unlimited", "hard": "unlimited"}
+    assert limits["rt_us"] == {"soft": 1100000, "hard": 200000}
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     os.write(0, b"FRICO_OS_PANEL 1234567890abcdef extra\n")
     assert client.panel(0)["journal"] == "tail"
+    assert client.platform(0)["first"] == {
+        "monotonic_us": 88,
+        "class": "empty",
+        "journal_exe": "vrserver",
+    }
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
     assert client.panel(0)["dsi_enabled"] is False
@@ -48,16 +72,36 @@ def exercise_pty(trial: bool) -> None:
     assert display["signatures"] == ["main_abrt", "x11_io_abort"]
     assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
     assert display["station_socket"] is True and display["worn"] is False
+    # Disabled requests must produce no reply ahead of the strict V1 reply.
+    for kind in ("STARTUP2", "VOLUME", "PSI", "TRACKING2"):
+        if os.environ[f"FRICO_TEST_{kind}"] == "0":
+            os.write(0, f"FRICO_OS_{kind} {client.secrets.token_hex(8)}\n".encode())
     early = client.startup(0)
     assert early["steam_core"] == [{"pid": 89, "signal": 11, "reported_ms": 120}]
     assert early["journal_first"] == [
         {"source": "steamvr", "event": "vr_init_108", "ms": 88}
     ]
     assert early["xwayland"] == [{"pid": 321, "start_ms": 200}]
+    if os.environ.get("FRICO_TEST_STARTUP2") == "1":
+        with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+            assert client.status(0, 3) == "degraded"
+        assert client.startup2(0) == {
+            "file_probe": "unavailable",
+            "system_probe": "unavailable",
+            "named_shm": {"status": "ok", "count": 2, "blocks_512": 102416},
+        }
+        os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     tracking = client.tracking(0, 100)
     assert tracking["events"]["imu-request"]["latest"] == "previous"
     assert tracking["events"]["pose-thread"]["latest"] == "since_previous"
     assert tracking["tail"] == "limited"
+    if os.environ.get("FRICO_TEST_TRACKING2") == "1":
+        with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+            assert client.status(0, 3) == "degraded"
+        interval = client.tracking2(0, 300)
+        assert interval["ties"] and not interval["gap"]
+        assert interval["camera"]["events"][0]["event"] == "exposure-mismatch"
+        assert interval["lifecycle"]["events"][1]["event"] == "runaway-hold"
     assert termios.tcgetattr(0) == original
     assert termios.tcgetattr(0) == original
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
@@ -171,6 +215,28 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_PSI") == "1":
+        arm(a)
+        assert client.psi(fd) == {
+            "start_us": 100,
+            "end_us": 110,
+            "cpu_some": 12,
+            "memory_some": 12,
+            "memory_full": 3,
+            "io_some": 17,
+            "io_full": 3,
+        }
+        os.write(fd, request)
+    if os.environ.get("FRICO_TEST_VOLUME") == "1":
+        arm(a)
+        assert client.volume_metadata(fd) == {
+            "main": "same",
+            "up": "expected",
+            "down": "expected",
+            "up_fds": 2,
+            "down_fds": 1,
+        }
+        os.write(fd, request)
     arm(a)
     assert client.dxvk(fd, 3, strict=True)["dxvk"] == "unknown"
     os.write(fd, request)
@@ -201,8 +267,251 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_volume_metadata(self) -> None:
+        with patch.object(client, "_query", return_value="same missing 0") as query:
+            self.assertEqual(
+                client.volume_metadata(7),
+                {
+                    "main": "same",
+                    "up": "missing",
+                    "down": "expected",
+                    "up_fds": None,
+                    "down_fds": 0,
+                },
+            )
+            query.assert_called_once_with(7, 8, False, b"VOLUME", strict=True)
+        for bad in (
+            "same",
+            "same 1",
+            "same 1 01",
+            "same -1 2",
+            "same 4096 1",
+            "same private 1",
+            "changed 1 2",
+            "unavailable extra",
+        ):
+            with (
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaisesRegex(ValueError, "^invalid volume metadata$"),
+            ):
+                client.volume_metadata(7)
+        for version, token, extra in ((1, b"b", b""), (2, b"a", b""), (1, b"a", b"x")):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(
+                    f"FRICO_VOLUME_V{version} ".encode()
+                    + token * 16
+                    + b" same 1 1\n"
+                    + extra
+                )
+                with self.assertRaisesRegex(ValueError, "^unexpected trial reply$"):
+                    client.volume_metadata(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_VOLUME aaaaaaaaaaaaaaaa\n"
+                )
+
+    def test_startup2_frame(self) -> None:
+        prefix = b"FRICO_STARTUP2_V1 " + b"a" * 16 + b" "
+        frame = prefix + b"1" * 360 + b" " + b"2" * 610 + b" 1024/999999999999"
+        self.assertEqual(len(frame), 1024)
+        for line in (
+            frame,
+            frame + b"0",
+            frame.replace(b"STARTUP2", b"STARTUP"),
+            frame.replace(b"a" * 16, b"b" * 16),
+        ):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(line + b"\n")
+                if line == frame:
+                    self.assertEqual(
+                        client._query(
+                            host.fileno(), 4.5, False, b"STARTUP2", strict=True
+                        ),
+                        frame[len(prefix) :].decode(),
+                    )
+                else:
+                    with self.assertRaises(ValueError):
+                        client.startup2(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_STARTUP2 aaaaaaaaaaaaaaaa\n"
+                )
+
+    def test_startup2_projection(self) -> None:
+        base = "1111 1/0/1108 ? ? ? 0/0/8/9/10 30/0/13 ? 31000 110/321-200 1/300/100 2/400/? ? ? ? ? ? 89-11-120 ? 1-1108-88 0"
+        for token in (
+            "2/102416",
+            "0/0",
+            "1/0",
+            "1024/999999999999",
+            "busy",
+            "late",
+            "denied",
+            "incomplete",
+            "mismatch",
+            "churn",
+            "truncated",
+            "overflow",
+        ):
+            with patch.object(
+                client, "_query", return_value=base + " " + token
+            ) as query:
+                result = client.startup2(7)
+                query.assert_called_once_with(7, 4.5, False, b"STARTUP2", strict=True)
+                aggregate = result.pop("named_shm")
+                self.assertEqual(result, client._startup(base))
+                if "/" not in token:
+                    self.assertEqual(aggregate, {"status": token})
+        for tail in (
+            "",
+            " ",
+            " 1",
+            " 0/1",
+            " 1025/0",
+            " 1/-1",
+            " 01/0",
+            " 1/00",
+            " 1/1000000000000",
+            " other",
+            " 2/4 extra",
+            " late late",
+        ):
+            with (
+                patch.object(client, "_query", return_value=base + tail),
+                self.assertRaises(ValueError),
+            ):
+                client.startup2(7)
+
+    def test_abort_counts(self) -> None:
+        with patch.object(client, "_query", return_value="unavailable") as query:
+            self.assertIsNone(client.aborts(7))
+            query.assert_called_once_with(7, 8, False, b"ABORTS", strict=True)
+        for bad in (
+            "private",
+            "1 0 0 0 0 1 1 2",
+            "1 0 0 0 0 1 0 0",
+            "1 1 0 0 0 0 1 0",
+            "0 0 0 0 0 1 1 1",
+            "17 17 0 0 0 0 0 0",
+            "01 1 0 0 0 0 0 0",
+            "0 0 0 0 0 0 0 0 private",
+        ):
+            with (
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaisesRegex(ValueError, "^invalid abort counts$"),
+            ):
+                client.aborts(7)
+
+    def test_abort_framing(self) -> None:
+        for token, extra in ((b"b" * 16, b""), (b"a" * 16, b"private\n")):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(
+                    b"FRICO_ABORTS_V1 " + token + b" 0 0 0 0 0 0 0 0\n" + extra
+                )
+                with self.assertRaisesRegex(ValueError, "^unexpected trial reply$"):
+                    client.aborts(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_ABORTS aaaaaaaaaaaaaaaa\n"
+                )
+
+    def test_xcpu_absolute_deadline(self) -> None:
+        for send, ready, read in (
+            (3, 4, 7),
+            (8, 8, 8),
+            (9, 9, 9),
+            (3, 8, 8),
+            (3, 7, 9),
+        ):
+            # Deadline origin, loop entry, send completion, readiness, acceptance.
+            with (
+                self.subTest(send=send, ready=ready, read=read),
+                socket.socket(socket.AF_UNIX) as host,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+                patch.object(
+                    client.time, "monotonic", side_effect=[0, 0, send, ready, read]
+                ),
+                patch.object(client, "_send") as sent,
+                patch.object(
+                    client.select, "select", return_value=([host.fileno()], [], [])
+                ) as waited,
+                patch.object(
+                    client.os,
+                    "read",
+                    return_value=b"FRICO_XCPU_V1 aaaaaaaaaaaaaaaa 0 0\n",
+                ) as received,
+            ):
+                if read < 8:
+                    self.assertEqual(client.xcpu(host.fileno())["selection"], "none")
+                else:
+                    with self.assertRaises(TimeoutError):
+                        client.xcpu(host.fileno())
+                sent.assert_called_once_with(
+                    host.fileno(), b"\nFRICO_OS_XCPU aaaaaaaaaaaaaaaa\n", 8
+                )
+                if send < 8:
+                    waited.assert_called_once_with([host.fileno()], [], [], 8 - send)
+                else:
+                    waited.assert_not_called()
+                self.assertEqual(received.call_count, int(ready < 8))
+
+    def test_xcpu(self) -> None:
+        def read(payload: str) -> dict | None:
+            with patch.object(client, "_query", return_value=payload) as query:
+                result = client.xcpu(7)
+                query.assert_called_once_with(7, 8, False, b"XCPU", strict=True)
+                return result
+
+        self.assertIsNone(read("unavailable"))
+        self.assertEqual(
+            read("8 3"),
+            {
+                "coverage": "capped",
+                "candidates": 8,
+                "verified": 3,
+                "unverified": 5,
+                "selection": "ambiguous",
+            },
+        )
+        self.assertEqual(read("1 0")["selection"], "ambiguous")
+        self.assertIsNone(read("1 1 unknown absent unusable")["reported_us"])
+        self.assertEqual(read("1 1 0 ambiguous 0/unlimited")["rt_us"]["soft"], 0)
+        for bad in (
+            "9 9",
+            "2 3",
+            "01 0",
+            "1 1",
+            "1 0 1 absent absent",
+            "2 1 123 1/2 2/3",
+            "1 1 0 0/01 absent",
+            "1 1 -1 absent absent",
+            "1 1 0 18446744073709551615/0 absent",
+            "1 1 0 private absent",
+            "1 1 0 1/2 3/4 extra",
+            "1 1 0 absent  3/4",
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "^invalid compositor limits$"),
+            ):
+                read(bad)
+
     def test_cli_drains_delayed_status(self) -> None:
         for option, extra in (
+            ("--xcpu", []),
+            ("--aborts", []),
             ("--sharp-panel", []),
             ("--sharp-panel", ["--login"]),
             ("--dxvk", []),
@@ -260,7 +569,15 @@ class ClientTests(unittest.TestCase):
                             + b"active/running/success/? " * 4
                             + b"111111\n",
                         )
-                    if option == "--dxvk":
+                    if option == "--xcpu":
+                        token = request(b"XCPU")
+                        os.write(master, b"FRICO_XCPU_V1 " + token + b" 0 0\n")
+                    elif option == "--aborts":
+                        token = request(b"ABORTS")
+                        os.write(
+                            master, b"FRICO_ABORTS_V1 " + token + b" 0 0 0 0 0 0 0 0\n"
+                        )
+                    elif option == "--dxvk":
                         token = request(b"DXVK")
                         os.write(
                             master,
@@ -280,7 +597,11 @@ class ClientTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, err)
                     self.assertEqual(len(out.splitlines()), 2 + len(extra))
                     last = json.loads(out.splitlines()[-1])
-                    if option == "--dxvk":
+                    if option == "--xcpu":
+                        self.assertEqual(last["selection"], "none")
+                    elif option == "--aborts":
+                        self.assertEqual(last["reports"], 0)
+                    elif option == "--dxvk":
                         self.assertEqual(last["dxvk"], "unknown")
                     else:
                         self.assertIs(last["dsi_enabled"], False)
@@ -289,6 +610,56 @@ class ClientTests(unittest.TestCase):
                     if proc.poll() is None:
                         proc.kill()
                         proc.communicate()
+
+    def test_platform(self) -> None:
+        def read(payload: str) -> dict[str, Any]:
+            with patch.object(client, "_query", return_value=payload) as query:
+                result = client.platform(7)
+                query.assert_called_once_with(7, 8, False, b"PLATFORM", strict=True)
+                return result
+
+        base = "phoenix/sm8250 pico4 unavailable empty "
+        good = base + "tail 4 1 2 other/virt 1/other/unknown 3/virt/vrserver"
+        self.assertEqual(read(good)["proc"]["compatible"], ["phoenix", "sm8250"])
+        self.assertEqual(read(good)["first"]["journal_exe"], "unknown")
+        self.assertEqual(read(good)["last"]["journal_exe"], "vrserver")
+        self.assertEqual(read(base + "limited 512 0 0 ? ? ?")["matches"], 0)
+        self.assertIsNone(read(base + "unavailable ? ? ? ? ? ?")["matches"])
+        for bad in (
+            good + " extra",
+            good[:-1],
+            good.replace("pico4", "private"),
+            good.replace("phoenix", "empty"),
+            good.replace("tail", "limited"),
+            good.replace("4 1", "2 1"),
+            good.replace("1/other", "4/other"),
+            good.replace("3/virt", "3/kona"),
+            good.replace("1 2", "1 1"),
+            good.replace("other/virt", "virt/other"),
+            base + "tail 0 0 0 ? ? private",
+        ):
+            with self.assertRaisesRegex(ValueError, "^invalid platform evidence$"):
+                read(bad)
+
+    def test_platform_framing(self) -> None:
+        for token, extra in ((b"b" * 16, b""), (b"a" * 16, b"unexpected\n")):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(
+                    b"FRICO_PLATFORM_V1 "
+                    + token
+                    + b" virt virt virt virt tail 0 0 0 ? ? ?\n"
+                    + extra
+                )
+                with self.assertRaises(ValueError):
+                    client.platform(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_PLATFORM aaaaaaaaaaaaaaaa\n"
+                )
 
     def test_panel_strict_framing(self) -> None:
         host, guest = socket.socketpair()
@@ -402,6 +773,89 @@ class ClientTests(unittest.TestCase):
                 query.return_value = bad
                 with self.assertRaises(ValueError):
                     client.tracking(7, 100)
+
+    def test_tracking2_absolute_deadline(self) -> None:
+        for send, ready, accepted in (
+            (1, 2, 4.49),
+            (4.5, 4.5, 4.5),
+            (1, 4.5, 4.5),
+            (1, 2, 4.5),
+            (1, 2, 4.51),
+        ):
+            with (
+                self.subTest(send=send, ready=ready, accepted=accepted),
+                patch.object(client, "_raw"),
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+                patch.object(
+                    client.time, "monotonic", side_effect=[0, 0, send, ready, accepted]
+                ),
+                patch.object(client, "_send") as sent,
+                patch.object(
+                    client.select, "select", return_value=([7], [], [])
+                ) as waited,
+                patch.object(
+                    client.os,
+                    "read",
+                    return_value=b"FRICO_TRACKING2_V1 aaaaaaaaaaaaaaaa 0 101 ok/0 ok/0\n",
+                ) as received,
+            ):
+                if accepted < 4.5:
+                    self.assertTrue(client.tracking2(7)["baseline"])
+                else:
+                    with self.assertRaises(TimeoutError):
+                        client.tracking2(7)
+                sent.assert_called_once()
+                if send < 4.5:
+                    waited.assert_called_once_with([7], [], [], 4.5 - send)
+                else:
+                    waited.assert_not_called()
+                self.assertEqual(received.call_count, int(ready < 4.5))
+
+    def test_tracking_interval_bounds_and_partial_evidence(self) -> None:
+        with patch.object(
+            client, "_query", return_value="0 101 ok/0 unavailable"
+        ) as query:
+            result = client.tracking2(7)
+            query.assert_called_once_with(7, 4.5, False, b"TRACKING2", strict=True)
+            self.assertTrue(
+                result["baseline"] and result["incomplete"] and result["gap"]
+            )
+            query.return_value = (
+                "100 150 limited/3 ts/100 sw/110 ao/120 gap/25" + " co/125" * 24
+            )
+            result = client.tracking2(7, 100)
+            self.assertTrue(result["start_marker"] and result["gap"] and result["ties"])
+            self.assertEqual(result["camera"]["omitted"], 1)
+            query.return_value = "100 150 ok/0 ok/2 fbl/101 meu/133"
+            result = client.tracking2(7, 100)
+            first, later = result["camera"]["events"]
+            self.assertTrue(
+                first["at_default_exposure_limit"] and first["at_analog_gain_limit"]
+            )
+            self.assertEqual(first["submission_age"], "at-least-period")
+            self.assertFalse(later["at_analog_gain_limit"])
+            self.assertEqual(later["submission_age"], "unknown")
+            query.return_value = "0 150 ok/0 ok/0"
+            self.assertTrue(client.tracking2(7, 100)["gap"])
+            query.return_value = "unavailable"
+            self.assertIsNone(client.tracking2(7, 100)["sample_ms"])
+            for bad in [
+                "100 100 ok/0 ok/0",
+                "0 99 ok/0 ok/0",
+                "100 110 ok/1 sw/110 ok/0",
+                "100 110 ok/1 sw/99 ok/0",
+                "100 110 ok/2 sw/108 so/101 ok/0",
+                "100 110 ok/1 ex/101 ok/0",
+                "100 110 ok/0 ok/1 ph/101",
+                "100 110 ok/0 ok/1 unknown/101",
+                "100 110 ok/0 ok/0 extra",
+                "100 110 gap/129",
+                "100 110 ok/0",
+                "100 110 ok/01 sw/100 ok/0",
+            ]:
+                query.return_value = bad
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    client.tracking2(7, 100)
 
     def test_rotated_startup_and_missing_system(self) -> None:
         data = "10?? 1/0/14 28/0/1307 ? ? 0/0/8/9/10 ? 5/0/2 unavailable"

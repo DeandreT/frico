@@ -3,13 +3,13 @@ use super::*;
 use serde_json::json;
 
 const IMU: &str = "IMU streaming at 1000 Hz requested, QTimer offset -78239 ns";
-const SET: &str = concat!(
+pub(super) const SET: &str = concat!(
     "frame set 1: frame - newest IMU -1.2 ms, latency 3.0 ms, exposure 4 lines gain 5, ",
     "digital gain 1.0; exposure middles within 0.03 ms; skipped 2 LED, 3 other, ",
     "4 undecodable frames; 5 incomplete and 6 inconsistent sets dropped"
 );
 
-fn record(adapter: bool, text: &str, ms: u64) -> String {
+pub(super) fn record(adapter: bool, text: &str, ms: u64) -> String {
     let (unit, transport) = if adapter {
         ("steamvr-logs.service", "journal")
     } else {

@@ -22,7 +22,7 @@ import wait_root
 
 
 @contextmanager
-def transition(port: str) -> Generator[int, None, None]:
+def transition(port: str, *, measurement: bool = False) -> Generator[int, None, None]:
     try:
         device = root_acm.direct_device(port)
     except FileNotFoundError:
@@ -30,7 +30,8 @@ def transition(port: str) -> Generator[int, None, None]:
     else:
         if not wait_root._fastboot(device):
             raise ValueError("start before the RAM boot")
-    print("Waiting for dedicated backup transition", flush=True)
+    profile = "measurement" if measurement else "backup"
+    print(f"Waiting for dedicated {profile} transition", flush=True)
     with wait_root.wait_root(port, 300) as fd:
         tty.setraw(fd, termios.TCSANOW)
         attrs = termios.tcgetattr(fd)

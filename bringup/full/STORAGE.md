@@ -19,6 +19,10 @@ python3 bringup/full/pack.py "${common[@]}" \
   --state-gib 8 --output "$WORK/local"
 ```
 
+For [verified CV exclusion](CV.md), keep the selected `ROOT` and `--cv-kernel`
+in `common` for both fresh pairs and repacks. An original-root pair cannot
+switch to the selected filesystem by repacking its boot image.
+
 Omit the compressed-home overlay: it would cover the persistent home. The example
 size is for a storage test. With a 5 GiB root, the 8 GiB test pair fell
 short of the [Steam setup budget](PROVISION.md#create-and-inspect-the-pair)
@@ -240,3 +244,46 @@ if grep -qw needs_recovery "$phase.header"; then exit 1; fi
 Do not repair the copy or count journal replay on the next start as a
 clean shutdown. `e2fsck -fn` can skip journal recovery and exit zero even
 when the superblock still advertises `needs_recovery`.
+
+### Reduced installed shutdown diagnostic
+
+Use `installed_release.py` only in a fresh private Linux guest workspace on a
+filesystem supporting range clones. Generate the 16 GiB `local/state.ext4`
+and `local/state.spec` pair above. Use the normal installed layers and the
+same state spec for the guest ramdisk. Add `release-fixture` and only
+`usr/lib/frico/check-storage` from `storage-fixture`; omit its forced poweroff
+unit. Supply the uncompressed ARM64 `Image` and static BusyBox from the
+[Debian virtual seat](virtual-seat.md). For this **NVMe** disk, extend that
+guide's `modprobe --show-depends` loop with `nvme virtio_pci dm_verity
+sha256_generic` before deduplicating. The generic list alone omits NVMe.
+Keep the dependency order and load every resulting module under `set -e`
+before `exec /init` in `/guest-start`. The reference `6.12.117+deb13-arm64`
+closure has 44 modules, including `nvme-auth`, `nvme-core`, then `nvme`.
+PCI host support, GPT, virtio PCI, SHA-256 and fs-verity are built in.
+The installed root measures `frame.btrfs` with fs-verity, then uses a
+read-only loop; the profile's dm-verity module does not replace fs-verity.
+
+Append the prelude as an uncompressed newc archive after decompressing the
+guest initramfs and padding it to a 512-byte boundary. Inspect **both**
+archives in the resulting `ram`. Match `/init`, `/state.spec`, the guest
+unit and scripts, executable `/guest-start` and `/busybox`, and every
+`/early` module to their staged bytes. Check kernel release, configuration,
+module vermagic and dependency order against the same kernel tree.
+Run `python3 -B /path/to/bringup/full/installed_release.py`
+from that workspace under the intended CPU affinity.
+
+The reduced service verifies both home binds and the read-only loop backing
+device around the existing user and overlay writes. It requests an ordinary
+reboot. Start QEMU with `-S` and the inherited QMP socket. After capability
+negotiation, require a stopped `prelaunch` state. Check the direct child's
+executable against the resolved binary, its parent, exact argument vector
+and affinity before sending `cont`. Repeat at first verity construction,
+requiring the same PID and start ticks. Neither sample may be empty.
+Record counts and classifications only. A proper byte prefix describes the
+read, not its cause. A later match cannot clear a failed check.
+Verify running state and the worker configuration after resume and consume
+events through disconnect. The target ext4 message marks entry to teardown. The host uses
+`libext2fs.so.2` to read the internal journal directly at the disk partition
+offset, then checks the detached view with `dumpe2fs` and `e2fsck -fn`.
+Check both results even when console, reset or process observations fail.
+Never restart from the disk or replay its journal to qualify the result.

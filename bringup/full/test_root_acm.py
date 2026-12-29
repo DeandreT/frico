@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic sysfs, private PTYs and the production feeder and status client."""
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import gzip
@@ -27,16 +28,69 @@ import client
 
 
 class TransferCliTests(unittest.TestCase):
+    def test_early_platform_independent_windows(self) -> None:
+        marker = {"source": "steamvr", "event": "platform_rejection", "ms": 245852}
+        report = {
+            "journal_first": [marker, dict(marker, source="vrstartup")],
+            "journal_last": [marker, dict(marker, event="repair", ms=20)],
+            "vrcompositor": {"events": ["platform_rejection"]},
+        }
+        self.assertEqual(transfer._rejections(report), {245852})
+        report.update(
+            journal_first=None, journal_last=[dict(marker, source="vrserver")]
+        )
+        self.assertEqual(transfer._rejections(report), set())
+        for body, timing in (
+            ("limited 512 0 0 ? ? ?", "missed"),
+            ("unavailable ? ? ? ? ? ?", "unavailable"),
+            (
+                "tail 1 0 1 other 245852999/other/unknown 245852999/other/unknown",
+                "same_ms",
+            ),
+            (
+                "tail 1 0 1 other 245853000/other/unknown 245853000/other/unknown",
+                "unrelated",
+            ),
+            (
+                "tail 2 0 2 other 245851999/other/unknown 245853000/other/unknown",
+                "unrelated",
+            ),
+            (
+                "tail 3 0 3 other 245851999/other/unknown 245853000/other/unknown",
+                "ambiguous",
+            ),
+            (
+                "tail 2 0 2 other 245852001/other/unknown 245852001/other/unknown",
+                "ambiguous",
+            ),
+        ):
+            with patch.object(
+                client, "_query", return_value="virt virt virt virt " + body
+            ):
+                window = transfer._early_window({245852}, client.platform(1))
+            self.assertEqual(window["timing"], timing)
+            self.assertNotIn("journal_exe", json.dumps(window))
+
     def test_direct_terminal_validation(self) -> None:
-        self.assertEqual(transfer._direct("passed 10 1 ? 90 3 1 2")["release"], 2)
-        self.assertEqual(transfer._direct("timeout 7 0 ? 90 1 1 1")["state"], "timeout")
+        for legacy in (1, 2):
+            report = transfer._direct(f"passed 10 1 ? 90 3 1 2 {legacy}")
+            self.assertEqual(report["release"], 2)
+            self.assertIs(report["legacy_fb"], legacy == 2)
+        self.assertEqual(
+            transfer._direct("timeout 7 0 ? 90 1 1 1 1")["state"], "timeout"
+        )
+        self.assertIsNone(transfer._direct("failed 6 9 ? 90 3 2 2 0")["legacy_fb"])
         for payload in (
             "failed",
-            "passed 10 1 ? 90 3 1 1",
+            "passed 10 1 ? 90 3 1 2",
+            "failed 6 9 ? 90 3 2 2",
+            "passed 10 1 ? 90 3 1 2 0",
+            "passed 10 1 ? 90 3 1 1 1",
+            "failed 6 9 ? 90 3 13 2 1",
             "unavailable extra",
-            "failed 10 1 ? 90 3 1 2",
-            "pending 7 0 -2147483649 90 1 1 1",
-            "failed 1 3 ? 0 0 0 0 extra",
+            "failed 10 1 ? 90 3 1 2 1",
+            "pending 7 0 -2147483649 90 1 1 1 2",
+            "failed 1 3 ? 0 0 0 0 0 extra",
         ):
             with self.assertRaises(ValueError):
                 transfer._direct(payload)
@@ -55,7 +109,8 @@ class TransferCliTests(unittest.TestCase):
         self.assertIn("--feed-only", result.stdout)
         self.assertIn("--login-samples COUNT", result.stdout)
         self.assertIn("--return-on-unavailable", result.stdout)
-        for name in ("--steamvr", "--vkd3d", "--audio", "--hands"):
+        self.assertIn("--sharp-panel", result.stdout)
+        for name in ("--steamvr", "--platform", "--vkd3d", "--audio", "--hands"):
             self.assertIn(name, result.stdout)
         self.assertNotIn("--pair", result.stdout)
 
@@ -146,8 +201,380 @@ class RootAcmFixture(unittest.TestCase):
             )
 
 
+class EarlyPlatformTests(RootAcmFixture):
+    def test_generated_rejections_and_missing_terminal_tail(self) -> None:
+        self.schedule(False)
+
+    def test_final_volume_after_all_windows(self) -> None:
+        self.schedule(True)
+
+    def test_startup2_and_final_volume_share_schedule(self) -> None:
+        self.schedule(volume=True, paired=True)
+
+    def test_psi_uses_only_remaining_slot_time(self) -> None:
+        self.schedule(volume=True, paired=True, psi=True)
+
+    def test_psi_with_legacy_startup(self) -> None:
+        self.schedule(volume=False, psi=True)
+
+    def test_tracking2_replaces_tracking_in_combined_schedule(self) -> None:
+        self.schedule(volume=True, paired=True, interval=True)
+
+    def test_graphical_diagnostics_together(self) -> None:
+        self.schedule(volume=True, paired=True, interval=True, psi=True)
+
+    def schedule(
+        self,
+        volume: bool,
+        paired: bool = False,
+        interval: bool = False,
+        psi: bool = False,
+    ) -> None:
+        (self.device / "devnum").write_text("17\n")
+        combined = interval and psi
+        terminal = ["--power", "--services", "--turnip", "--vkd3d", "--audio"]
+        args = self.command(
+            "--display",
+            "--startup",
+            *(terminal if combined else []),
+            *(["--startup2"] if paired else []),
+            "--early-platform",
+            "--login-samples",
+            "11",
+            "--hands",
+            "--hands-on-display",
+            "--tracking",
+            *(["--tracking2"] if interval else []),
+            "--steamvr",
+            "--platform",
+            "--sharp-panel",
+            "--aborts",
+            *(["--xcpu"] if paired else []),
+            *(["--volume-metadata"] if volume else []),
+            *(["--psi"] if psi else []),
+            "--return-on-unavailable",
+            "--reboot-bootloader",
+        )
+        now = [0.0]
+
+        def answer(kind: bytes, data: bytes, cost: float = 0) -> None:
+            token = self.token(kind)
+            now[0] += cost
+            self.reply(b"FRICO_" + kind + b"_V1 " + token + b" " + data)
+
+        def peer() -> None:
+            self.accept_root()
+            status = self.token(b"STATUS")
+            self.reply(b"FRICO_OS_V1 " + status + b" pid1=systemd state=running")
+            for sample in range(1, 12):
+                self.login_samples([], 1)
+                start = (sample - 1) * 30
+                self.assertEqual(now[0], start)
+                answer(
+                    b"DISPLAY",
+                    b"unknown/unknown/unknown/? " * 4
+                    + (b"?????1011" if sample == 2 else b"?????????")
+                    + b" ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                    + b"boot-tail "
+                    + b"?" * 38
+                    + b" ? ? ? ? ? ? ?/?/? ?/?/?",
+                    23 if sample == 11 else 0,
+                )
+                for slot in range(1 if sample == 11 else 6):
+                    if (sample, slot) == (9, 3):
+                        continue  # Slow second classification consumed this slot.
+                    kind = b"STARTUP2" if paired else b"STARTUP"
+                    token = self.token(kind)
+                    self.assertEqual(now[0], start + (23 if sample == 11 else slot * 5))
+                    head = b"1-7-245852" if sample > 1 else b"0"
+                    tail = b"0"
+                    if (sample, slot) == (1, 5):
+                        tail = b"1-7-245852"
+                    if (sample, slot) >= (9, 2):
+                        tail = b"1-7-471662"
+                    if sample == 11:
+                        tail = b"1-7-500000"
+                    self.reply(
+                        b"FRICO_"
+                        + kind
+                        + b"_V1 "
+                        + token
+                        + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? "
+                        + head
+                        + b" "
+                        + tail
+                        + (b" late" if paired and slot else b" 0/0" if paired else b"")
+                    )
+                    if slot == 0:
+                        if sample == 2:
+                            answer(b"HANDS", b"unknown unknown", 1)
+                        if interval:
+                            lane = "gap/0" if combined and sample == 5 else "ok/0"
+                            data = f"{start * 1000} {(start + 30) * 1000} {lane} ok/0".encode()
+                            answer(b"TRACKING2", data, 1)
+                        else:
+                            answer(b"TRACKING", b"550000 ok ok", 1)
+                    if (sample, slot) == (2, 0):
+                        answer(
+                            b"PLATFORM",
+                            b"virt virt virt virt tail 1 0 1 other 245852123/other/vrserver 245852123/other/vrserver",
+                            1,
+                        )
+                    if (sample, slot) == (9, 2):
+                        answer(
+                            b"PLATFORM",
+                            b"virt virt virt virt unavailable ? ? ? ? ? ?",
+                            7,
+                        )
+                    if psi and (sample, slot) != (9, 2):
+                        stamp = int(now[0] * 1_000_000)
+                        payload = f"{stamp} {stamp + 30} {stamp // 2} 8 3 7 0".encode()
+                        answer(
+                            b"PSI",
+                            b"unavailable" if (sample, slot) == (10, 3) else payload,
+                            0.25,
+                        )
+            if combined:
+                answer(b"POWER", b"? ? ? ? ? ???")
+                answer(b"SERVICES", b"missing/unknown/unknown/? " * 17 + b"0?")
+            answer(b"STEAMVR", b"boot-tail ???????")
+            answer(b"PLATFORM", b"virt virt virt virt limited 512 0 0 ? ? ?")
+            if combined:
+                answer(b"TURNIP", b"a650 1111111111111")
+                answer(b"VKD3D", b"a650 1111111111111 111 1")
+                answer(b"AUDIO", b"active/running/success/? " * 3 + b"110???")
+            answer(b"PANEL", b"1 2 0 empty ? ? ? ?")
+            answer(b"ABORTS", b"6 1 1 1 1 2 3 1", 7)
+            if paired:
+                answer(b"XCPU", b"1 1 123 unlimited/unlimited 100000/200000", 7)
+            if volume:
+                answer(b"VOLUME", b"same 2 1", 6)
+            self.challenge(status)
+
+        def pause(delay: float) -> None:
+            if delay <= 0.05:
+                time.sleep(delay)
+            else:
+                now[0] += delay
+
+        with (
+            patch.object(transfer, "time", wraps=time) as clock,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            clock.monotonic.side_effect = lambda: now[0]
+            clock.sleep.side_effect = pause
+            future = pool.submit(peer)
+            code = transfer.main(args)
+            future.result()
+        self.assertEqual(code, 1)
+        self.assertIn("Incomplete observations: early-platform 9.2", errors.getvalue())
+        lines = output.getvalue().splitlines()
+        early = [s.split(" ", 2) for s in lines if s.startswith("early-platform ")]
+        self.assertEqual([s[1] for s in early], ["2.0", "9.2", "skipped_budget"])
+        first, second, skipped = [json.loads(s[2]) for s in early]
+        self.assertEqual(first["marker_ms"], [245852])
+        self.assertEqual(first["first"], {"monotonic_us": 245852123, "class": "other"})
+        self.assertEqual(second["marker_ms"], [471662])
+        self.assertEqual(second["timing"], "unavailable")
+        self.assertEqual(skipped["marker_ms"], [500000])
+        self.assertEqual(sum(s.startswith("startup ") for s in lines), 60)
+        for line in lines:
+            if line.startswith("startup "):
+                _, number, data = line.split(" ", 2)
+                report = json.loads(data)
+                if paired:
+                    self.assertEqual(
+                        report["named_shm"],
+                        {"status": "ok", "count": 0, "blocks_512": 0}
+                        if number.endswith(".0")
+                        else {"status": "late"},
+                    )
+                else:
+                    self.assertNotIn("named_shm", report)
+        self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
+        if combined:
+            tracking = [
+                json.loads(s.split(" ", 2)[2])
+                for s in lines
+                if s.startswith("tracking ")
+            ]
+            self.assertEqual(
+                [t["gap"] for t in tracking], [i == 5 for i in range(1, 12)]
+            )
+            self.assertEqual(
+                [t["previous_sample"] for t in tracking], [None, *range(1, 11)]
+            )
+            self.assertIn(
+                "Incomplete observations: early-platform 9.2, psi 10.3",
+                errors.getvalue(),
+            )
+        pressure = dict(s.split(" ", 2)[1:] for s in lines if s.startswith("psi "))
+        if psi:
+            self.assertEqual(len(pressure), 60)
+            self.assertEqual(pressure["9.2"], "skipped_budget")
+            self.assertNotIn("9.3", pressure)
+            self.assertIsNone(json.loads(pressure["9.4"])["delta_us"])
+            self.assertEqual(pressure["10.3"], "unavailable")
+            self.assertIsNone(json.loads(pressure["10.4"])["delta_us"])
+            self.assertEqual(
+                json.loads(pressure["1.2"])["delta_us"]["cpu_some"], 2_500_000
+            )
+        else:
+            self.assertFalse(pressure)
+        self.assertEqual(sum(s.startswith("xcpu ") for s in lines), int(paired))
+        self.assertEqual(
+            sum(s.startswith("volume-metadata ") for s in lines), int(volume)
+        )
+        self.assertTrue(
+            any(s.startswith("platform ") and '"matches": 0' in s for s in lines)
+        )
+        self.assertTrue(
+            any(s.startswith("aborts ") and '"perception": 1' in s for s in lines)
+        )
+        self.assertIn("root USB detached", lines[-1])
+
+    def challenge(self, initial: bytes | None = None) -> None:
+        token = self.token(b"STATUS_BOOTLOADER")
+        self.assertNotEqual(token, initial)
+        self.reply(b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=running")
+        command = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+        self.assertEqual(self.read(len(command)), command)
+        self.link.unlink()
+
+    def test_independent_abort_counts_unavailable(self) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command(
+            "--aborts", "--return-on-unavailable", "--reboot-bootloader"
+        )
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_ABORTS_V1 " + self.token(b"ABORTS") + b" unavailable")
+            self.challenge()
+
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertIn("aborts null", out.getvalue())
+        self.assertIn("Incomplete observations: aborts", err.getvalue())
+        self.assertIn("root USB detached", out.getvalue())
+
+    def xcpu_return(self, payload: bytes, allow: bool, returns: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--xcpu", "--reboot-bootloader")
+        if allow:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_XCPU_V1 " + self.token(b"XCPU") + b" " + payload)
+            if returns:
+                self.challenge()
+
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertEqual("root USB detached" in out.getvalue(), returns)
+        self.assertIn("xcpu", err.getvalue())
+        self.assertNotIn("private", out.getvalue() + err.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_xcpu_unavailable_return(self) -> None:
+        self.xcpu_return(b"unavailable", True, True)
+
+    def test_xcpu_default_stop(self) -> None:
+        self.xcpu_return(b"unavailable", False, False)
+
+    def test_xcpu_malformed_stops(self) -> None:
+        self.xcpu_return(b"1 1 0 private absent", True, False)
+
+    def volume_return(self, payload: bytes, allow: bool, returns: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--volume-metadata", "--reboot-bootloader")
+        if allow:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            token = self.token(b"VOLUME")
+            if payload:
+                self.reply(b"FRICO_VOLUME_V1 " + token + b" " + payload)
+            else:
+                os.write(self.master, b"FRICO_VOLUME_V1 " + token + b" same 1")
+            if returns:
+                self.challenge()
+
+        query = client._query
+
+        def shortened(
+            fd: int,
+            timeout: float,
+            reboot: bool,
+            kind: bytes = b"STATUS",
+            *,
+            strict: bool = False,
+            before_return: Callable[[], None] | None = None,
+        ) -> str:
+            return query(
+                fd,
+                0.25 if kind == b"VOLUME" else timeout,
+                reboot,
+                kind,
+                strict=strict,
+                before_return=before_return,
+            )
+
+        with (
+            patch.object(client, "_query", shortened),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertEqual("root USB detached" in out.getvalue(), returns)
+        self.assertIn("volume-metadata", err.getvalue())
+        self.assertNotIn("private", out.getvalue() + err.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_volume_unavailable_allows_explicit_return(self) -> None:
+        self.volume_return(b"unavailable", True, True)
+
+    def test_volume_changed_stops_by_default(self) -> None:
+        self.volume_return(b"changed", False, False)
+
+    def test_volume_partial_timeout_stops_without_retry(self) -> None:
+        self.volume_return(b"", True, False)
+
+    def test_volume_malformed_blocks_return(self) -> None:
+        self.volume_return(b"same private 1", True, False)
+
+
 class HandsWindowTests(RootAcmFixture):
-    def trial(self, case: str) -> None:
+    def trial(self, case: str, paired: bool = False, interval: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         tracking = case.startswith("tracking")
         startup = tracking or case in ("early", "unavailable")
@@ -171,9 +598,15 @@ class HandsWindowTests(RootAcmFixture):
         args.extend(["--login-samples", str(len(windows)), "--reboot-bootloader"])
         if startup:
             args.extend(["--startup", "--return-on-unavailable"])
+        if paired:
+            args.append("--startup2")
         if tracking:
             args.append("--tracking")
+            if interval:
+                args.append("--tracking2")
             windows[1] = (b"1011", 24)
+        if case == "tracking-panel":
+            args.extend(["--steamvr", "--platform", "--sharp-panel"])
         now = [0.0]
         observed = []
 
@@ -221,18 +654,23 @@ class HandsWindowTests(RootAcmFixture):
                     if tracking:
                         slots[1] = (24,)
                     for offset in slots[i]:
-                        token = self.token(b"STARTUP")
+                        kind = b"STARTUP2" if paired else b"STARTUP"
+                        token = self.token(kind)
                         self.assertEqual(now[0], 30 * i + offset)
                         now[0] += 2
                         self.reply(
-                            b"FRICO_STARTUP_V1 "
+                            b"FRICO_"
+                            + kind
+                            + b"_V1 "
                             + token
                             + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? 0 0"
+                            + (b" late" if paired else b"")
                         )
                         if i == 2 and offset == 1:
                             hands()
                         if tracking and offset == latency and i != 1:
-                            token = self.token(b"TRACKING")
+                            kind = b"TRACKING2" if interval else b"TRACKING"
+                            token = self.token(kind)
                             if case == "tracking-disconnect":
                                 self.master_file.close()
                                 return
@@ -243,9 +681,17 @@ class HandsWindowTests(RootAcmFixture):
                                 2: b"unavailable",
                                 3: b"500 ok ok imu-request/90/90 pose-thread/490/490",
                             }[i]
+                            if interval:
+                                payload = {
+                                    0: b"0 100 ok/1 ir/90 ok/0",
+                                    2: b"unavailable",
+                                    3: b"100 500 ok/1 pt/490 ok/0",
+                                }[i]
                             if case == "tracking-bad":
                                 payload = b"100 ok ok imu-request/90/101"
-                            self.reply(b"FRICO_TRACKING_V1 " + token + b" " + payload)
+                            self.reply(
+                                b"FRICO_" + kind + b"_V1 " + token + b" " + payload
+                            )
                             if fatal:
                                 return
                 elif not fallback and i == 0:
@@ -255,6 +701,20 @@ class HandsWindowTests(RootAcmFixture):
             self.reply(b"FRICO_POWER_V1 " + self.token(b"POWER") + b" ? ? ? ? ? ???")
             if fallback:
                 hands()
+            if case == "tracking-panel":
+                self.reply(
+                    b"FRICO_STEAMVR_V1 "
+                    + self.token(b"STEAMVR")
+                    + b" boot-tail ?1?????"
+                )
+                self.reply(
+                    b"FRICO_PLATFORM_V1 "
+                    + self.token(b"PLATFORM")
+                    + b" virt virt virt virt tail 0 0 0 ? ? ?"
+                )
+                self.reply(
+                    b"FRICO_PANEL_V1 " + self.token(b"PANEL") + b" 1 2 0 empty ? ? ? ?"
+                )
             token = self.token(b"STATUS_BOOTLOADER")
             self.reply(
                 b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=degraded"
@@ -305,21 +765,23 @@ class HandsWindowTests(RootAcmFixture):
             baseline, skip, missing, final = [
                 s for s in lines if s.startswith("tracking ")
             ]
-            self.assertEqual(
-                json.loads(baseline.split(" ", 2)[2])["events"]["imu-request"][
-                    "latest"
-                ],
-                "baseline",
-            )
+            first = json.loads(baseline.split(" ", 2)[2])
             self.assertEqual(skip, "tracking 2 skipped_budget")
             self.assertIsNone(json.loads(missing.split(" ", 2)[2])["sample_ms"])
             result = json.loads(final.split(" ", 2)[2])
             self.assertTrue(result["gap"])
             self.assertEqual(result["previous_sample"], 1)
-            self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
-            self.assertEqual(
-                result["events"]["pose-thread"]["latest"], "since_previous"
-            )
+            if interval:
+                self.assertTrue(first["baseline"])
+                self.assertEqual(
+                    result["lifecycle"]["events"], [{"event": "pose-thread", "ms": 490}]
+                )
+            else:
+                self.assertEqual(first["events"]["imu-request"]["latest"], "baseline")
+                self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
+                self.assertEqual(
+                    result["events"]["pose-thread"]["latest"], "since_previous"
+                )
             self.assertIn("Incomplete observations: tracking 3", errors.getvalue())
         (record,) = [line for line in lines if line.startswith("hands-window ")]
         self.assertEqual(
@@ -343,6 +805,18 @@ class HandsWindowTests(RootAcmFixture):
 
     def test_tracking_after_hands_and_budget_gap(self) -> None:
         self.trial("tracking")
+
+    def test_interval_budget_gap_and_return(self) -> None:
+        self.trial("tracking", interval=True)
+
+    def test_interval_timeout_stops(self) -> None:
+        self.trial("tracking-timeout", interval=True)
+
+    def test_panel_after_timed_hands_tracking_and_platform(self) -> None:
+        self.trial("tracking-panel")
+
+    def test_late_startup2_preserves_priority_and_return(self) -> None:
+        self.trial("tracking-panel", paired=True)
 
     def test_tracking_malformed_stops(self) -> None:
         self.trial("tracking-bad")
@@ -373,6 +847,18 @@ class HandsWindowTests(RootAcmFixture):
 
 
 class RootAcmTests(RootAcmFixture):
+    def test_startup2_requires_selection_and_client_before_open(self) -> None:
+        args = self.command("--display", "--startup2")
+        with (
+            patch.object(root_acm, "open_root") as opened,
+            redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit):
+                transfer.main(args)
+            with patch.object(client, "startup2", None), self.assertRaises(SystemExit):
+                transfer.main([*args, "--startup"])
+            opened.assert_not_called()
+
     def trial(self, case: str, samples: int | None = None) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
@@ -383,6 +869,8 @@ class RootAcmTests(RootAcmFixture):
             "--vkd3d",
             "--hands",
         )
+        if case in ("complete", "incomplete"):
+            args.extend(["--platform", "--sharp-panel"])
         if samples is not None:
             args.extend(["--login-samples", str(samples)])
         elapsed: list[int] = []
@@ -439,6 +927,17 @@ class RootAcmTests(RootAcmFixture):
                     else b" unavailable ???????"
                 )
             )
+            if case in ("complete", "incomplete"):
+                self.reply(
+                    b"FRICO_PLATFORM_V1 "
+                    + self.token(b"PLATFORM")
+                    + b" virt virt virt virt "
+                    + (
+                        b"tail 0 0 0 ? ? ?"
+                        if case == "complete"
+                        else b"unavailable ? ? ? ? ? ?"
+                    )
+                )
             self.reply(
                 b"FRICO_TURNIP_V1 "
                 + self.token(b"TURNIP")
@@ -476,6 +975,17 @@ class RootAcmTests(RootAcmFixture):
             )
             if case == "station":
                 return
+            if case in ("complete", "incomplete"):
+                self.reply(
+                    b"FRICO_PANEL_V1 "
+                    + self.token(b"PANEL")
+                    + b" 100 101 0 "
+                    + (
+                        b"limited 70/80/read ? ? 90/95/short"
+                        if case == "complete"
+                        else b"unavailable ? ? ? ?"
+                    )
+                )
             challenge = self.token(b"STATUS_BOOTLOADER")
             self.assertNotEqual(challenge, status)
             if case == "replacement":
@@ -517,6 +1027,19 @@ class RootAcmTests(RootAcmFixture):
             fd = sender.call_args.args[0]
             self.assertTrue(all(c.args[0] == fd for c in queries.call_args_list))
         self.assertEqual("root USB detached" in output.getvalue(), returned)
+        if case in ("complete", "incomplete"):
+            (sample,) = [
+                json.loads(line.removeprefix("sharp-panel "))
+                for line in output.getvalue().splitlines()
+                if line.startswith("sharp-panel ")
+            ]
+            self.assertIs(sample["dsi_enabled"], False)
+            self.assertEqual((sample["before_us"], sample["after_us"]), (100, 101))
+            if case == "complete":
+                self.assertEqual(sample["latest"]["prepare0"]["source_us"], 70)
+                self.assertEqual(sample["latest"]["wake1"]["result"], "short")
+            else:
+                self.assertEqual(sample["journal"], "unavailable")
         if samples is not None:
             self.assertEqual(elapsed, [30] * (samples - 1))
             self.assertIn(f"login {samples} ", output.getvalue())
@@ -531,7 +1054,7 @@ class RootAcmTests(RootAcmFixture):
             self.assertIn("login 2", output.getvalue())
         if returned and case != "complete":
             missing = (
-                "steamvr, turnip, vkd3d, hands"
+                "steamvr, platform, turnip, vkd3d, hands, sharp-panel"
                 if case == "incomplete"
                 else "steamvr, vkd3d, hands"
             )
@@ -544,6 +1067,55 @@ class RootAcmTests(RootAcmFixture):
 
     def test_optional_return_complete(self) -> None:
         self.trial("complete")
+
+    def panel_trial(self, payload: bytes, *, tolerate: bool, success: bool) -> str:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--sharp-panel", "--reboot-bootloader")
+        if tolerate:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_PANEL_V1 " + self.token(b"PANEL") + b" " + payload)
+            if success:
+                token = self.token(b"STATUS_BOOTLOADER")
+                self.reply(
+                    b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=running"
+                )
+                request = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
+                self.assertEqual(self.read(len(request)), request)
+                self.link.unlink()
+
+        with (
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as error,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            code = transfer.main(args)
+            future.result()
+        self.assertEqual(code, int(not success), error.getvalue())
+        self.assertEqual("root USB detached" in output.getvalue(), success)
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+        return output.getvalue()
+
+    def test_panel_empty_history_allows_return_without_login(self) -> None:
+        text = self.panel_trial(b"1 2 ? empty ? ? ? ?", tolerate=False, success=True)
+        self.assertIn('"journal": "empty"', text)
+
+    def test_panel_unavailable_keeps_dsi_before_stopping(self) -> None:
+        text = self.panel_trial(
+            b"1 2 1 unavailable ? ? ? ?", tolerate=False, success=False
+        )
+        self.assertIn('"dsi_enabled": true', text)
+        self.assertIn('"journal": "unavailable"', text)
+
+    def test_invalid_panel_blocks_even_optional_return(self) -> None:
+        text = self.panel_trial(b"2 1 0 tail ? ? ? ?", tolerate=True, success=False)
+        self.assertNotIn("sharp-panel ", text)
 
     def display_trial(self, malformed: bool) -> None:
         (self.device / "devnum").write_text("17\n")
@@ -616,6 +1188,8 @@ class RootAcmTests(RootAcmFixture):
 
     def direct_trial(self, result: bytes, malformed: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
+        saw_seven = result.startswith((b"passed", b"timeout"))
+        late = result.startswith(b"passed")
         args = self.command(
             "--direct", "--power", "--return-on-unavailable", "--reboot-bootloader"
         )
@@ -627,13 +1201,22 @@ class RootAcmTests(RootAcmFixture):
                 + self.token(b"STATUS")
                 + b" pid1=systemd state=starting"
             )
-            for payload in (b"pending 7 0 ? 90 1 1 1", result):
-                self.reply(b"FRICO_DIRECT_V1 " + self.token(b"DIRECT") + b" " + payload)
+            reports = [b"pending 7 0 ? 90 1 1 1 1" if saw_seven else b"pending"]
+            if late:
+                # The helper starts black before the first DISPLAY read.
+                reports.append(b"pending 8 0 ? 90 1 1 1 1")
+            for payload in [*reports, result]:
+                self.reply(
+                    b"FRICO_DIRECT2_V1 " + self.token(b"DIRECT2") + b" " + payload
+                )
                 if malformed and payload == result:
                     return
+                if payload == b"pending" or payload.startswith(b"pending 8 "):
+                    continue
                 data = (
                     b"unknown/unknown/unknown/? " * 4
-                    + b"111?????? ? ? 123 456 77 2 "
+                    + (b"101" if late and payload != result else b"111")
+                    + b"?????? ? ? 123 456 77 2 "
                     + b"?/?/?/?/? " * 3
                     + b"boot-tail "
                     + b"?" * 38
@@ -663,30 +1246,51 @@ class RootAcmTests(RootAcmFixture):
             )
             future.result()
             opened.assert_called_once()
-        self.assertIn("display hold", output.getvalue())
+        text = output.getvalue()
+        self.assertNotIn("display hold", text)
+        self.assertEqual(text.count("display after-stage-7 "), int(saw_seven))
+        self.assertEqual(text.count("display final "), int(not malformed))
+        if late:
+            first, black, complete, final = text.split("display after-stage-7 ")[
+                1
+            ].splitlines()[:4]
+            self.assertIs(json.loads(first)["dsi_enabled"], False)
+            self.assertIn('"stage": 8', black)
+            self.assertIn('"state": "passed"', complete)
+            self.assertIs(
+                json.loads(final.removeprefix("display final "))["dsi_enabled"], True
+            )
+        if result.startswith(b"failed 6 9"):
+            self.assertIn('"kms_result": "ambiguous"', output.getvalue())
+            self.assertIn('"legacy_fb": true', output.getvalue())
         self.assertEqual("root USB detached" in output.getvalue(), not malformed)
         self.assertFalse(select.select([self.master], [], [], 0)[0])
 
     def test_direct_failed_return(self) -> None:
-        self.direct_trial(b"failed 1 3 ? 0 0 0 0")
+        self.direct_trial(b"failed 1 3 ? 0 0 0 0 0")
+
+    def test_direct_ambiguous_return(self) -> None:
+        self.direct_trial(b"failed 6 9 ? 90 3 8 2 2")
 
     def test_direct_unavailable_return(self) -> None:
         self.direct_trial(b"unavailable")
 
     def test_direct_timeout_return(self) -> None:
-        self.direct_trial(b"timeout 7 0 ? 90 1 1 1")
+        self.direct_trial(b"timeout 7 0 ? 90 1 1 1 1")
 
-    def test_direct_passed_return(self) -> None:
-        self.direct_trial(b"passed 10 1 ? 90 3 1 2")
+    def test_direct_late_stage_seven_then_black_and_passed_return(self) -> None:
+        self.direct_trial(b"passed 10 1 ? 90 3 1 2 1")
 
     def test_direct_malformed_stops(self) -> None:
-        self.direct_trial(b"failed 1 3 ? 0 0 0 0 extra", True)
+        self.direct_trial(b"failed 1 3 ? 0 0 0 0 0 extra", True)
 
-    def startup_trial(self, malformed: bool) -> None:
+    def startup_trial(self, malformed: bool, paired: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--startup", "--display", "--return-on-unavailable", "--reboot-bootloader"
         )
+        if paired:
+            args.append("--startup2")
         now = [0.0]
         times = []
 
@@ -711,14 +1315,25 @@ class RootAcmTests(RootAcmFixture):
                     now[0] += 7
                 self.reply(b"FRICO_DISPLAY_V1 " + token + b" " + data)
                 for _ in range(4 if sample == 0 else 1):
-                    token = self.token(b"STARTUP")
+                    kind = b"STARTUP2" if paired else b"STARTUP"
+                    token = self.token(kind)
+                    header = b"FRICO_" + kind + b"_V1 " + token
                     times.append(now[0])
                     if malformed and len(times) == 2:
-                        self.reply(b"FRICO_STARTUP_V1 " + token + b" unavailable extra")
+                        self.reply(
+                            header
+                            + (
+                                b" unavailable unavailable 0/1"
+                                if paired
+                                else b" unavailable extra"
+                            )
+                        )
                         return
                     now[0] += 3
                     self.reply(
-                        b"FRICO_STARTUP_V1 " + token + b" unavailable unavailable"
+                        header
+                        + b" unavailable unavailable"
+                        + (b" late" if paired else b"")
                     )
             challenge = self.token(b"STATUS_BOOTLOADER")
             self.reply(
@@ -761,6 +1376,12 @@ class RootAcmTests(RootAcmFixture):
 
     def test_bad_startup_reply_prevents_return(self) -> None:
         self.startup_trial(True)
+
+    def test_startup2_same_slots_and_fresh_return(self) -> None:
+        self.startup_trial(False, paired=True)
+
+    def test_bad_startup2_prevents_return(self) -> None:
+        self.startup_trial(True, paired=True)
 
     def test_maximum_samples_before_probes_and_challenge(self) -> None:
         self.trial("complete", 11)
@@ -1133,6 +1754,24 @@ class RootAcmTests(RootAcmFixture):
                     transfer.main([*args[:3], "--login-samples", count])
             with self.assertRaises(SystemExit):
                 transfer.main([*args[:4], "--login-samples", "2"])
+            with self.assertRaises(SystemExit):
+                transfer.main([*args[:3], "--direct", "--sharp-panel"])
+            for extra in (
+                ["--early-platform"],
+                ["--direct", "--volume-metadata"],
+                ["--feed-only", "--volume-metadata"],
+                ["--direct", "--aborts"],
+                ["--feed-only", "--aborts"],
+                ["--direct", "--xcpu"],
+                ["--feed-only", "--xcpu"],
+            ):
+                with self.assertRaises(SystemExit):
+                    transfer.main([*args[:3], *extra])
+            with (
+                patch.object(client, "volume_metadata", None),
+                self.assertRaises(SystemExit),
+            ):
+                transfer.main([*args[:3], "--volume-metadata"])
             for extra in (
                 ["--display"],
                 ["--hands"],
@@ -1150,6 +1789,7 @@ class RootAcmTests(RootAcmFixture):
             for flag in (
                 "--reboot-bootloader",
                 "--steamvr",
+                "--sharp-panel",
                 "--vkd3d",
                 "--audio",
                 "--hands",
