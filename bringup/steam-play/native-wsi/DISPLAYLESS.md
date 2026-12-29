@@ -32,6 +32,51 @@ nor QEMU user mode. Generated tests supply synthetic mapping rows, files
 and events to exercise the private pipe, rejection codes and outer relay.
 Neither control qualifies the installed mount layout.
 
+## Optional loaded-code observation
+
+In the same disposable public directory, build a separate `discover`
+variant for the pinned SteamRT4 glibc (the program-header query needs
+glibc 2.34 or later). Keep the ordinary build above. The generator checks
+both complete [public references](../../install/tests/frame_loader_origin/FUNCTIONAL.md)
+before compiling them as comparison data. Keep the header and binary local.
+
+```sh
+origin="$src/../../install/tests/frame_loader_origin"
+python3 -B "$origin/loader_refs.py" > loader_refs.h
+zig cc -target aarch64-linux-gnu.2.36 -idirafter /usr/include \
+    -Wall -Wextra -Werror -O2 -DOBSERVE_LOADER -I. \
+    "$src/discover.c" -ldl -o discover-observe
+python3 -B "$src/public_loader.py" --observe
+```
+
+For a separately authorized installed observation, pin and place this
+variant as `discover` in the same slot. Require a fresh home with no
+`loader.observation`. Keep the original entry, environment, verifier,
+placement checks, observer and timeouts. After enumeration and **before**
+`HELD`, the child exclusively creates that file in its shared home. Read
+it during detached checks even on STOP. Require one complete line, e.g.:
+
+```text
+LOADER alias=host owner=1 file=frame rx=frame
+```
+
+`alias` reports where the absolute `libvulkan.so.1` link-map name resolves:
+`host` for `/run/host/usr/lib/libvulkan.so.1.4.309`, `runtime` for
+`/usr/lib/aarch64-linux-gnu/libvulkan.so.1.4.309`, `other` for another
+target (including the public test directories), or `unknown` on failure.
+`owner=1` requires both exact named symbols on the opened handle.
+`file` compares the entire reopened name, and `rx` independently compares
+the loaded headers and complete readable executable segment containing
+both symbols. Each reports `frame`, `steamrt4` or `unknown`.
+
+Require the matching alias, owner and both content labels for installed
+logical agreement. Missing, malformed or conflicting observations cannot
+qualify it. Keep the original mapping and Frame checks, manifest, listing,
+acknowledgment, close, exit and reboot results separate. A record can
+survive a refusal before acknowledgment. It establishes no physical
+backing, game launch or presentation. [#1178](https://github.com/DeandreT/frico/issues/1178)
+remains a failed `map=01` observation with unknown mapped code.
+
 ## Installed guest
 
 Use the ordinary installed Phoenix init and storage implementation from

@@ -64,6 +64,9 @@ class Displayless(unittest.TestCase):
 import sys
 print('OWNER {owner} {addr}')
 print('INFO:             Found manifest file {target} (file version 1.0.0)')
+if {case == "device-observed"}:
+    with open({str(root / "loader.observation")!r}, 'x') as out:
+        out.write('LOADER alias=host owner=1 file=frame rx=frame\\n')
 print('HELD {int(case != "unlisted")}', flush=True)
 assert sys.stdin.read(1) == 'A'
 sys.exit({int(case == "exit")})
@@ -98,6 +101,18 @@ sys.exit({int(case == "exit")})
             except ValueError as error:
                 return check.refusal(error)
         return probe.SUCCESS + check.listed
+
+    def test_observation_does_not_override_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                self.run_pipe(root, "device-observed"),
+                "STOP map-loader predicate map=01 owner=1 address=1 bytes=frame policy=1 listed=1",
+            )
+            self.assertEqual(
+                (root / "loader.observation").read_bytes(),
+                b"LOADER alias=host owner=1 file=frame rx=frame\n",
+            )
 
     def test_pipe(self) -> None:
         for case, prefix in {

@@ -9,6 +9,10 @@
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
+#ifdef OBSERVE_LOADER
+#include "observe_loader.h"
+#endif
+
 static int stop(int status) {
     printf("EARLY %d\n", status);
     return status;
@@ -40,6 +44,9 @@ int main(void) {
     unsigned matches = 0;
     for (uint32_t i = 0; i < filled; ++i)
         matches += !strcmp(layers[i].layerName, "VK_LAYER_FROG_gamescope_wsi_aarch64");
+#ifdef OBSERVE_LOADER
+    observe_loader(loader, create, (void *)enumerate);
+#endif
     printf("HELD %u\n", matches);
     fflush(stdout);
     char ack;
