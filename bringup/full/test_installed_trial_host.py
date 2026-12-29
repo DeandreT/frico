@@ -270,6 +270,15 @@ class InstalledTrialTests(InstalledTrialFixture):
     def test_setup_progress(self) -> None:
         self.setup_schedule("elapsed", progress=True)
 
+    def test_setup_power_with_progress(self) -> None:
+        self.setup_schedule("elapsed", progress=True, power=True)
+
+    def test_setup_power_with_incomplete_progress(self) -> None:
+        self.setup_schedule("unavailable", progress=True, power=True)
+
+    def test_setup_power_early_finish(self) -> None:
+        self.setup_schedule("early", progress=True, power=True)
+
     def test_setup_progress_early(self) -> None:
         self.setup_schedule("early", progress=True)
 
@@ -322,7 +331,9 @@ class InstalledTrialTests(InstalledTrialFixture):
             transfer._setup_window(7, 2, lambda: None, lambda: False)
         self.assertEqual(checks, [0, 73, 90, 120])
 
-    def setup_schedule(self, case: str, *, progress: bool = False) -> None:
+    def setup_schedule(
+        self, case: str, *, progress: bool = False, power: bool = False
+    ) -> None:
         now = 0.0
         prior = signal.getsignal(signal.SIGUSR1)
         count = 11 if case == "elapsed" else 2
@@ -392,6 +403,8 @@ class InstalledTrialTests(InstalledTrialFixture):
                                 if due == start + 60:
                                     net = "unavailable"
                             check = answer(b"PSI2", f"{pressure} / {net}".encode())
+                        if power and due == start:
+                            check = answer(b"POWER", b"87 ? 260 ? ? 000")
                 self.login_samples([], 1)
                 self.assertEqual(now, end if final else 30 * i)
                 answer(
@@ -418,6 +431,8 @@ class InstalledTrialTests(InstalledTrialFixture):
                         b"PSI2",
                         f"{us} {us + 30} 1 8 3 7 0 / {us + 40} {us + 50} 0 0 1 2 {us} 5 0 0 0 0".encode(),
                     )
+            if power:
+                check = answer(b"POWER", b"? discharging ? 40 5120 001")
             answer(b"HANDS", b"unavailable" if case == "early" else b"unknown unknown")
             last = answer(b"PRESENT", b"missing missing")
             challenge = self.token(b"STATUS_BOOTLOADER")
@@ -437,6 +452,7 @@ class InstalledTrialTests(InstalledTrialFixture):
                 "--extra-minutes",
                 "25",
                 *(["--setup-progress"] if progress else []),
+                *(["--power", "--setup-power"] if power else []),
                 "--login-samples",
                 str(count),
                 "--display",
@@ -478,6 +494,22 @@ class InstalledTrialTests(InstalledTrialFixture):
         if case == "early":
             self.assertIn("Incomplete observations: hands", self.errors.getvalue())
         rows = out.splitlines()
+        if power:
+            (entry,) = [s for s in rows if s.startswith("setup-power ")]
+            (terminal,) = [s for s in rows if s.startswith("power ")]
+            (timing,) = [s for s in rows if s.startswith("setup-power-timing ")]
+            initial = json.loads(entry.split(" ", 1)[1])["reading"]
+            self.assertEqual(initial["capacity_percent"], 87)
+            self.assertIsNone(initial["status"])
+            self.assertFalse(initial["fan_fresh"])
+            final = json.loads(terminal.split(" ", 1)[1])
+            self.assertIsNone(final["capacity_percent"])
+            self.assertEqual(final["fan_rpm"], 5120)
+            elapsed = json.loads(timing.split(" ", 1)[1])["interval"]
+            self.assertEqual(elapsed["elapsed_min_us"], (end - start) * 1_000_000)
+            self.assertEqual(elapsed["elapsed_max_us"], (end - start) * 1_000_000)
+        else:
+            self.assertNotIn("setup-power", out)
         extra = [
             json.loads(s.split(" ", 2)[2])
             for s in rows

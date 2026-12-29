@@ -59,6 +59,7 @@ class SetupProgressTests(unittest.TestCase):
                 text=True,
             )
             self.assertIn("--setup-progress", help_text)
+            self.assertIn("--setup-power", help_text)
 
     def test_interval_guards(self) -> None:
         old = client.observations.interface_sample("100 110 0 0 1 9 8 7 6 5 4 3")

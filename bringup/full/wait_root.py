@@ -114,6 +114,58 @@ class SetupProgress:
             self.unavailable(label, "incomplete PSI2 observation")
 
 
+class SetupPower:
+    """Bracket the optional entry and ordinary terminal POWER reads on one host clock."""
+
+    def __init__(self, client: ModuleType, clock: Callable[[], float]) -> None:
+        self.client = client
+        self.clock = clock
+        self.entry: tuple[int, int] | None = None
+
+    def observe(
+        self,
+        fd: int,
+        check: Callable[[], None],
+        *,
+        opening: tuple[float, Callable[[], bool]] | None = None,
+    ) -> None:
+        check()
+        start = self.clock()
+        deadline = start + 10
+        if opening is not None:
+            due, finish = opening
+            if finish():
+                print("setup-power skipped_finish", flush=True)
+                return
+            if deadline >= due:
+                print("setup-power skipped_budget", flush=True)
+                return
+        reading = self.client.power(fd, timeout=10, strict=True)
+        end = self.clock()
+        if end >= deadline:
+            raise TimeoutError("installed POWER exceeded its deadline")
+        check()
+        first, last = int(start * 1_000_000), int(end * 1_000_000)
+        timing = {"start_us": first, "end_us": last}
+        if opening is not None:
+            self.entry = first, last
+            print("setup-power", json.dumps({**timing, "reading": reading}), flush=True)
+            return
+        print("power", json.dumps(reading), flush=True)
+        interval = None
+        if self.entry is not None:
+            before, after = self.entry
+            interval = {
+                "elapsed_min_us": first - after,
+                "elapsed_max_us": last - before,
+            }
+        print(
+            "setup-power-timing",
+            json.dumps({**timing, "interval": interval}),
+            flush=True,
+        )
+
+
 def setup_window(
     fd: int,
     minutes: int,
@@ -122,6 +174,7 @@ def setup_window(
     progress: SetupProgress | None,
     client: ModuleType,
     clock: ModuleType,
+    power: SetupPower | None = None,
 ) -> None:
     """Keep the installed connection until the final scheduled sample."""
     start = clock.monotonic()
@@ -139,6 +192,8 @@ def setup_window(
         print(f"setup-window systemd state={state}", flush=True)
         now = clock.monotonic()
         if finish() or now >= deadline:
+            if power is not None:
+                print("setup-power skipped_finish", flush=True)
             reason = "early" if now < deadline else "elapsed"
             print(f"setup-window {reason} seconds={now - start:.1f}", flush=True)
             return
@@ -146,6 +201,9 @@ def setup_window(
         due = min(deadline, start + ((now - start) // 30 + 1) * 30)
         if progress is not None:
             progress.sample(fd, client, clock.monotonic, start, slot, check, finish)
+        if power is not None:
+            power.observe(fd, check, opening=(start + 30, finish))
+            power = None  # Entry only, even when the request did not fit.
         while not finish() and (remaining := due - clock.monotonic()) > 0:
             clock.sleep(min(1.0, remaining))
 
