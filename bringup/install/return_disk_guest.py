@@ -53,6 +53,8 @@ LINKS = bytes(range(6))
 BASELINE = Path("measurement.bin")
 CASES = ("success", "cut", "tail", "data-loss", "boot-loss", "battery")
 WRITABLE = {
+    "paired-data": 0,
+    "paired-boot": 4,
     "stock": 0,
     "stage": 0,
     "boot": 4,
@@ -277,7 +279,10 @@ def boot(
     )
     require(
         disconnected
-        == (phase in ("cut", "data-loss", "boot-loss", "refuse", "battery")),
+        == (
+            phase
+            in ("cut", "data-loss", "boot-loss", "refuse", "battery", "paired-refuse")
+        ),
         "host result",
     )
     (identity,) = re.findall(r"^RETURN boot ([a-f0-9-]+)$", log, re.MULTILINE)

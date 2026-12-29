@@ -7,6 +7,12 @@ mod capture;
 mod final_boot;
 #[path = "../../src/measurement.rs"]
 mod measurement;
+#[cfg(feature = "paired-recovery")]
+#[path = "paired_io.rs"]
+mod paired_io;
+#[cfg(feature = "paired-recovery")]
+#[path = "../../src/paired_recovery.rs"]
+mod paired_recovery;
 #[path = "../../../install/src/plan.rs"]
 mod plan;
 #[path = "../../../install/src/protocol.rs"]
@@ -243,6 +249,10 @@ fn run(phase: &str, disks: &mut Disks) -> io::Result<()> {
         .write(true)
         .open("/dev/vport0p1")?;
     port.write_all(b"READY\n")?;
+    #[cfg(feature = "paired-recovery")]
+    if phase.starts_with("paired-") {
+        return paired_io::run(phase, disks, &port);
+    }
     #[cfg(feature = "stock-recovery")]
     if phase == "stock" {
         let initial = disks.scan()?;

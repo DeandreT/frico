@@ -101,6 +101,12 @@ pub(super) struct Disks {
 impl Disks {
     pub(super) fn discover(host: PathBuf, phase: &str) -> io::Result<Self> {
         let writable = match phase {
+            #[cfg(feature = "paired-recovery")]
+            "paired-data" if TOTAL == (64 << 20) + 69_017_600 => Some(0),
+            #[cfg(feature = "paired-recovery")]
+            "paired-boot" if TOTAL == (64 << 20) + 69_017_600 => Some(4),
+            #[cfg(feature = "paired-recovery")]
+            "paired-classify" | "paired-refuse" if TOTAL == (64 << 20) + 69_017_600 => None,
             #[cfg(feature = "stock-recovery")]
             "stock" if TOTAL == (64 << 20) + 69_017_600 => Some(0),
             "stage" | "use" | "data" | "cut" | "data-loss" => Some(0),
