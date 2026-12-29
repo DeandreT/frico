@@ -332,6 +332,24 @@ recorded interval at this driver boundary. None proves physical output.
 The host reports the trace before applying the normal lifecycle checks;
 an observed swapchain cannot turn a failed startup into success.
 
+### Compare motion smoothing in fresh homes
+
+For a matched `pico-trace` pair, place a guest-readable `frame-motion` file
+in the private `board/run` directory. Use `false` for the first boot and
+`true` for the second, with separate logs and the same other inputs.
+The guest checks the OpenVR registry for `/opt/steamvr` and the normal
+Steam config directory. It changes only `steamvr.motionSmoothing` in the
+second RAM home before launch. Keep the original PICO template unchanged.
+
+`MOTION-VALUE` reports the file before launch and after the usual drain.
+Neither value proves which setting SteamVR used. `MOTION-MAPPED` gives the
+compositor PID and guest monotonic nanoseconds at the first observation of
+the packaged Arcturus library. Compare the PID to `FRAME-CHILD`. Sampling
+at 100 ms intervals can miss a mapping; each read covers at most 1 MiB.
+`MOTION-SAMPLES` counts readable snapshots and those reaching the cap.
+A mapping does not establish a call, a fatal writer or a rejection cause.
+Keep ordinary motion diagnostics and all serial output private.
+
 ### Interpret the bootstrapper logs
 
 `pico-trace` also records the launcher and conditional `-shutdown` command
