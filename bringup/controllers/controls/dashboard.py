@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from panel import Panel
 
 WIDTH, HEIGHT = 1120, 600
+OBSERVE_INIT = False
 MouseEvent = tuple[int, int, float, float, float, int, int]
 
 # Five columns, low bit at the top. No font files or window system needed.
@@ -84,8 +85,16 @@ def frame(panel: Panel | None = None) -> tuple[int, int, bytearray]:
     return w, h, image
 
 
+def receipt(stage: str) -> None:
+    if OBSERVE_INIT:
+        try:
+            os.write(2, f"PICO_INIT_V1 {stage}\n".encode("ascii"))
+        except OSError:
+            pass
+
+
 class Overlay:
-    """Linux FnTable:IVROverlay_028 only. Slots from the pinned openvr_capi.h."""
+    """Linux OpenVR function tables. Slots from the pinned openvr_capi.h."""
 
     def __init__(self, api: c.CDLL) -> None:
         self.api = api
@@ -132,11 +141,12 @@ class Overlay:
         compositor = api.VR_GetGenericInterface(
             b"FnTable:IVRCompositor_028", c.byref(error)
         )
-        if (
-            error.value
-            or not compositor
-            or not all((compositor[40], compositor[41], table[60]))
-        ):
+        if error.value or not compositor:
+            receipt("compositor=unavailable")
+            raise RuntimeError("missing SteamVR Vulkan interface")
+        methods = bool(compositor[40] and compositor[41])
+        receipt("compositor=ready" if methods else "compositor=missing-method")
+        if not methods or not table[60]:
             raise RuntimeError("missing SteamVR Vulkan interface")
         self.gpu = c.CDLL(str(Path(__file__).with_name("libpico_panel.so")))
         self.gpu.panel_open.argtypes = [ptr, ptr, ptr]
@@ -145,7 +155,17 @@ class Overlay:
         self.gpu.panel_show.restype = c.c_bool
         self.gpu.panel_close.argtypes = [ptr]
         self.gpu.panel_close.restype = None
-        self.context = self.gpu.panel_open(compositor[40], compositor[41], table[60])
+        args = (compositor[40], compositor[41], table[60])
+        observed = (
+            getattr(self.gpu, "panel_open_observed_v1", None) if OBSERVE_INIT else None
+        )
+        if observed is None:
+            receipt("observation=unavailable")
+            self.context = self.gpu.panel_open(*args)
+        else:
+            observed.argtypes = [ptr, ptr, ptr, ptr]
+            observed.restype = ptr
+            self.context = observed(*args, system[8])
         if not self.context:
             raise RuntimeError("Vulkan initialization failed")
 
@@ -237,13 +257,18 @@ def interact(vr: Overlay, panel: Panel, stopped: Callable[[], bool]) -> None:
 
 
 def session(api: c.CDLL, panel: Panel) -> None:
+    receipt("begin")
     error = c.c_int()
     # Background clients attach to the existing server without starting one.
     if not api.VR_InitInternal2(c.byref(error), 3, None) or error.value:
+        receipt("end=init-failed")
         raise RuntimeError("SteamVR unavailable")
     vr = None
     try:
-        vr = Overlay(api)
+        try:
+            vr = Overlay(api)
+        finally:
+            receipt("end=opened" if vr is not None else "end=open-failed")
         try:
             interact(vr, panel, panel.stopping.is_set)
         finally:

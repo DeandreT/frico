@@ -105,3 +105,63 @@ For generated controls run `python3 -B -m unittest discover -s
 bringup/controllers/controls -p 'test_*.py'`. These use fake commands
 and input events. They cannot establish optical aim, headset visibility,
 real pairing, motor travel or live compositor compatibility.
+
+### Optional native initialization evidence
+
+For a separate diagnostic build only, append `--observe-init` to the
+`build.sh` command above. This pairs the diagnostic dashboard with the
+`observe-init` library feature. The ordinary and permanent-maintenance
+builds leave it off. The user unit, permissions, recovery and shutdown
+order stay the same. No additional OpenVR client starts.
+
+Use only complete `PICO_INIT_V1` messages from the controls user unit's
+existing journal stream. Each dashboard process makes one attempt, with
+at most eight short records on stderr. Group locally by boot and service
+invocation; if attribution is ambiguous, leave it unknown. Never join
+attempts, export journal metadata or include other log text. A new `begin`
+starts fresh. Missing, duplicate, truncated or out-of-order stages cannot
+establish a complete result. Retain earlier completed stages separately
+if a call never returns. Log loss is possible.
+
+Read the fields in order:
+
+1. `begin` precedes background initialization. `compositor=ready` means the
+   dashboard obtained `FnTable:IVRCompositor_028` with both extension methods.
+   `unavailable` and `missing-method` distinguish the table and method checks.
+2. `instance-list`, then `instance`; `device-list`, then `device`. The
+   dashboard calls each [required extension method](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/headers/openvr.h#L3704-L3712)
+   once with its existing 4096-byte capacity. `bytes` is the reported length
+   including NUL. Zero is `absent`; one terminated byte is `empty`.
+   `valid` counts space-separated Vulkan names. `oversize`, `bad-length`
+   (including missing or early NUL) and `bad-token` invalidate the list;
+   ignore `tokens` for invalid or absent lists. The diagnostic pre-fills
+   the output buffer with a non-text sentinel to detect unwritten bytes
+   and restores trailing padding before the ordinary parser runs.
+   Creation reports `ok`, `unsupported` for `VK_ERROR_EXTENSION_NOT_PRESENT`,
+   or `failed` for other Vulkan errors. Syntax alone cannot prove support.
+   Loader, enumeration, Qualcomm selection or graphics-queue failures
+   can end the sequence early.
+3. After the device creation result, the optional
+   [IVRSystem_023 output query](https://github.com/ValveSoftware/openvr/blob/ff87f683f41fe26cc9353dd9d9d7028357fd8e1a/headers/openvr.h#L2321-L2342)
+   compares against `adapters` enumerated on that same instance. `selected`
+   matches the first Qualcomm adapter, `other` matches another entry,
+   `unmatched` matches none, `unknown` means zero, and `unavailable` means
+   no callback or uncertain instance requirements. No handle leaves the
+   process. The result never changes selection. This extra synchronous
+   call and journal writes can affect timing.
+4. `end=opened`, `end=open-failed` or `end=init-failed` describes only
+   opening the dashboard. A missing diagnostic export uses ordinary open
+   with `observation=unavailable`. An open alone cannot certify any missing
+   measurement. Conversely a later panel failure can follow successful
+   Vulkan creation.
+
+These observations cover the dashboard's C tables and chosen device.
+Proton uses an unprefixed C++ interface, size probes and every eligible
+adapter. Startup survival, texture submission, presentation, visibility
+and Windows VR each need independent evidence.
+
+The generated Rust tests substitute a disconnected Vulkan dispatch at
+the loader boundary. Run `cargo +nightly nextest run --locked --offline
+--lib --features observe-init` here, and omit the feature for the ordinary
+entry point. The Python suite above checks staging, table forwarding,
+attempt boundaries and shutdown with generated inputs.

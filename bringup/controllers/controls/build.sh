@@ -5,7 +5,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=${1:?new absolute build directory}
 shift
-[[ $# = 0 || ( $# = 1 && $1 = --permanent-maintenance ) ]] || exit 2
+features=()
+case "$#:${1-}" in
+    0:|1:--permanent-maintenance) ;;
+    1:--observe-init) features=(--features observe-init) ;;
+    *) exit 2 ;;
+esac
 [[ $work = /* ]]
 mkdir -m700 "$work"
 manifest="$here/Cargo.toml"
@@ -32,7 +37,7 @@ chmod 700 "$work/cc"
 common=(--offline --locked --release --target-dir "$work/target")
 RUSTFLAGS=-Zthreads=4 cargo +nightly build "${common[@]}" --manifest-path "$manifest" \
     --config "$work/vendor.toml" --config "target.$target.linker=\"$work/cc\"" \
-    -Zbuild-std=std,panic_abort --target "$target" --lib
+    -Zbuild-std=std,panic_abort --target "$target" --lib "${features[@]}"
 RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
     cargo +nightly build "${common[@]}" --manifest-path "$here/../../root-status/Cargo.toml" \
     --target aarch64-unknown-linux-musl --bin pico-station

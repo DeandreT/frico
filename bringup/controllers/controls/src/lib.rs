@@ -5,6 +5,11 @@ use ash::{Entry, vk, vk::Handle};
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
+mod observation;
+use observation::Observation;
+#[cfg(test)]
+mod generated;
+
 type InstanceExtensions = unsafe extern "C" fn(*mut c_char, u32) -> u32;
 type DeviceExtensions = unsafe extern "C" fn(vk::PhysicalDevice, *mut c_char, u32) -> u32;
 type Present = unsafe extern "C" fn(u64, *const Texture) -> i32;
@@ -32,9 +37,23 @@ pub struct Texture {
     color_space: i32,
 }
 
-fn extensions(query: impl Fn(*mut c_char, u32) -> u32) -> Result<Vec<CString>> {
+fn extensions(
+    query: impl FnOnce(*mut c_char, u32) -> u32,
+    observation: &mut Observation,
+    stage: &'static str,
+) -> Result<Vec<CString>> {
     let mut buf = [0u8; 4096];
+    if observation.enabled {
+        // Detect a missing terminator even when the caller normally zero-fills.
+        buf.fill(0xff);
+    }
     let n = query(buf.as_mut_ptr().cast(), buf.len() as u32) as usize;
+    if observation.enabled {
+        observation.extensions(stage, n, &buf);
+        // Restore the ordinary parser's zero padding after the written prefix.
+        let used = buf.iter().rposition(|&b| b != 0xff).map_or(0, |i| i + 1);
+        buf[used..].fill(0);
+    }
     if n == 0 || n > buf.len() {
         return Err("missing Vulkan extensions".into());
     }
@@ -69,44 +88,72 @@ pub struct Panel {
 impl Panel {
     // SAFETY: the caller supplies live SteamVR FnTable functions on one thread.
     unsafe fn open(
+        entry: Entry,
         instance_names: InstanceExtensions,
         device_names: DeviceExtensions,
         present: Present,
+        mut observation: Observation,
     ) -> Result<Self> {
         unsafe {
-            let entry = Entry::load()?;
-            let names = extensions(|p, n| instance_names(p, n))?;
+            let names = extensions(
+                |p, n| instance_names(p, n),
+                &mut observation,
+                "instance-list",
+            )?;
             let list: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
-            let instance = entry.create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(&app)
-                    .enabled_extension_names(&list),
-                None,
+            let instance = observation.creation(
+                "instance",
+                entry.create_instance(
+                    &vk::InstanceCreateInfo::default()
+                        .application_info(&app)
+                        .enabled_extension_names(&list),
+                    None,
+                ),
             )?;
             // Phoenix uses a single Turnip device. Don't submit on a software GPU.
-            let devices = instance.enumerate_physical_devices()?;
+            let devices = instance
+                .enumerate_physical_devices()
+                .inspect_err(|_| observation.emit("enumeration=failed"))?;
             let gpu = *devices
                 .iter()
                 .find(|&&d| instance.get_physical_device_properties(d).vendor_id == 0x5143)
-                .ok_or("no Qualcomm device")?;
+                .ok_or_else(|| {
+                    observation.emit("selection=absent");
+                    "no Qualcomm device"
+                })?;
             let family = instance
                 .get_physical_device_queue_family_properties(gpu)
                 .iter()
                 .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-                .ok_or("no graphics queue")? as u32;
-            let names = extensions(|p, n| device_names(gpu, p, n))?;
+                .ok_or_else(|| {
+                    observation.emit("graphics=absent");
+                    "no graphics queue"
+                })? as u32;
+            let output = observation;
+            let names = extensions(
+                |p, n| device_names(gpu, p, n),
+                &mut observation,
+                "device-list",
+            )?;
             let list: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.])];
-            let device = instance.create_device(
-                gpu,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&list),
-                None,
-            )?;
+            let device = observation.creation(
+                "device",
+                instance.create_device(
+                    gpu,
+                    &vk::DeviceCreateInfo::default()
+                        .queue_create_infos(&queues)
+                        .enabled_extension_names(&list),
+                    None,
+                ),
+            );
+            // Keep both existing extension and creation results ahead of
+            // the one supplemental OpenVR call. Never use it for selection.
+            output.output(instance.handle(), &devices, gpu);
+            let device = device?;
             let queue = device.get_device_queue(family, 0);
             let pool = device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
@@ -331,10 +378,51 @@ pub unsafe extern "C" fn panel_open(
     d: DeviceExtensions,
     p: Present,
 ) -> *mut Panel {
-    match unsafe { Panel::open(i, d, p) } {
+    unsafe { open(i, d, p, Observation::OFF) }
+}
+
+/// # Safety
+/// Same callbacks as panel_open, plus IVRSystem_023::GetOutputDevice or null.
+#[cfg(feature = "observe-init")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn panel_open_observed_v1(
+    i: InstanceExtensions,
+    d: DeviceExtensions,
+    p: Present,
+    output: Option<observation::GetOutputDevice>,
+) -> *mut Panel {
+    unsafe {
+        open(
+            i,
+            d,
+            p,
+            Observation {
+                enabled: true,
+                output,
+            },
+        )
+    }
+}
+
+unsafe fn open(
+    i: InstanceExtensions,
+    d: DeviceExtensions,
+    p: Present,
+    observation: Observation,
+) -> *mut Panel {
+    #[cfg(not(test))]
+    let entry: Result<Entry> = unsafe { Entry::load() }.map_err(Into::into);
+    #[cfg(test)]
+    let entry: Result<Entry> = Ok(generated::entry());
+    let result = entry
+        .inspect_err(|_| observation.emit("loader=failed"))
+        .and_then(|entry| unsafe { Panel::open(entry, i, d, p, observation) });
+    match result {
         Ok(panel) => Box::into_raw(Box::new(panel)),
         Err(e) => {
-            eprintln!("PICO panel: {e}");
+            if !observation.enabled {
+                eprintln!("PICO panel: {e}");
+            }
             ptr::null_mut()
         }
     }

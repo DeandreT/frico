@@ -8,6 +8,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+observe-init = []
+
 [dependencies]
 ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
 
