@@ -42,6 +42,80 @@ RETURNS = (
     "WRAPPER-EXIT",
 )
 
+# Fixed order on the serial link. Only the two explicit skips and wrapper
+# wait timeout have special producer records. Silence never implies a skip.
+STAGE_LABELS = {"?": "unknown", "!": "invalid", "S": "skipped", "T": "wait-timeout"}
+_STATUS = (
+    r"(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5]|-(?:[1-9]|[1-5][0-9]|6[0-4]))"
+)
+_SPECIAL = {"ENTRY-RETURN": "S", "SEAT-RETURN": "S", "WRAPPER-EXIT": "T"}
+STAGE_PATTERN = " ".join(
+    rf"(?:{_STATUS}|[?!{_SPECIAL.get(key, '')}])" for key in RETURNS
+).encode()
+
+
+def stage_fields(tokens: list[str]) -> dict[str, str]:
+    fields = dict(zip(RETURNS, tokens, strict=True))
+    verify = fields["VERIFY-RETURN"]
+    if verify not in ("?", "!", "0") and fields["ENTRY-RETURN"] not in ("?", "S"):
+        fields["ENTRY-RETURN"] = "!"
+    if fields["ENTRY-RETURN"] == "S":
+        nested = (
+            "BOOTSTRAP-RETURN",
+            "BOOTSTRAP-DRAIN-RETURN",
+            "APPLICATION-RETURN",
+            "APPLICATION-DRAIN-RETURN",
+            "INNER-RETURN",
+            "WRAPPER-EXIT",
+        )
+        if (
+            verify == "0"
+            or fields["SEAT-RETURN"] != "S"
+            or any(fields[key] != "?" for key in nested)
+        ):
+            fields["ENTRY-RETURN"] = "!"
+    return fields
+
+
+def stage_summary(text: str, results: Mapping[str, int | bool | None]) -> str:
+    """Cross-check parsed returns against complete, unique producer records."""
+    values: dict[str, str] = {}
+    started: set[str] = set()
+
+    def record_stage(key: str, value: str) -> None:
+        values[key] = "!" if key in values else value
+
+    for line in text.splitlines(keepends=True):
+        stamp, _, event = line[:81].removesuffix("\n").partition(" ")
+        key, _, value = event.partition(" ")
+        valid = (
+            line.endswith("\n")
+            and len(line) <= 80
+            and re.fullmatch(r"[0-9]{1,12}\.[0-9]{1,3}", stamp)
+        )
+        if key in ("ENTRY-ATTEMPT", "SEAT-START"):
+            started.add(key.split("-")[0] + "-RETURN")
+        elif key in RETURNS:
+            if not valid:
+                token = "!"
+            elif key == "WRAPPER-EXIT" and value == "unknown: wait timed out":
+                token = "T"
+            elif re.fullmatch(_STATUS, value) and value == str(results[key]):
+                token = value
+            else:
+                token = "!"
+            record_stage(key, token)
+        elif key == "ENTRY-SKIPPED":
+            token = "S" if valid and value == "SEAT-SKIPPED" else "!"
+            record_stage("ENTRY-RETURN", token)
+            record_stage("SEAT-RETURN", token)
+        elif key == "SEAT-SKIPPED":
+            record_stage("SEAT-RETURN", "S" if valid and event == key else "!")
+    for key in started:
+        if values.get(key) == "S":
+            values[key] = "!"
+    return " ".join(values.get(key, "?") for key in RETURNS)
+
 
 def unavailable(surface: str, value: str) -> bool:
     # seat_swap reports the class for composition, but str(exc) for drawables.
@@ -141,7 +215,9 @@ def outcomes(text: str) -> dict[str, int | bool | None]:
     results: dict[str, int | bool | None] = {}
     for name in RETURNS:
         codes = re.findall(rf"^[\d.]+ {name} (-?\d+)$", text, re.MULTILINE)
-        results[name] = int(codes[0]) if len(codes) == 1 else None
+        results[name] = (
+            int(codes[0]) if len(codes) == 1 and len(codes[0]) <= 4 else None
+        )
     for tag in (
         "SEAT-PIXELS-PASS",
         "SWAP12-CHILD-EXITED",

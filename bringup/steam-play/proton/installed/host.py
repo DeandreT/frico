@@ -17,7 +17,7 @@ from typing import ClassVar
 from uuid import UUID
 
 import early
-from evidence import receipts
+from evidence import RETURNS, STAGE_LABELS, STAGE_PATTERN, receipts, stage_fields
 
 # sources.export generates this diagnostic module only in the fixture's deps.
 import installed_client as client  # ty: ignore[import-not-found]
@@ -149,6 +149,7 @@ class Details:
     """Keep only unique, complete diagnostics. These never qualify the run."""
 
     schema: ClassVar[dict[bytes, bytes]] = {
+        b"stages": STAGE_PATTERN,
         b"samples": rb"[MDU?]{18}",
         b"wine": rb"(?:zero|nonzero|unknown) (?:zero|nonzero|unknown)",
         b"steamvr": rb"active|failed|inactive|unknown",
@@ -178,6 +179,13 @@ class Details:
 
     def report(self) -> None:
         for key in self.schema:
+            if key == b"stages":
+                tokens = self.values.get(key, b"").decode().split()
+                if len(tokens) != len(RETURNS):
+                    tokens = ["!" if key in self.values else "?"] * len(RETURNS)
+                for name, token in stage_fields(tokens).items():
+                    print("stage", name, STAGE_LABELS.get(token, token), flush=True)
+                continue
             print(
                 "detail",
                 key.decode(),

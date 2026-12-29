@@ -492,7 +492,6 @@ class Comparison(unittest.TestCase):
             process.communicate.assert_called_once_with(timeout=1800)
             stop.assert_called_once_with("/cg", (5, "6"))
             self.assertIn("APP_EXIT 23", output.getvalue())
-            self.assertIn("APPLICATION-DRAIN-RETURN': 0", output.getvalue())
             result = host.Outcome()
             for row in output.getvalue().encode().splitlines():
                 result.read(row)
@@ -521,6 +520,8 @@ class Comparison(unittest.TestCase):
         self.assertIn("detail wine zero nonzero", summary.getvalue())
         self.assertIn("detail steamvr failed", summary.getvalue())
         self.assertIn("detail stop passed", summary.getvalue())
+        self.assertIn("stage APPLICATION-DRAIN-RETURN 0\n", summary.getvalue())
+        self.assertIn("stage APPLICATION-RETURN unknown\n", summary.getvalue())
         self.check_detached_eligibility(errors, adapters)
 
     def check_detached_eligibility(
@@ -581,6 +582,96 @@ class Comparison(unittest.TestCase):
             self.assertEqual(evidence.samples([bad]), "?" * 18)
         self.assertEqual(evidence.samples([rows[0], rows[0]]), "?" * 18)
 
+    def stage_report(self, *records: bytes) -> dict[str, str]:
+        details = host.Details()
+        for row in records:
+            details.read(row)
+        with redirect_stdout(io.StringIO()) as report:
+            details.report()
+        self.assertNotIn("PRIVATE_CANARY", report.getvalue())
+        rows = [
+            row.split()
+            for row in report.getvalue().splitlines()
+            if row.startswith("stage ")
+        ]
+        self.assertEqual([name for _, name, _ in rows], list(evidence.RETURNS))
+        return {name: value for _, name, value in rows}
+
+    def stage_record(self, text: str) -> bytes:
+        summary = evidence.stage_summary(text, evidence.outcomes(text))
+        return f"SWAP_DETAIL stages {summary}\r\n".encode()
+
+    def test_launcher_timeouts(self) -> None:
+        # Exercise both real return paths with a disposable process, no runtime.
+        expire = [
+            "timeout",
+            "0.1",
+            sys.executable,
+            "-c",
+            "import signal; signal.pause()",
+        ]
+        for verifier in (True, False):
+            home = self.tmp / str(verifier)
+            (home / "SteamLinuxRuntime_4-arm64").mkdir(parents=True)
+            with redirect_stderr(io.StringIO()) as events:
+                rc = seat_swap.launch(
+                    expire if verifier else ["true"], expire, ["false"], home
+                )
+                seat_swap.event("APP-RETURN", rc)
+            self.assertEqual(rc, 124)
+            fields = self.stage_report(self.stage_record(events.getvalue()))
+            self.assertEqual(fields["VERIFY-RETURN"], "124" if verifier else "0")
+            self.assertEqual(fields["ENTRY-RETURN"], "skipped" if verifier else "124")
+            self.assertEqual(fields["SEAT-RETURN"], "skipped")
+            self.assertEqual(fields["APP-RETURN"], "124")
+            self.assertEqual(fields["APPLICATION-RETURN"], "unknown")
+
+    def test_partial_stages(self) -> None:
+        text = (
+            "1.0 APPLICATION-RETURN 124\n2.0 APPLICATION-DRAIN-RETURN 0\n"
+            "3.0 WRAPPER-EXIT unknown: wait timed out\n4.0 INNER-RETURN -9\n"
+            "5.0 SEAT-SKIPPED\n6.0 SEAT-RETURN 0\n"
+        )
+        fields = self.stage_report(self.stage_record(text))
+        self.assertEqual(fields["APPLICATION-RETURN"], "124")
+        self.assertEqual(fields["APPLICATION-DRAIN-RETURN"], "0")
+        self.assertEqual(fields["WRAPPER-EXIT"], "wait-timeout")
+        self.assertEqual(fields["INNER-RETURN"], "-9")
+        self.assertEqual(fields["SEAT-RETURN"], "invalid")
+        for bad in ("124", "0", "256", "PRIVATE_CANARY", "1" * 5000):
+            fields = self.stage_report(
+                self.stage_record(text + "7.0 APPLICATION-RETURN " + bad + "\n")
+            )
+            self.assertEqual(fields["APPLICATION-RETURN"], "invalid")
+            self.assertEqual(fields["APPLICATION-DRAIN-RETURN"], "0")
+        fields = self.stage_report(
+            self.stage_record("1.0 VERIFY-RETURN 0\n2.0 ENTRY-SKIPPED SEAT-SKIPPED\n")
+        )
+        self.assertEqual(fields["ENTRY-RETURN"], "invalid")
+        for bad in (
+            "1.0 ENTRY-RETURN 12",
+            "1.0 ENTRY-RETURN 256\n",
+            "1.0 ENTRY-RETURN 0 PRIVATE_CANARY\n",
+            "1.0 VERIFY-RETURN 124\n2.0 ENTRY-RETURN 0\n",
+        ):
+            self.assertEqual(
+                self.stage_report(self.stage_record(bad))["ENTRY-RETURN"], "invalid"
+            )
+
+    def test_stage_transport(self) -> None:
+        row = self.stage_record("".join(f"1.0 {name} 0\n" for name in evidence.RETURNS))
+        self.assertEqual(set(self.stage_report(row).values()), {"0"})
+        for bad in (
+            row[:-2],
+            row.replace(b" 0", b" T", 1),
+            row.replace(b" 0", b" 256", 1),
+            row.replace(b" 0", b" PRIVATE_CANARY", 1),
+            row + b"x" * 200,
+        ):
+            self.assertEqual(set(self.stage_report(bad).values()), {"invalid"})
+        self.assertEqual(set(self.stage_report(row, row).values()), {"invalid"})
+        self.assertEqual(set(self.stage_report().values()), {"unknown"})
+
     def test_closed_diagnostics(self) -> None:
         valid = "1.0 first 0 window b'42' match True changed -1 duplicate False"
         for bad in (valid, valid + " PRIVATE_CANARY", valid + "x" * 600):
@@ -619,6 +710,7 @@ class Comparison(unittest.TestCase):
             self.assertEqual(
                 report.getvalue().splitlines(),
                 [
+                    *(f"stage {key} unknown" for key in evidence.RETURNS),
                     "detail samples unknown",
                     "detail wine zero unknown",
                     "detail steamvr failed",

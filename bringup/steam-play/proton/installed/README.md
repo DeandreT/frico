@@ -188,6 +188,14 @@ UUID, clean state, no recovery, original journal, read-only e2fsck and distinct
 single-link receipts and acknowledgments. Any missing proof remains a failure.
 Retain only sanitized aggregates. Never reuse a state or replay a failed arm.
 
+The host prints one `stage` line per `RETURNS` field. A signed process
+return is the value observed at that boundary. Several stages can propagate
+the same code, including 124. `skipped` requires an explicit entry or seat
+skip; `wait-timeout` is the wrapper's explicit wait expiry. `unknown` means
+no result was observed. Malformed, duplicate or conflicting records are
+`invalid`. A damaged or repeated serial summary invalidates the whole set.
+These diagnostics do not change application, observer or shell status.
+
 The host reports `detail samples` in phase order (A then B), three attempts
 per phase, each in window, pixmap, full-composition order. `M` means pixel
 match, `D` mismatch, `U` unavailable and `?` missing or ambiguous. Pixel
