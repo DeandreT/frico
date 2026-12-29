@@ -38,8 +38,10 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 [tool.ruff.per-file-target-version]
 # Single source of truth for per-file Python floors above the py310 default,
 # plus explicit py310 registrations for every installed src/frico module.
+"bringup/client-lifetime/**/*.py" = "py311"
 "bringup/controller-models/**/*.py" = "py311"
 "bringup/full/**/*.py" = "py312"
+"bringup/handback-timing/**/*.py" = "py312"
 "bringup/install/**/*.py" = "py312"
 "bringup/image/**/*.py" = "py312"
 "bringup/kernel/**/*.py" = "py312"
@@ -110,6 +112,10 @@ roots = ["board", "board/tests", "src"]
 include = ["bringup/audio/**/*.py"]
 roots = ["bringup/audio"]
 
+[tool.frico.python-quality.groups.bringup-client-lifetime]
+include = ["bringup/client-lifetime/**/*.py"]
+roots = ["bringup/client-lifetime"]
+
 [tool.frico.python-quality.groups.bringup-controller-models]
 include = ["bringup/controller-models/**/*.py"]
 roots = ["bringup/controller-models"]
@@ -121,6 +127,10 @@ roots = ["bringup/firmware", "src", "native/src", "target/src", "system/src"]
 [tool.frico.python-quality.groups.bringup-full]
 include = ["bringup/full/**/*.py"]
 roots = ["bringup/full", "bringup/root-status", "bringup/ufs", "vm", "native/src", "board", "system/src", "src"]
+
+[tool.frico.python-quality.groups.bringup-handback-timing]
+include = ["bringup/handback-timing/**/*.py"]
+roots = ["bringup/handback-timing"]
 
 [tool.frico.python-quality.groups.bringup-image]
 include = ["bringup/image/**/*.py"]
@@ -145,6 +155,10 @@ roots = ["bringup/root-status", "bringup/full"]
 [tool.frico.python-quality.groups.bringup-proton]
 include = ["bringup/steam-play/proton/**/*.py"]
 roots = ["bringup/steam-play/proton"]
+
+[tool.frico.python-quality.groups.bringup-seat-keys]
+include = ["bringup/seat-keys/**/*.py"]
+roots = ["bringup/seat-keys", "bringup/init"]
 
 [tool.frico.python-quality.groups.bringup-steam-repair]
 include = ["bringup/steam-repair/*.py"]
