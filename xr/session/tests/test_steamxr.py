@@ -158,6 +158,21 @@ class SteamXR(unittest.TestCase):
         home.write_text("{}")
         self.check("alternate_runtime_selected", config_dirs="relative")
 
+    def test_xdg_directory_suffixes_preserve_priority(self) -> None:
+        home = self.upper / "empty/openxr/1/active_runtime.json"
+        home.parent.mkdir(parents=True)
+        home.symlink_to("/" + xr.MANIFEST)
+        for suffix in ("/", "/."):
+            for config, dirs, tier in (
+                ("/empty" + suffix, "relative", "xdg_home"),
+                ("/absent/.", f"/empty{suffix}:relative", "xdg_dirs"),
+            ):
+                report = xr.inspect(
+                    self.base, [self.upper], config_home=config, config_dirs=dirs
+                )
+                self.assertTrue(report["passed"], report)
+                self.assertEqual(report["selection"], tier)
+
     def test_missing_leaf_under_directory_alias(self) -> None:
         alias = self.upper / "empty/openxr/1"
         alias.parent.mkdir(parents=True)

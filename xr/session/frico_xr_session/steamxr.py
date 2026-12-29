@@ -114,11 +114,11 @@ def _library(data: bytes) -> str:
     return path if path.startswith("/") else f"opt/steamvr/{path}"
 
 
-def _safe(path: str) -> bool:
+def _safe(path: str, *, is_dir: bool = False) -> bool:
     return bool(
         path
         and path == path.strip()
-        and not path.endswith(("/", "/."))
+        and (is_dir or not path.endswith(("/", "/.")))
         and ".." not in path.split("/")
         and not set("\\\0\r\n").intersection(path)
     )
@@ -266,7 +266,7 @@ def inspect(
                 *(("xdg_dirs", d) for d in dirs if d),
                 ("system", "/etc"),
             ]:
-                if not directory.startswith("/") or not _safe(directory):
+                if not directory.startswith("/") or not _safe(directory, is_dir=True):
                     return finish("unsupported_config_directory")
                 for suffix in (".aarch64", ""):
                     path = f"{directory}/openxr/1/active_runtime{suffix}.json"
