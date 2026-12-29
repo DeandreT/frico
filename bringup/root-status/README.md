@@ -263,6 +263,9 @@ Observe the next boot separately. A timeout or disconnect is inconclusive.
 
 ### Bootloader return for a full-root trial
 
+The [late failure diagnostic](late_trial/README.md) is a separate opt-in
+for a pair of temporary installed boots. Return works without it.
+
 **A normal reboot can select the trial again** if it occupies the ordinary
 boot partition. Builds without trial opt-in support only normal reboot.
 The [physical RAM trial](../../docs/pico4-stock-restore.md#ram-startup-and-interrupted-root-transfer)

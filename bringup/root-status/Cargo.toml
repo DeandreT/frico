@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [features]
+return-diagnostic = []
 display-test = []
 psi = []
 interface-progress = ["psi"]

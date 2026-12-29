@@ -1,0 +1,14 @@
+[Unit]
+Description=Optional trial return diagnostic
+DefaultDependencies=no
+IgnoreOnIsolate=yes
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB /usr/lib/frico/late/observe.py
+UMask=0077
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=yes
+RuntimeMaxSec=1h
+TimeoutStopSec=1s

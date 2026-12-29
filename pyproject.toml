@@ -50,6 +50,8 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/root-status/client.py" = "py311"
 "bringup/root-status/test_client.py" = "py311"
 "bringup/root-status/test_persistence.py" = "py311"
+"bringup/root-status/late_trial/**/*.py" = "py311"
+"bringup/root-status/tests/crash-association/two_start.py" = "py311"
 "bringup/steam-play/native-wsi/displayless.py" = "py311"
 "bringup/steam-play/native-wsi/seat.py" = "py311"
 "bringup/steam-play/proton/installed/placement.py" = "py311"
@@ -175,8 +177,12 @@ include = ["bringup/radios/**/*.py"]
 roots = ["bringup/radios/fixture/caller"]
 
 [tool.frico.python-quality.groups.bringup-root-status]
-include = ["bringup/root-status/**/*.py"]
-roots = ["bringup/root-status", "bringup/full"]
+include = ["bringup/root-status/*.py", "bringup/root-status/tests/**/*.py"]
+roots = ["bringup/root-status", "bringup/full", "bringup/root-status/late_trial"]
+
+[tool.frico.python-quality.groups.bringup-late-trial]
+include = ["bringup/root-status/late_trial/**/*.py"]
+roots = ["bringup/root-status", "bringup/full", "bringup/root-status/late_trial", "bringup/root-status/tests/crash-association"]
 
 [tool.frico.python-quality.groups.bringup-native-wsi]
 include = ["bringup/steam-play/native-wsi/**/*.py"]
