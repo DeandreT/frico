@@ -1,4 +1,4 @@
-# Stationary optical acquisition with one following packet
+# Stationary optical acquisition after an isolated code primer
 
 Use an isolated private directory with the exact combined `driver_monado.so`,
 `Image`, `frame/usr/lib` from the verified Frame closure, the two pinned
@@ -10,18 +10,41 @@ Eigen, cJSON, LLVM objcopy, cpio and AArch64 user and system QEMU.
 
 ```bash
 bash xr/driver/tests/frame_optical.sh "$WORK" build
+bash xr/driver/tests/frame_optical.sh "$WORK" preflight
 bash xr/driver/tests/frame_optical.sh "$WORK" run
 ```
 
 The first stage verifies the plugin, libraries, kernel and archives. It
 applies the same combined source deltas as the plugin build and checks
 all CTrack files before compiling the host observer and native replay.
-The second runs rejection controls and a single diskless guest. The
+Preflight runs rejection controls and the actual fork and tracker path
+under AArch64 user emulation without starting a provider. A successful
+preflight permits a single diskless guest. The
 load-only child and the provider child have separate loader inventories.
 The latter checks direct and forwarded prediction, including a nonzero
 startup term, before provider initialization. No loader binding trace
 is enabled; ignore the inherited debug-log counters for opens and bindings.
 Use the complete maps and loader snapshots for residency.
+
+The activated case forks while single-threaded, after resolving the
+plugin symbols and before opening the measured streams, creating the
+provider or scheduling the epoch. Only the disposable child constructs
+the primer tracker. It opens its own files and submits eleven synthetic
+packet pairs and one stationary exposure without wall-clock pacing.
+Require both acquisition candidates, a solved publication through the
+same `process_frame` target, worker join, destruction and clean child exit.
+The parent checks its untouched counters and clock, then creates the
+provider normally. Require empty initial Runner statistics and unstamped,
+unplaced initial lookups for both hands. The child cannot write back
+private solver or publication state across `fork`. Shared code pages,
+allocator effects in the system and emulator translation retention are
+not individually timed. A faster first solve alone cannot establish cache
+retention. Compare its completion and publication with the actual set 2
+submission interval and later solves; retain all startup sets.
+
+During record export, ordinary kernel diagnostics stay in the kernel
+ring. Restore the console level before shutdown. Reject interleaved
+diagnostics or damaged records inside the observer markers.
 
 The provider gets a synthetic head, synthetic camera calibration and
 stationary projections. Every 4 ms a packet carries left counter `n` at
@@ -40,6 +63,13 @@ schedule. `TAIL` reports its two decoded samples separately. Both must
 arrive in order at the next 4 ms step. A lookup selecting either sample
 cannot contribute to acquisition, callback coverage or accuracy.
 The camera inputs, worker policy and scoring windows stay fixed.
+
+Check the emitted `RADIO` ticks against the epoch and 76,800-tick step
+independently of the exact 4,000,000 ns decoded step. Subtract the
+integer QTimer conversion from each decoded packet. For LED frames,
+add back 376,173 ns of exposure correction before subtracting the
+converted `SOF` stamp. The latter residual reflects the four-slot mean.
+Neither series records the calibration brackets or reason for a refresh.
 
 `CAM` brackets each call into Runner and the subsequent statistics read.
 `WORK` records the matching synthetic head request on the solving thread,

@@ -9,10 +9,10 @@ w=$(realpath "${1:?verified private inputs}")
 export TMPDIR="$w" ZIG_GLOBAL_CACHE_DIR="$w/zig" ZIG_LOCAL_CACHE_DIR="$w/local"
 export PYTHONPATH="$here:$repo/xr/driver:$repo/system/src:$repo/src:$repo/vm"
 cd "$w"
-if [[ ${2:-} == run ]]; then
+if [[ ${2:-} == run || ${2:-} == preflight ]]; then
     cd optical
     test -f built
-    bash fixture/tests/guest.sh "$w/Image" "$w/models" "$here/frame_optical_score.py"
+    bash fixture/tests/guest.sh "$w/Image" "$w/models" "$here/frame_optical_score.py" "$2"
     exit
 fi
 [[ ${2:-} == build ]]
@@ -33,6 +33,7 @@ git -C "$repo" archive "$host:xr/driver" src/frico_openvr_lifecycle.cpp \
 git -C "$repo" show "$old:xr/driver/tests/pico_sensors.c" >fixture/pico_sensors.c
 patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_optical.patch"
 patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_tail.patch"
+patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_primer.patch"
 python3 -B - <<'PY'
 from pathlib import Path
 import hashlib

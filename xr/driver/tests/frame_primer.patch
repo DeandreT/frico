@@ -1,0 +1,165 @@
+--- a/driver_unload.cpp
++++ b/driver_unload.cpp
+@@ -89,0 +90 @@
++void isolated_primer(void *, bool);
+@@ -128,0 +130,4 @@
++        bind_observer(plugin);
++        assert(tasks()==1 && !provider && access("start.tick",F_OK)!=0);
++        isolated_primer(plugin,true);
++        assert(tasks()==1 && !provider && access("start.tick",F_OK)!=0);
+@@ -130 +134,0 @@
+-        bind_observer(plugin);
+@@ -202,0 +207,9 @@
++    if (argc==2 && !strcmp(argv[1],"primer-only") && getpid()!=1) {
++        setbuf(stdout,nullptr);
++        assert(!setenv("PICO4_CTRACK","1",1));
++        void *plugin=dlopen("./driver_monado.so",RTLD_NOW|RTLD_LOCAL);
++        assert(plugin);
++        bind_observer(plugin);
++        isolated_primer(plugin,false);
++        return dlclose(plugin);
++    }
+@@ -209,0 +223,7 @@
++    // Keep kernel diagnostics in the ring while emitting fixed records.
++    auto level=[](const char *v) {
++        int fd=open("/proc/sys/kernel/printk",O_WRONLY);
++        assert(fd>=0 && write(fd,v,2)==2 && !close(fd));
++    };
++    level("1\n");
++    puts("BEGIN OBSERVER");
+@@ -228,0 +249,2 @@
++    puts("END OBSERVER");
++    level("5\n");
+--- a/guest.sh
++++ b/guest.sh
+@@ -10,0 +11 @@
++if [[ $4 == preflight ]]; then
+@@ -18,0 +20,5 @@
++(cd tree && timeout 45 qemu-aarch64 ./lib/ld-linux-aarch64.so.1 --library-path ./lib ./init primer-only)
++touch isolated
++exit 0
++fi
++[[ $4 == run && -f isolated ]]
+--- a/observe.cpp
++++ b/observe.cpp
+@@ -14,0 +15,2 @@
++#include <sys/wait.h>
++#include <semaphore.h>
+@@ -52,0 +55,3 @@
++static bool priming;
++static sem_t published;
++static void check_empty(const void *);
+@@ -56,0 +62 @@
++    if (first) check_empty(p);
+@@ -75,0 +82,6 @@
++static void check_empty(const void *p) {
++    auto s = stats(p);
++    assert(!s.frame_sets && !s.solved && !s.dropped && !s.imu_timeouts && !s.no_head);
++    for (int h : {0,1})
++        assert(!s.imu_samples[h] && !s.last[h].tracked_after && !s.last[h].has_body);
++}
+@@ -98,0 +111 @@
++    if (priming) return submit(self,h,s);
+@@ -110,0 +124 @@
++    if (priming) return expose(self,ns,v);
+@@ -141,0 +156 @@
++    if (priming) assert(!sem_post(&published));
+@@ -314,0 +330,81 @@
++// Only the fork child creates a tracker. No shared memory, sensor handles,
++// callback trace, provider factory, live clock calibration or measurement epoch.
++static bool primer_head(void *, long ns, xrt_pose *p) {
++    xrt_space_relation rel{};
++    assert(pico4_slam_get_head_pose(nullptr,ns,&rel));
++    *p = rel.pose;
++    return true;
++}
++static void prime(void *plugin) {
++    priming = true;
++    assert(!sem_init(&published,0,0));
++    auto create = (decltype(&pico4_ctrack_create))dlsym(plugin,"pico4_ctrack_create");
++    auto stop = (decltype(&pico4_ctrack_stop))dlsym(plugin,"pico4_ctrack_stop");
++    auto destroy = (decltype(&pico4_ctrack_destroy))dlsym(plugin,"pico4_ctrack_destroy");
++    assert(create && stop && destroy && dlsym(plugin,PROCESS)==(void *)process);
++    auto t = create("usr/share/qcom/pico4/calibration",primer_head,nullptr,U_LOGGING_ERROR);
++    assert(t);
++    FILE *imu = fopen("imu","rb"), *led = fopen("led","rb");
++    int sets;
++    assert(imu && led && fread(&sets,4,1,imu)==1 && sets==25);
++    static uint8_t pixels[4][640*480];
++    const uint8_t *views[4];
++    for (int k : {0,2,1,3}) {
++        memset(pixels[k],4,sizeof pixels[k]);
++        views[k] = pixels[k];
++        unsigned len,v;
++        assert(fread(&len,4,1,led)==1 && len<=4096);
++        while (len--) {
++            assert(fread(&v,4,1,led)==1 && (v>>8)<sizeof pixels[k]);
++            pixels[k][v>>8]=v&255;
++        }
++    }
++    // One independent stationary acquisition. No wall-clock playback.
++    constexpr long base = 2000000000L, stamp = base+36000024;
++    for (int n=0;n<=10;n++) {
++        pico4_blemcu_packet p{};
++        p.imu_count=2;
++        for (int h : {0,1}) {
++            auto &m=p.imu[h];
++            m.device=h+1; m.counter=n+1000*h; m.offset_us=1000-250*h;
++            assert(fread(m.gyro,6,1,imu)==1 && fread(m.accel,6,1,imu)==1 &&
++                   fread(&m.temperature,2,1,imu)==1);
++        }
++        packet(t,&p,base+n*4000000L+1000000);
++    }
++    assert(!fclose(imu) && !fclose(led));
++    frames(t,stamp,views,640);
++    assert(!sem_wait(&published));
++    stop(t);
++    auto st=stats(owner);
++    assert(solved==1 && work[0].stamp==stamp && work[0].head && work[0].publish_end &&
++           st.frame_sets==1 && st.solved==1 && !st.imu_timeouts && !st.dropped && !st.no_head);
++    for (int h : {0,1})
++        assert(st.imu_samples[h]==11 && st.last[h].init && st.last[h].method>=0 &&
++               !st.last[h].tracked_before && !st.last[h].tracked_after);
++    destroy(&t);
++    assert(!t && !sem_destroy(&published));
++}
++extern "C" void isolated_primer(void *plugin, bool in_guest) {
++    auto pristine = [&] {
++        assert(!priming && !owner && !solved && !heads && !count && !completed && !matched &&
++               !images && !packets && !origin && !work[0].stamp && !current && !awaiting &&
++               !head_entry && !pending && !depth && !feeding && !inputs[0][0].sample);
++        assert(dlsym(plugin,PROCESS)==(void *)process);
++    };
++    pristine();
++    auto parent=getpid();
++    auto pid=fork();
++    if (!pid) {
++        alarm(30);
++        assert(getpid()!=parent && getppid()==parent);
++        if (in_guest) assert(!chdir("/"));
++        prime(plugin);
++        _exit(0);
++    }
++    int status;
++    assert(pid>0 && waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
++    pristine();
++    puts("PRIMER isolated=1 acquired_candidates=2 joined=1 pristine=1");
++}
++
+--- a/transport.c
++++ b/transport.c
+@@ -14,0 +15 @@
++static long radio_ticks[251], led_ticks[25], start_tick;
+@@ -68,0 +70,3 @@
++        assert(delivered < 251);
++        radio_ticks[delivered]=v->ticks;
++        if (!delivered) start_tick=start;
+@@ -129,0 +134,4 @@
++    if (led) {
++        if (!slot) led_ticks[pulse/2]=sof;
++        assert(led_ticks[pulse/2]==sof);
++    }
+@@ -161,0 +170,3 @@
++    printf("EPOCH %ld\n",start_tick);
++    for (unsigned i=0;i<delivered;i++) printf("RADIO %u %ld\n",i,radio_ticks[i]);
++    for (int i=0;i<25;i++) printf("SOF %d %ld\n",i,led_ticks[i]);
