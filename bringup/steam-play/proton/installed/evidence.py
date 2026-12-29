@@ -289,6 +289,25 @@ def wine_exits(lines: Iterable[str]) -> dict[str, bool | None]:
     return result
 
 
+MARKERS = (
+    "SEAT-PIXELS-PASS",
+    "SWAP12-CHILD-EXITED",
+    "INNER-COMPLETED True",
+    "BOOTSTRAP-DRAINED",
+    "D3D12-DRAINED",
+)
+GATES = (
+    "within-invocation",
+    "application-zero",
+    *RETURNS,
+    *MARKERS,
+    "renderer-pair",
+    "no-timeout-message",
+    "steam-zero",
+    "swap12-zero",
+)
+
+
 def outcomes(text: str) -> dict[str, int | bool | None]:
     rows = text.splitlines()
     results: dict[str, int | bool | None] = {}
@@ -297,26 +316,59 @@ def outcomes(text: str) -> dict[str, int | bool | None]:
         results[name] = (
             int(codes[0]) if len(codes) == 1 and len(codes[0]) <= 4 else None
         )
-    for tag in (
-        "SEAT-PIXELS-PASS",
-        "SWAP12-CHILD-EXITED",
-        "INNER-COMPLETED True",
-        "BOOTSTRAP-DRAINED",
-        "D3D12-DRAINED",
-    ):
+    for tag in MARKERS:
         results[tag] = sum(row == tag or row.endswith(" " + tag) for row in rows) == 1
     results["renderer"] = rows.count("PACKAGED-VKD3D-PROTON") == 2
     results["timeout"] = "timeout: sending signal" in text
     return results
 
 
-def reported(text: str) -> str:
+def gate_summary(
+    expired: bool,
+    app_rc: int | None,
+    results: Mapping[str, int | bool | None],
+    wine: Mapping[str, bool | None],
+) -> str:
+    """Describe the original predicates independently of short-circuiting."""
+    checks = (
+        not expired,
+        app_rc == 0,
+        *(results[key] == 0 for key in RETURNS),
+        *(results[key] for key in MARKERS),
+        results["renderer"],
+        not results["timeout"],
+        wine["steam"],
+        wine["swap12"],
+    )
+    return "".join("1" if passed else "0" for passed in checks)
+
+
+class Progress:
+    """The check being attempted; only fixed labels cross the console."""
+
+    step = "initial-state"
+
+
+PROGRESS_PATTERN = (
+    rb"initial-state|placement|readiness|environment|launch|collect|parse|"
+    rb"post-state|foreground|graphics|snapshot|identity|helper|"
+    rb"[AB]-ack-(?:missing|duplicate|time)|"
+    rb"[AB]-(?:runtime|seat)-(?:missing|duplicate|time|before-previous|late|adapter)|"
+    rb"receipt-(?:run|alias|[AB]-(?:stat|present|ack))|invocation-timeout|acceptance|passed"
+)
+
+
+def reported(text: str, progress: Progress | None = None) -> str:
     """Check ordering in addition to each reader's own run-tag checks."""
     last_ack = 0
     adapter: str | None = None
+    progress = progress or Progress()
     for phase, (name, ack) in enumerate(STAGES, 1):
+        label = "AB"[phase - 1]
         ends = re.findall(rf"^([\d.]+) ack {ack}$", text, re.MULTILINE)
+        progress.step = label + ("-ack-duplicate" if ends else "-ack-missing")
         require(len(ends) == 1, "missing acknowledgment")
+        progress.step = label + "-ack-time"
         end = float(ends[0])
         for reader in ("runtime", "seat"):
             hits = re.findall(
@@ -325,9 +377,16 @@ def reported(text: str) -> str:
                 text,
                 re.MULTILINE,
             )
-            require(
-                len(hits) == 1 and last_ack <= float(hits[0][0]) < end, "reader order"
-            )
+            prefix = f"{label}-{reader}-"
+            progress.step = prefix + ("duplicate" if hits else "missing")
+            require(len(hits) == 1, "reader order")
+            progress.step = prefix + "time"
+            stamp = float(hits[0][0])
+            progress.step = prefix + "before-previous"
+            require(last_ack <= stamp, "reader order")
+            progress.step = prefix + "late"
+            require(stamp < end, "reader order")
+            progress.step = prefix + "adapter"
             require(adapter in (None, hits[0][1]), "adapter changed")
             adapter = hits[0][1]
         last_ack = end
@@ -335,18 +394,25 @@ def reported(text: str) -> str:
     return adapter
 
 
-def receipts(drive: Path, adapter: str) -> None:
+def receipts(drive: Path, adapter: str, progress: Progress | None = None) -> None:
+    progress = progress or Progress()
+    progress.step = "receipt-run"
     run = record(drive / "seat.run")
     ids = set()
     for phase, (name, ack) in enumerate(STAGES):
+        prefix = "receipt-" + "AB"[phase] + "-"
         path = drive / (name + ".present")
+        progress.step = prefix + "stat"
         ids.add(path.stat().st_ino)
+        progress.step = prefix + "present"
         require(
             check_present(drive, phase, run, adapter.encode(), "readback")
             == adapter.encode(),
             "receipt mismatch",
         )
+        progress.step = prefix + "ack"
         require(record(drive / ack) == b"", "acknowledgment")
+    progress.step = "receipt-alias"
     require(len(ids) == 2, "receipt alias")
 
 

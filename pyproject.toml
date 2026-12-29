@@ -56,6 +56,7 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/steam-play/native-wsi/seat.py" = "py311"
 "bringup/steam-play/proton/installed/placement.py" = "py311"
 "bringup/steam-play/proton/installed/test_comparison.py" = "py311"
+"bringup/steam-play/proton/installed/test_diagnostics.py" = "py311"
 "bringup/steam-play/proton/test_seat_composition.py" = "py311"
 "bringup/steam-repair/check.py" = "py311"
 "bringup/steam-repair/stage.py" = "py311"
