@@ -41,7 +41,7 @@ MARKS = {
 FAILURES = {
     text: tag
     for text, tag in MARKS.items()
-    if tag in {"service-failed", "poweroff", "panic", "oom", "overflow"}
+    if tag in {"service-failed", "poweroff", "panic", "oom", "overflow", "left"}
 }
 
 

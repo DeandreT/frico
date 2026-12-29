@@ -65,8 +65,10 @@ class Console:
                 stamp = self.elapsed()
                 window = tail + line
                 for text, tag in list(pending.items()):
-                    if text in window:
-                        del pending[text]
+                    if text in window[max(0, len(tail) - len(text) + 1) :]:
+                        # A busy loop before detach is allowed. A later one is not.
+                        if tag != "left":
+                            del pending[text]
                         self.first.setdefault(tag, stamp)
                         reject(tag)
                 complete = line.endswith(b"\n")

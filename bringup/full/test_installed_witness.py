@@ -121,6 +121,34 @@ class InstalledWitness(unittest.TestCase):
             if len(data) > 4096 or end == "partial":
                 self.assertFalse(rows)
 
+    def test_loop_warning_order(self) -> None:
+        warning = b"Not all loop devices detached"
+        early = warning + b"\nAll loop devices detached.\nRestarting system\n"
+        for late in (
+            b"",
+            warning + b"\n",
+            warning,
+            b"x" * 9000 + warning + b" All loop devices detached.\n",
+            b"x" * 4091 + warning + b"\n",
+            b"x" * 8187 + warning,
+        ):
+            marks = ["home", "bind"]
+
+            def consume(line: bytes, marks: list[str] = marks) -> None:
+                tag = release.marker(line, IDENTITY)
+                if tag and tag not in release.FAILURES.values():
+                    marks.append(tag)
+
+            console = witness.Console(lambda: 1.0)
+            console.read(BytesIO(early + late), consume, release.FAILURES, marks.append)
+            self.assertEqual(
+                marks[2:], ["left", "detach", "reboot"] + (["left"] if late else [])
+            )
+            self.assertEqual(
+                witness.handback_errors(marks, [RESET], 0),
+                ["loop-order"] if late else [],
+            )
+
     def test_original_journal_is_independent(self) -> None:
         sb = bytearray(1024)
         struct.pack_into("<I", sb, 224, 8)
