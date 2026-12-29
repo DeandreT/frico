@@ -51,7 +51,7 @@ class Package(unittest.TestCase):
         for name, digest in {
             "station-functions": "283ad140906ab16dd708598fbd9b082f11e9213160a8bb59d79e24792030e4ec",
             "observe-station": "195c3a957fe3e634aeda94cf47c39a73fbae0cafd91f1b48c1740b5dc5abeb7c",
-            "station-timeline": "b82fd1703ed1b703c7ad1317dba6686521276fca5b236f332a6a9b5f870f7882",
+            "station-timeline": "0cf8020f31d3bfbbfd73b26cbbec31123fb9f63ef0592e97a91048cf4bfffcaf",
         }.items():
             self.assertEqual(
                 hashlib.sha256((package / name).read_bytes()).hexdigest(), digest

@@ -122,23 +122,33 @@ budget, including on failure. If that budget expires terminate the owned
 timeout process group and mark incomplete. Preserve independent handback.
 Require exit zero and a final `closed` record; report any gaps even then.
 
-- Each connection subscribes to the two units' systemd jobs, selected
+- Each connection subscribes to NetworkManager, iwd and wpa_supplicant jobs, selected
   name changes and NM device state signals. All method calls disable
   activation. Only the selected NM owner and station object count. A false
   `station_watch` leaves the original station samples as the only state
   evidence. Removal of the selected device invalidates its object path
-  even if the NM owner stays the same. It consumes the same bounded
-  reconnect budget as an NM or systemd owner change. Each new baseline
-  looks up `wlan0` once. A `gap` breaks continuity even if the bus
-  generation repeats.
+  even if the NM owner stays the same. Device removal and NM ownership
+  changes emit a station-scoped `gap`. The original timeline verdict
+  remains incomplete. Keep the service subscription and pending jobs;
+  retry `wlan0` on idle after a change, then at most once per 20 s
+  while unbound. A successful lookup cannot fill the gap. A systemd
+  owner change or transport failure still breaks the service stream
+  even if the bus generation repeats.
   A changed bus generation means a different bus instance. Never join job
   pairs across connections. `JobRemoved` gives a result, not the requester
   or job type. `paired` means a corresponding `JobNew` was seen.
+  For a selected `JobNew`, `received_ns` precedes a non-activating
+  read of that exact systemd job's `JobType` (200 ms maximum; requires
+  `sd_bus_message_enter_container`). `seen_ns` includes that lookup.
+  A vanished job, timeout, unrecognized type or EOF drain leaves the
+  operation unknown. `new_received_ns` links a result within one stream.
+  A job may change or merge; its sampled type does not identify a caller.
 - `seen_ns` is guest monotonic **receipt** time, including any queue delay.
   Station events give `[old, new, reason]`. Order received on one connection
   cannot establish cause across senders. Use the original sample bounds
   above; a timeout or overlapping intervals cannot order changes.
-- One bounded manager read covers both units every 20 s, also after events
+- One bounded manager read covers those three units and the system
+  SteamOS Manager every 20 s, also after events
   (coalesced for 2 s). `start_ns` through `unit_end_ns` brackets that read.
   Compare systemd monotonic `start_us` and `exit_us` after converting units.
   `process` tracks a run-local main PID/start-time pair. `none` means the
@@ -150,6 +160,14 @@ Require exit zero and a final `closed` record; report any gaps even then.
 - `no-class`, `no-wlan` and `read-error` are distinct from readable sorted
   WLAN block pairs. Compare the original NM switches separately. Presence
   of the Valve backend override does not identify an active backend.
+  `override` reports only the stock two-section `99-valve-wifi-backend.conf`
+  form (powersave 0–3, backend iwd or wpa_supplicant). A local metadata
+  generation can distinguish equal-value rewrites, but metadata changes
+  alone can advance it and multiple writes can fall between reads.
+  Compare repeated NM stop/start pairs and opposite-daemon stops with
+  reload jobs and powersave changes. Even identical sequences can come
+  from independent service operations. Requests, requester, installation
+  and effective backend remain unknown without direct evidence.
   Differences in guest-wide OOM kills or memory PSI full-stall microseconds
   supply pressure context only. Neither identifies a victim.
 - Allow at most three connection attempts. Count events and snapshots
