@@ -7,7 +7,7 @@ stages, set their variables directly and skip their creation commands.
 
 ## Base and driver
 
-- `ROOT` is the original Steam Frame Btrfs filesystem. `FRAME_ROOT` is the
+- `ROOT` defaults to the original Steam Frame Btrfs filesystem. `FRAME_ROOT` is the
   matching restored directory for reading packaged files. Only `ROOT` goes
   into the stream or persistent volume. Leave the client archive in place;
   SteamOS creates the user home and owns first-run setup.
@@ -43,6 +43,22 @@ PYTHONPATH="xr/session:$PYTHONPATH" python3 -m frico_xr_session.frame_overlay \
 REPAIR="$WORK/steam-repair"
 python3 -IB bringup/steam-repair/stage.py --base-root "$FRAME_ROOT" --output "$REPAIR"
 ```
+
+For the reviewed Frame recovery image only, replace the `frame_overlay`
+command above with this one to apply the PICO Steam client settings from
+first startup. Use a fresh `SESSION` and pack it as usual.
+
+```bash
+PYTHONPATH="xr/session:$PYTHONPATH" python3 -m frico_xr_session.frame_overlay \
+  --base-root "$FRAME_ROOT" --pico-overlay "$BUNDLE/target/overlay" \
+  --output "$SESSION" --frame-recovery-steam-client-env
+```
+
+This requests the `0xf0` launcher and desktop app masks, volume handling,
+Zink and Vulkan CEF while retaining `-skipinitialbootstrap`. Omit the flag
+for stock Steam settings and for software-CEF guests. See the
+[login layer](../../xr/session/README.md#physical-steam-frame-login-layer)
+for precedence and limits.
 
 ## Firmware, calibration and services
 
@@ -81,6 +97,13 @@ this checkout, including the `ble_mcu` wait. The [tracking layer](../tracking/RE
 links to this headset's read-only persist data at boot. Models do not
 replace per-device camera and sensor calibration.
 
+## Optional PICO selection without Frame CV
+
+For the reviewed recovery image, [prepare a private selected root](CV.md)
+before defining `common`. Keep the original `FRAME_ROOT` for reading the
+packaged inputs above. Use the selected `ROOT` for **both** packing and
+streaming or provisioning. Skip this option for the original Frame image.
+
 ## Shared pack arguments
 
 ```bash
@@ -95,6 +118,9 @@ common=(
   --overlay bringup/audio/overlay --overlay "$RADIOS"
 )
 ```
+
+For the verified selection only, append `common+=(--cv-kernel "$CV_KERNEL")`.
+This checks the actual filesystem and masks the omitted Frame DSP manager.
 
 Both home profiles use [restartable Steam repair](../steam-repair/README.md).
 The packer merges these trees above the board, which sits above Frame.
@@ -140,7 +166,9 @@ Keep the board links, `pico4-vio.json`, Frame driver and providers unchanged.
   compressed home in both storage cases.
 
 Neither command includes guest display adapters, test services or a remote
-operator. For a separate temporary trial, explicitly add the
+operator. For a [temporary installed trial](INSTALLED-TRIAL.md), use the
+matching guarded repack and trial loader. The ordinary persistent loader
+does not create an ACM gadget. For a separate **streamed** trial, add the
 [ACM status and reboot service](../root-status/README.md) to that pack
 command only. Its optional station helper enables pairing, the graphics
 helper enables a Turnip probe, and `trial.conf` enables bootloader return

@@ -12,14 +12,27 @@ import uuid
 
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 from installed_guest import require
-from interrupted_guest import MIB, PAGE, SIZE, boot, changes, disks, image, verdict
+from interrupted_guest import (
+    MIB,
+    PAGE,
+    SHORT,
+    SIZE,
+    boot,
+    changes,
+    disks,
+    image,
+    verdict,
+)
 from lun_guest import ROLES
+from state_spec import StateSpec, parse
+from storage import verity_digest
 
 NORMAL = b"G" * PAGE
 ARMED = b"X" * PAGE
 REPLAY = b"J" * PAGE
 STOP = "phoenix-root: stopped: generated return excluded"
 PREFIX_LAYOUT = b"generated-prefix-v1 67108864 67104768 4096\n"
+ADMITTED = "FRICO_STATE_V2 guard verified"
 
 
 def pending(root: Path, clean: bytes, target: int, journal: set[int]) -> bytes:
@@ -46,8 +59,8 @@ def pending(root: Path, clean: bytes, target: int, journal: set[int]) -> bytes:
     return dirty
 
 
-def excluded(console: str) -> bool:
-    early, _, late = console.partition(STOP)
+def excluded(console: str, stop: str = STOP) -> bool:
+    early, _, late = console.partition(stop)
     return (
         "Run /guest-start as init process" in early
         and len(set(re.findall(r"\b(sd[a-z]): \1[1]\b", early))) == len(ROLES)
@@ -55,12 +68,61 @@ def excluded(console: str) -> bool:
         and "Power down" in late
         and "EXT4-fs (" not in console
         and "generated guard admitted" not in console
+        and ADMITTED not in console
+    )
+
+
+def measured(root: Path, kernel: Path, clean: bytes, base: Path) -> None:
+    # Match the real length of the generated witness. The missing /system
+    # stops PID 1 after measurement, without an orderly filesystem shutdown.
+    spec = StateSpec(
+        clean[1128:1144].hex(), verity_digest(root / "seed/frame.btrfs"), SIZE
+    )
+    entries = [
+        CpioEntry("state.spec", stat.S_IFREG | 0o400, spec.encode()),
+        CpioEntry(
+            "root.spec",
+            stat.S_IFREG | 0o400,
+            f"btrfs\n{SHORT}\n{'0' * 64}\n5\n".encode(),
+        ),
+    ]
+    init = root / "measure.gz"
+    init.write_bytes(
+        base.read_bytes() + gzip.compress(encode_cpio_newc(entries), mtime=0)
+    )
+    paths = disks(root, clean + NORMAL)
+    before = [p.read_bytes() for p in paths]
+    print("enable", flush=True)
+    require(boot(root, kernel, paths, init), "measurement shutdown")
+    log = (root / "console").read_text(errors="replace")
+    for line in log.splitlines():
+        if ADMITTED in line or "phoenix-root:" in line:
+            print(line)
+    after = [p.read_bytes() for p in paths]
+    require(
+        0
+        <= log.find(ADMITTED)
+        < log.find("mounted filesystem")
+        < log.find("building first-boot verity tree")
+        < log.find("persistent Frame root measured")
+        < log.find('phoenix-root: stopped: mount "/system"')
+        and before[1:] == after[1:]
+        and before[0][:MIB] == after[0][:MIB]
+        and before[0][MIB + SIZE - PAGE :] == after[0][MIB + SIZE - PAGE :],
+        "measurement or detached guard failure",
     )
 
 
 def exercise(
-    root: Path, kernel: Path, original: Path, variant: Path, *, prefix: bool = False
+    root: Path,
+    kernel: Path,
+    original: Path,
+    variant: Path | None,
+    *,
+    prefix: bool = False,
 ) -> None:
+    candidate = variant is None
+    prefix = prefix or candidate
     offset = SIZE - PAGE if prefix else SIZE
     clean, journal, body, allocated = image(root, kernel, original, fs_bytes=offset)
     require(
@@ -75,13 +137,21 @@ def exercise(
     guarded = root / "guarded.gz"
     # The baseline keeps the legacy spec. Only the prefix variant gets
     # the mandatory third line; both use the same UUID and measurement.
-    entries = [CpioEntry("init", stat.S_IFREG | 0o755, variant.read_bytes())]
+    entries = (
+        []
+        if variant is None
+        else [CpioEntry("init", stat.S_IFREG | 0o755, variant.read_bytes())]
+    )
     if prefix:
+        legacy = (root / "fixture.spec").read_bytes()
+        state_spec = parse(legacy)
         entries.append(
             CpioEntry(
                 "state.spec",
                 stat.S_IFREG | 0o400,
-                (root / "fixture.spec").read_bytes() + PREFIX_LAYOUT,
+                StateSpec(state_spec.identity, state_spec.measurement, SIZE).encode()
+                if candidate
+                else legacy + PREFIX_LAYOUT,
             )
         )
     guarded.write_bytes(
@@ -100,13 +170,22 @@ def exercise(
     torn = captured[:512] + dirty[512:]
     displaced = captured[: 2 * PAGE] + dirty[2 * PAGE :]
     outcomes = []
-    for name, initrd, state, unit, expected in (
+    cases = [
         ("ordinary-dirty", guarded, dirty, NORMAL, "replay"),
         ("partial-arm", guarded, dirty, ARMED[:512] + NORMAL[512:], "exclude"),
         ("torn-baseline", base, torn, ARMED, "replay"),
         ("torn-guarded", guarded, torn, ARMED, "exclude"),
         ("displaced", guarded, displaced, ARMED, "missing"),
-    ):
+    ]
+    if candidate:
+        wrong = dirty[:1028] + (SIZE // PAGE).to_bytes(4, "little") + dirty[1032:]
+        cases.extend(
+            [
+                ("last-byte", guarded, dirty, NORMAL[:-1] + b"?", "exclude"),
+                ("wrong-extent", guarded, wrong, NORMAL, "extent"),
+            ]
+        )
+    for name, initrd, state, unit, expected in cases:
         print(name, flush=True)
         work = root / name
         work.mkdir()
@@ -134,6 +213,7 @@ def exercise(
                     "EXT4-fs",
                     "phoenix-root:",
                     "generated guard",
+                    ADMITTED,
                     "Power down",
                     "panic",
                 )
@@ -155,7 +235,8 @@ def exercise(
             start = MIB + target * PAGE
             ok = (
                 verdict(console, False, identity)
-                and ("generated guard admitted" in console) == (initrd == guarded)
+                and ((ADMITTED if candidate else "generated guard admitted") in console)
+                == (initrd == guarded)
                 and 0
                 <= console.find("recovery complete")
                 < console.find("mounted filesystem")
@@ -165,8 +246,16 @@ def exercise(
                 and not diff["allocated"]
                 and after[0][start : start + PAGE] == REPLAY
             )
-        elif expected == "exclude":
-            ok = excluded(console) and before == after
+        elif expected in ("exclude", "extent"):
+            stop = STOP
+            if candidate:
+                reason = (
+                    "state guard mismatch"
+                    if expected == "exclude"
+                    else "guarded state extent or identity"
+                )
+                stop = "phoenix-root: stopped: " + reason
+            ok = excluded(console, stop) and before == after
         else:
             ok = (
                 verdict(console, True, identity)
@@ -175,12 +264,19 @@ def exercise(
             )
         outcomes.append((name, shutdown and intact and ok))
     require(all(ok for _, ok in outcomes), str(outcomes))
+    if candidate:
+        measured(root, kernel, clean, base)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", action="store_true")
-    for flag in ("work", "kernel", "original", "variant"):
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--variant", type=Path)
+    mode.add_argument(
+        "--candidate", action="store_true", help="use unpatched /init for both formats"
+    )
+    for flag in ("work", "kernel", "original"):
         parser.add_argument("--" + flag, type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:

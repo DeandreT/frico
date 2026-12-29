@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Check guarded trial persistence across two starts
+ConditionPathExists=/run/frico-state.spec
+After=home.mount local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/frico/trial-persistence
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=15s
+RemainAfterExit=yes

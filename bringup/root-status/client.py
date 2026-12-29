@@ -12,7 +12,7 @@ import select
 import termios
 import time
 import tty
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 
 @contextmanager
@@ -62,6 +62,7 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
+    absolute_reply = kind in (b"PSI", b"TRACKING2", b"STOCK", b"XCPU")
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -80,11 +81,16 @@ def _query(
                 if (
                     (strict and not discovery)
                     or kind.startswith(b"PAIR_")
-                    or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D")
+                    or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
-            if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
+                if absolute_reply:
+                    now = time.monotonic()
+            left = min(deadline, retry) - now
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
                 continue
+            if absolute_reply and time.monotonic() >= deadline:
+                break
             data = os.read(fd, 512)
             if not data:
                 raise OSError("Phoenix disconnected")
@@ -124,6 +130,8 @@ def _query(
                             if before_return is not None:
                                 before_return()
                             _send(fd, command + token + b"\n", deadline)
+                        if absolute_reply and time.monotonic() >= deadline:
+                            raise TimeoutError(f"late {kind.decode()} reply")
                         return str(value, "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
@@ -233,6 +241,26 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     for key, bit in zip(flags.split(), bits, strict=True):
         out[key] = {"0": False, "1": True, "?": None}[bit]
     return out
+
+
+PSI_SECONDS = 0.5
+PSI_TOTALS = ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")
+
+
+def psi(fd: int) -> dict[str, int] | None:
+    data = _query(fd, PSI_SECONDS, False, b"PSI", strict=True)
+    if data == "unavailable":
+        return None
+    words = data.split(" ")
+    if len(words) != 7 or not all(
+        re.fullmatch(r"0|[1-9][0-9]{0,19}", w) for w in words
+    ):
+        raise ValueError("invalid PSI fields")
+    values = list(map(int, words))
+    start, end, _, mem, mem_full, io, io_full = values
+    if max(values) >= 2**64 or end < start or mem_full > mem or io_full > io:
+        raise ValueError("inconsistent PSI snapshot")
+    return dict(zip(("start_us", "end_us", *PSI_TOTALS), values, strict=True))
 
 
 def power(
@@ -559,6 +587,31 @@ def startup(fd: int, timeout: float = 4.5) -> dict[str, object]:
     return _startup(_query(fd, timeout, False, b"STARTUP", strict=True))
 
 
+def startup2(fd: int, timeout: float = 4.5) -> dict[str, object]:
+    data = _query(fd, timeout, False, b"STARTUP2", strict=True)
+    legacy, _, token = data.rpartition(" ")
+    report = _startup(legacy)
+    if token in (
+        "busy",
+        "late",
+        "churn",
+        "truncated",
+        "overflow",
+        "mismatch",
+        "denied",
+        "incomplete",
+    ):
+        report["named_shm"] = {"status": token}
+    elif re.fullmatch(r"(0|[1-9][0-9]{0,3})/(0|[1-9][0-9]{0,11})", token):
+        count, blocks = map(int, token.split("/"))
+        if count > 1024 or (count == 0 and blocks):
+            raise ValueError("inconsistent named allocation")
+        report["named_shm"] = {"status": "ok", "count": count, "blocks_512": blocks}
+    else:
+        raise ValueError("invalid named allocation")
+    return report
+
+
 _DRIVER_EVENTS = frozenset(
     [
         "imu-request",
@@ -633,6 +686,285 @@ def tracking(fd: int, previous_ms: int | None = None) -> Tracking:
     return {"sample_ms": sample, "head": head, "tail": tail, "events": events}
 
 
+_LIFE = {
+    "ir": "imu-request",
+    "il": "imu-lost",
+    "ib": "imu-back",
+    "sw": "sensor-worn",
+    "so": "sensor-off",
+    "aw": "adapter-worn",
+    "ao": "adapter-off",
+    "ts": "tracker-start",
+    "pt": "pose-thread",
+    "fsu": "fusion-start",
+    "fg": "stale-correction",
+    "ph": "runaway-hold",
+    "rr": "reset-request",
+    "rt": "test-reset",
+    "ra": "re-anchor",
+    "rf": "reset-failure",
+}
+_CAMERA = {
+    "ex": "exposure-mismatch",
+    "co": "counter-mismatch",
+    "ca": "counter-adopted",
+    "ct": "camera-timeout",
+    "cs": "scene-stall",
+    "sc": "restart-silent-camera",
+    "nc": "restart-incomplete",
+    "nt": "restart-no-tracking-frames",
+    "nf": "restart-no-frames",
+    "ns": "restart-capture-start",
+    "ef": "restart-all-failed",
+    "sl": "restart-sleep",
+    "te": "restart-test",
+    "di": "basalt-imu-drop",
+    "rp": "basalt-frame-replacement",
+}
+
+
+def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
+    """Two fresh tails for [start_ms, sample_ms); tied times have no ordering."""
+    payload = _query(fd, 4.5, False, b"TRACKING2", strict=True)
+    if payload == "unavailable":
+        return {"sample_ms": None, "incomplete": True, "gap": True}
+    fields = payload.split(" ")
+
+    def number(text: str) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,12}", text):
+            raise ValueError("invalid tracking interval number")
+        return int(text)
+
+    def take() -> str:
+        if not fields:
+            raise ValueError("truncated tracking interval")
+        return fields.pop(0)
+
+    start, end = number(take()), number(take())
+    if start >= end or (previous_ms is not None and end <= previous_ms):
+        raise ValueError("invalid tracking interval")
+    gap = start != (previous_ms or 0)
+    result: dict[str, Any] = {
+        "start_ms": start,
+        "sample_ms": end,
+        "baseline": previous_ms is None,
+    }
+    times: set[int] = set()
+    ties = starts = False
+    for key, names in (("lifecycle", _LIFE), ("camera", _CAMERA)):
+        header = take()
+        if header == "unavailable":
+            result[key] = {"coverage": "unavailable"}
+            gap = True
+            continue
+        coverage, size = header.split("/")
+        count = number(size)
+        if (
+            coverage not in ("ok", "limited", "gap")
+            or count > 128
+            or (coverage in ("ok", "limited") and count == 128)
+            or (coverage == "limited" and not start)
+        ):
+            raise ValueError("invalid tracking interval coverage")
+        events = []
+        last = start
+        for _ in range(min(count, 24)):
+            code, stamp = take().split("/")
+            ms = number(stamp)
+            scene = key == "camera" and re.fullmatch("[fm][begn][slu]", code)
+            if (not scene and code not in names) or not last <= ms < end:
+                raise ValueError("invalid tracking interval event")
+            last = ms
+            ties |= ms in times
+            times.add(ms)
+            if scene:
+                starts |= code[0] == "f"
+                events.append(
+                    {
+                        "event": "first-set" if code[0] == "f" else "mailbox-milestone",
+                        "ms": ms,
+                        "at_default_exposure_limit": code[1] in "be",
+                        "at_analog_gain_limit": code[1] in "bg",
+                        "submission_age": {
+                            "s": "below-period",
+                            "l": "at-least-period",
+                            "u": "unknown",
+                        }[code[2]],
+                    }
+                )
+            else:
+                starts |= code in ("ts", "pt", "ir", "fsu")
+                events.append({"event": names[code], "ms": ms})
+        result[key] = {
+            "coverage": coverage,
+            "observed": count,
+            "omitted": count - len(events),
+            "events": events,
+        }
+        gap |= coverage == "gap" or count > len(events)
+    if fields:
+        raise ValueError("extra tracking interval fields")
+    result.update(
+        gap=gap,
+        ties=ties,
+        start_marker=starts,
+        incomplete=any(
+            result[k]["coverage"] == "unavailable" for k in ("lifecycle", "camera")
+        ),
+    )
+    return result
+
+
+def stock_tracking(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
+    """One stock feed observation; age and confidence are independent."""
+    text = _query(fd, 4.5, False, b"STOCK", strict=True)
+    if text == "unavailable":
+        return {"sample_ms": None, "incomplete": True, "gap": True}
+    stamp, *fields = text.split(" ")
+    if not re.fullmatch(r"0|[1-9][0-9]{0,12}", stamp) or (
+        previous_ms is not None and int(stamp) <= previous_ms
+    ):
+        raise ValueError("invalid stock timestamp")
+    unit = "missing inactive skipped starting failed unknown"
+    progress = "advancing stationary unknown"
+    allowed = {
+        "cdsp_unit": unit + " completed",
+        "listener": unit + " running restarting",
+        "daemon": unit + " running restarting",
+        "cdsp": "running offline crashed suspended absent unknown",
+        "feed": "absent invalid initialized unknown",
+        "generation": "waiting baseline same changed replaced reset unknown",
+        "camera": progress,
+        "imu": progress,
+        "poses": progress,
+        "pose_age": "fresh stale absent unknown",
+        "confidence": "zero positive unknown",
+        "heartbeat": "recent old unknown",
+    }
+    result: dict[str, Any] = {"sample_ms": int(stamp)}
+    for (name, values), value in zip(allowed.items(), fields, strict=True):
+        if value not in values.split():
+            raise ValueError("invalid stock observation")
+        result[name] = value
+    generation = result["generation"]
+    same = generation == "same"
+    if (
+        (result["feed"] == "initialized") != (generation != "unknown")
+        or (generation == "unknown" and result["heartbeat"] != "unknown")
+        or any((value != "unknown") != same for value in fields[6:8])
+        or (not same and result["poses"] != "unknown")
+        or (result["poses"] == "unknown" and result["pose_age"] != "unknown")
+        or (result["poses"] == "advancing" and result["pose_age"] == "unknown")
+        or (not same and result["pose_age"] != "unknown")
+        or (result["pose_age"] in ("fresh", "stale"))
+        != (result["confidence"] != "unknown")
+        or (result["pose_age"] == "absent" and result["poses"] == "advancing")
+    ):
+        raise ValueError("inconsistent stock observation")
+    result["gap"] = generation in ("changed", "replaced", "reset", "unknown") or (
+        generation == "baseline" and previous_ms is not None
+    )
+    result["incomplete"] = "unknown" in fields[:5] or result["feed"] == "invalid"
+    return result
+
+
+class PanelEvent(TypedDict):
+    source_us: int
+    received_us: int
+    result: str
+
+
+class PanelSample(TypedDict):
+    before_us: int | None
+    after_us: int | None
+    dsi_enabled: bool | None
+    journal: str
+    latest: dict[str, PanelEvent | None]
+
+
+def panel(fd: int) -> PanelSample:
+    """One independent sample. Never infer an absent event from a missing slot."""
+    data = _query(fd, 4.5, False, b"PANEL", strict=True)
+    fields = data.split(" ")
+    if len(fields) != 8:
+        raise ValueError("invalid panel response")
+    start, end, enabled, coverage = fields[:4]
+
+    def stamp(value: str) -> int:
+        if not re.fullmatch("[1-9][0-9]{0,19}", value) or int(value) >= 2**64:
+            raise ValueError("invalid panel clock")
+        return int(value)
+
+    before = after = None
+    if (start, end) != ("?", "?"):
+        before, after = stamp(start), stamp(end)
+        if before > after:
+            raise ValueError("reversed panel sample")
+    if enabled not in ("0", "1", "?") or coverage not in (
+        "unavailable",
+        "empty",
+        "tail",
+        "limited",
+    ):
+        raise ValueError("invalid panel state")
+    latest: dict[str, PanelEvent | None] = {}
+    for name, token in zip(
+        ("prepare0", "prepare1", "wake0", "wake1"), fields[4:], strict=True
+    ):
+        latest[name] = None
+        if token == "?":
+            continue
+        parts = token.split("/")
+        if len(parts) != 3 or coverage not in ("tail", "limited") or before is None:
+            raise ValueError("invalid panel evidence")
+        source, received = stamp(parts[0]), stamp(parts[1])
+        if not source <= received <= before or not (
+            parts[2] in ("read", "error")
+            or (name.startswith("wake") and parts[2] == "short")
+        ):
+            raise ValueError("invalid panel event")
+        latest[name] = PanelEvent(
+            source_us=source, received_us=received, result=parts[2]
+        )
+    return PanelSample(
+        before_us=before,
+        after_us=after,
+        dsi_enabled=None if enabled == "?" else enabled == "1",
+        journal=coverage,
+        latest=latest,
+    )
+
+
+def intervening_prepare(
+    earlier: PanelSample,
+    later: PanelSample,
+    *,
+    same_boot_clock_error_us: int | None = None,
+) -> tuple[int, ...] | None:
+    """Positive link witnesses only. Require a known common boot and clock bound."""
+    end, start = earlier["after_us"], later["before_us"]
+    margin = same_boot_clock_error_us
+    if (
+        margin is None
+        or margin < 0
+        or end is None
+        or start is None
+        or earlier["dsi_enabled"] is not False
+        or later["dsi_enabled"] is not False
+    ):
+        return None
+    return (
+        tuple(
+            link
+            for link in (0, 1)
+            if (event := later["latest"][f"prepare{link}"]) is not None
+            and end + margin < event["source_us"] < start - margin
+            and event["received_us"] < start
+        )
+        or None
+    )
+
+
 class SteamVR(TypedDict):
     scope: Literal["boot-tail", "unavailable"]
     platform_rejection: bool | None
@@ -642,6 +974,211 @@ class SteamVR(TypedDict):
     direct_failure: bool | None
     hmd_not_found_108: bool | None
     ipc_307: bool | None
+
+
+_PLATFORM = frozenset(
+    [
+        "phoenix",
+        "pico4",
+        "sm8250",
+        "sm8650",
+        "kona-mtp",
+        "kona",
+        "deckard",
+        "virt",
+        "bare8250",
+        "bare8650",
+        "other",
+    ]
+)
+
+
+def persistence(fd: int, timeout: float = 4.5) -> str:
+    """Read the trial's boot-local result without starting a write or a return."""
+    data = _query(fd, timeout, False, b"PERSISTENCE", strict=True)
+    if data not in ("written", "verified", "failed", "unavailable"):
+        raise ValueError("invalid persistence result")
+    return data
+
+
+def volume_metadata(fd: int) -> dict[str, str | int | None]:
+    """One final passive observation; only a stable sample carries counts."""
+    data = _query(fd, 8, False, b"VOLUME", strict=True)
+    if data in ("unavailable", "changed"):
+        return {"main": data}
+    match = re.fullmatch(
+        r"same (missing|0|[1-9][0-9]{0,3}) (missing|0|[1-9][0-9]{0,3})", data
+    )
+    if not match:
+        raise ValueError("invalid volume metadata")
+    up, down = (None if v == "missing" else int(v) for v in match.groups())
+    if (up or 0) + (down or 0) > 4096:
+        raise ValueError("invalid volume metadata")
+    return {
+        "main": "same",
+        "up": "missing" if up is None else "expected",
+        "down": "missing" if down is None else "expected",
+        "up_fds": up,
+        "down_fds": down,
+    }
+
+
+def aborts(fd: int) -> dict[str, int] | None:
+    """One anonymous tail of stock compositor reports. None means query failure."""
+    data = _query(fd, 8, False, b"ABORTS", strict=True)
+    if data == "unavailable":
+        return None
+    names = (
+        "reports",
+        "missing",
+        "truncated",
+        "unusable",
+        "ambiguous",
+        "usable",
+        "abort_chain",
+        "perception",
+    )
+    fields = data.split(" ")
+    invalid = "invalid abort counts"
+    if len(fields) != len(names) or not all(
+        re.fullmatch(r"0|[1-9]|1[0-6]", field) for field in fields
+    ):
+        raise ValueError(invalid)
+    counts = list(map(int, fields))
+    total, _, _, _, ambiguous, usable, chain, perception = counts
+    if (
+        total != sum(counts[1:6])
+        or not perception <= usable <= chain <= usable + ambiguous
+    ):
+        raise ValueError(invalid)
+    return dict(zip(names, counts, strict=True))
+
+
+def xcpu(fd: int) -> dict | None:
+    """One bounded current-boot tail. Only a single verified candidate has details."""
+    data = _query(fd, 8, False, b"XCPU", strict=True)
+    if data == "unavailable":
+        return None
+    invalid = "invalid compositor limits"
+
+    def number(s: str, maximum: int) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,19}", s) or int(s) > maximum:
+            raise ValueError(invalid)
+        return int(s)
+
+    def pair(s: str) -> dict | str:
+        if s in ("absent", "unusable", "ambiguous"):
+            return s
+        values = s.split("/")
+        if len(values) != 2:
+            raise ValueError(invalid)
+        return {
+            key: v if v == "unlimited" else number(v, 2**64 - 2)
+            for key, v in zip(("soft", "hard"), values, strict=True)
+        }
+
+    fields = data.split(" ")
+    if len(fields) not in (2, 5):
+        raise ValueError(invalid)
+    total = number(fields[0], 8)
+    verified = number(fields[1], total)
+    if (total == verified == 1) != (len(fields) == 5):
+        raise ValueError(invalid)
+    result = {
+        "coverage": "capped" if total == 8 else "tail",
+        "candidates": total,
+        "verified": verified,
+        "unverified": total - verified,
+        "selection": "none" if total == 0 else "ambiguous",
+    }
+    if len(fields) == 5:
+        result.update(
+            selection="single",
+            reported_us=None
+            if fields[2] == "unknown"
+            else number(fields[2], 2**64 - 1),
+            cpu_seconds=pair(fields[3]),
+            rt_us=pair(fields[4]),
+        )
+    return result
+
+
+def platform(fd: int) -> dict[str, Any]:
+    """Independent responder views and bounded service stdout endpoints."""
+    fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
+    invalid = "invalid platform evidence"
+    if len(fields) != 11:
+        raise ValueError(invalid)
+
+    def tree(compatible: str, model: str) -> dict[str, Any]:
+        special = {"empty", "malformed", "unavailable"}
+        values = compatible.split("/")
+        if model not in _PLATFORM | special or (
+            compatible not in special
+            and (len(values) > 8 or not set(values) <= _PLATFORM)
+        ):
+            raise ValueError(invalid)
+        return {"compatible": values, "model": model}
+
+    def number(value: str, limit: int) -> int:
+        if not re.fullmatch("0|[1-9][0-9]{0,19}", value) or int(value) > limit:
+            raise ValueError(invalid)
+        return int(value)
+
+    proc, sysfs = tree(*fields[:2]), tree(*fields[2:4])
+    scope, total, skipped, hits, kinds, first, last = fields[4:]
+    result = {
+        "proc": proc,
+        "sysfs": sysfs,
+        "coverage": scope,
+        "rows": None,
+        "skipped": None,
+        "matches": None,
+        "classes": None,
+        "first": None,
+        "last": None,
+    }
+    if scope == "unavailable" and fields[5:] == ["?"] * 6:
+        return result
+    rows = number(total, 512)
+    lost = number(skipped, rows)
+    count = number(hits, rows - lost)
+    if scope != ("limited" if rows == 512 else "tail"):
+        raise ValueError(invalid)
+    result.update(rows=rows, skipped=lost, matches=count, classes=[])
+    if not count:
+        if (kinds, first, last) != ("?", "?", "?"):
+            raise ValueError(invalid)
+        return result
+    classes = kinds.split("/")
+    if classes != sorted(set(classes)) or not set(classes) <= _PLATFORM | {
+        "empty",
+        "malformed",
+    }:
+        raise ValueError(invalid)
+
+    def event(word: str) -> dict[str, Any]:
+        parts = word.split("/")
+        if (
+            len(parts) != 3
+            or parts[1] not in classes
+            or parts[2] not in ("vrstartup", "vrserver", "vrcompositor", "unknown")
+        ):
+            raise ValueError(invalid)
+        us = number(parts[0], 2**64 - 1)
+        if not us:
+            raise ValueError(invalid)
+        return {"monotonic_us": us, "class": parts[1], "journal_exe": parts[2]}
+
+    a, b = event(first), event(last)
+    if (
+        a["monotonic_us"] > b["monotonic_us"]
+        or (count == 1 and a != b)
+        or len(set(classes) - {a["class"], b["class"]}) > max(0, count - 2)
+    ):
+        raise ValueError(invalid)
+    result.update(classes=classes, first=a, last=b)
+    return result
 
 
 def steamvr(fd: int, timeout: float = 8, *, strict: bool = False) -> SteamVR:
@@ -710,6 +1247,150 @@ def turnip(fd: int, timeout: float = 11, *, strict: bool = False) -> dict[str, o
         "turnip": stage,
         "direct_extensions_advertised": direct,
         **dict(zip(names, flags, strict=True)),
+    }
+
+
+_DXVK_REVISION = "a6764047e587178283fcde4073ae6e1410af594f"
+# FRICO_DXVK_V1 wire order. Never infer positions from the helper's JSON order.
+_DXVK_REQUIRED = [
+    "loaderVulkan1.3",
+    "deviceVulkan1.3",
+    "graphicsComputeQueue",
+    "pushConstantsWithoutHeap",
+    "depthBiasClamp",
+    "depthClamp",
+    "dualSrcBlend",
+    "fillModeNonSolid",
+    "fullDrawIndexUint32",
+    "geometryShader",
+    "imageCubeArray",
+    "independentBlend",
+    "multiDrawIndirect",
+    "multiViewport",
+    "occlusionQueryPrecise",
+    "robustBufferAccess",
+    "sampleRateShading",
+    "shaderClipDistance",
+    "shaderCullDistance",
+    "shaderImageGatherExtended",
+    "shaderInt64",
+    "shaderSampledImageArrayDynamicIndexing",
+    "textureCompressionBC",
+    "shaderDrawParameters",
+    "bufferDeviceAddress",
+    "descriptorIndexing",
+    "descriptorBindingSampledImageUpdateAfterBind",
+    "descriptorBindingUpdateUnusedWhilePending",
+    "descriptorBindingPartiallyBound",
+    "hostQueryReset",
+    "runtimeDescriptorArray",
+    "samplerMirrorClampToEdge",
+    "scalarBlockLayout",
+    "timelineSemaphore",
+    "uniformBufferStandardLayout",
+    "vulkanMemoryModel",
+    "computeFullSubgroups",
+    "dynamicRendering",
+    "maintenance4",
+    "shaderDemoteToHelperInvocation",
+    "shaderZeroInitializeWorkgroupMemory",
+    "subgroupSizeControl",
+    "synchronization2",
+    "VK_KHR_swapchain",
+    "VK_EXT_depth_clip_enable",
+    "VK_EXT_robustness2",
+    "VK_KHR_maintenance5",
+    "VK_KHR_maintenance6",
+    "depthClipEnable",
+    "robustBufferAccess2",
+    "nullDescriptor",
+    "maintenance5",
+    "maintenance6",
+]
+
+
+class DxvkRequired(TypedDict):
+    status: str
+    checks: dict[str, bool | None]
+    missing: list[str]
+    unavailable: list[str]
+
+
+class DxvkReport(TypedDict):
+    dxvk: str
+    revision: str | None
+    required: DxvkRequired
+    push_constants: dict[str, int | bool | None]
+    VK_EXT_descriptor_heap: bool | None
+    storageBuffer8BitAccess: bool | None
+
+
+def _dxvk_adapter(bits: str, limit: int, heap: str, storage: str) -> bool:
+    queried = bits.startswith("11")
+    return (
+        limit <= 0xFFFFFFFF
+        and (bits[3] == "1") == (limit >= 256)
+        and (bits[1] == "0" or storage != "?")
+        and all((bit != "?") == queried for bit in bits[4:43])
+        and all((bit != "?") == (heap != "?") for bit in bits[43:48])
+        and all(
+            (bit != "?") == (queried and bits[index] == "1")
+            for bit, index in zip(bits[48:], (44, 45, 45, 46, 47), strict=True)
+        )
+    )
+
+
+def dxvk(fd: int, timeout: float = 11, *, strict: bool = False) -> DxvkReport:
+    """Read the packaged DXVK default checks without forwarding helper text."""
+    try:
+        text = _query(fd, timeout, False, b"DXVK", strict=strict)
+    except TimeoutError:
+        if strict:
+            raise
+        text = ""
+    stage, bits, heap, storage = "unknown", "?" * 53, "?", "?"
+    limit = None
+    if re.fullmatch(rf"unavailable {_DXVK_REVISION} [01?]\?{{52}} \? \? \?", text):
+        stage, _, bits, _, _, _ = text.split(" ")
+    elif re.fullmatch(
+        rf"a650 {_DXVK_REVISION} [01]{{4}}[01?]{{49}} (0|[1-9][0-9]{{0,9}}) [01?] [01?]",
+        text,
+    ):
+        _, _, flags, number, advertised, access = text.split(" ")
+        if _dxvk_adapter(flags, int(number), advertised, access):
+            stage, bits, limit, heap, storage = (
+                "a650",
+                flags,
+                int(number),
+                advertised,
+                access,
+            )
+    if strict and stage == "unknown" and text != f"unknown ? {bits} ? ? ?":
+        raise ValueError("invalid DXVK reply")
+    decode: dict[str, bool | None] = {"1": True, "0": False, "?": None}
+    checks = dict(zip(_DXVK_REQUIRED, map(decode.__getitem__, bits), strict=True))
+    missing = sorted(k for k, v in checks.items() if v is False)
+    unavailable = sorted(k for k, v in checks.items() if v is None)
+    return {
+        "dxvk": stage,
+        "revision": None if stage == "unknown" else _DXVK_REVISION,
+        "required": {
+            "status": "missing"
+            if missing
+            else "unavailable"
+            if unavailable
+            else "observed",
+            "checks": checks,
+            "missing": missing,
+            "unavailable": unavailable,
+        },
+        "push_constants": {
+            "descriptorHeapDefault": False,
+            "minimumWithoutHeap": 256,
+            "maxPushConstantsSize": limit,
+        },
+        "VK_EXT_descriptor_heap": decode[heap],
+        "storageBuffer8BitAccess": decode[storage],
     }
 
 
@@ -805,6 +1486,7 @@ if __name__ == "__main__":
     reboot_mode.add_argument("--reboot-bootloader", action="store_true")
     parser.add_argument("--login", action="store_true")
     parser.add_argument("--display", action="store_true")
+    parser.add_argument("--sharp-panel", action="store_true")
     parser.add_argument(
         "--startup",
         action="store_true",
@@ -813,10 +1495,17 @@ if __name__ == "__main__":
     parser.add_argument("--power", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--steamvr", action="store_true")
+    parser.add_argument("--platform", action="store_true")
+    parser.add_argument("--aborts", action="store_true")
+    parser.add_argument("--persistence", action="store_true")
+    parser.add_argument(
+        "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
+    )
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
     parser.add_argument("--vkd3d", action="store_true")
+    parser.add_argument("--dxvk", action="store_true")
     parser.add_argument("--pair-missing", choices=("left", "right"))
     args = parser.parse_args()
     if args.startup and not args.display:
@@ -825,39 +1514,65 @@ if __name__ == "__main__":
         parser.error("pairing and reboot require separate requests")
     fd = os.open(args.acm, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        state = status(fd, args.timeout, strict=args.display)
+        strict = (
+            args.display
+            or args.sharp_panel
+            or args.dxvk
+            or args.platform
+            or args.aborts
+            or args.persistence
+            or args.xcpu
+        )
+        state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
         if args.login or args.display:
-            print(json.dumps(login(fd, strict=args.display)), flush=True)
+            print(json.dumps(login(fd, strict=strict)), flush=True)
         if args.display:
             print(json.dumps(display(fd)), flush=True)
         if args.startup:
             print(json.dumps(startup(fd)), flush=True)
+        if args.sharp_panel:
+            print(json.dumps(panel(fd)), flush=True)
         if args.power:
             print(json.dumps(power(fd)), flush=True)
         if args.services:
             print(json.dumps(services(fd)), flush=True)
         if args.steamvr:
             print(json.dumps(steamvr(fd)), flush=True)
+        if args.platform:
+            print(json.dumps(platform(fd)), flush=True)
+        if args.aborts:
+            print(json.dumps(aborts(fd)), flush=True)
         if args.turnip:
             print(json.dumps(turnip(fd)), flush=True)
         if args.vkd3d:
             print(json.dumps(vkd3d(fd)), flush=True)
+        if args.dxvk:
+            print(json.dumps(dxvk(fd)), flush=True)
         if args.audio:
             print(json.dumps(audio(fd)), flush=True)
         if args.hands:
             print(json.dumps(hands(fd)), flush=True)
+        if args.xcpu:
+            print(json.dumps(xcpu(fd)), flush=True)
         if args.pair_missing:
             outcome = pair_missing(fd, args.pair_missing)
             print(f"{args.pair_missing}: {outcome}", flush=True)
             if outcome not in ("paired", "connected"):
                 raise SystemExit(1)
             print(json.dumps(hands(fd)), flush=True)
+        persistence_failed = False
+        if args.persistence:
+            result = persistence(fd)
+            print(json.dumps({"persistence": result}), flush=True)
+            persistence_failed = result in ("failed", "unavailable")
         if args.reboot:
             reboot(fd)
             print("Normal reboot requested; verify the next boot separately.")
         if args.reboot_bootloader:
             reboot_bootloader(fd)
             print("Bootloader reboot requested; verify the next boot separately.")
+        if persistence_failed:
+            raise SystemExit(1)
     finally:
         os.close(fd)

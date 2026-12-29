@@ -1,5 +1,9 @@
 # Restore the installed Android boot partition after Frico
 
+The [generated final boot check](tests/FINAL-BOOT.md) covers a separate
+transition after complete userdata return. It has no device dispatch and
+does not change this procedure's eligibility.
+
 This procedure covers one completed [paired installation](README.md) on
 the same standard PICO 4. It returns the whole unsuffixed `boot` partition
 to its captured bytes, including padding. It leaves Linux `userdata` in
@@ -37,8 +41,12 @@ original boot bytes and did not exercise this paired restore procedure.
 
 ## Verify the combined backup offline
 
-After transport ends, keep both owner-only directories unchanged. From the
-checkout root, use the [capture host environment](../ufs/README.md#prepare-on-the-trusted-host)
+This check verifies the [four installed images](../ufs/README.md) and
+the [full raw `userdata` backup](../ufs/BACKUP.md#what-the-five-images-cover).
+It excludes the separate `metadata` and `persist` partitions. Keep both
+owner-only directories unchanged.
+
+From the checkout root, use the [capture host environment](../ufs/README.md#prepare-on-the-trusted-host)
 and the original `images/` and `preserved/` paths. Retrieve the three
 lowercase SHA-256 digests from independent records: the original
 `installed.json` and `geometry.txt` pins approved before backup, and the
@@ -66,6 +74,23 @@ it never writes the saved userdata image.
 
 ## Prepare privately and return boot
 
+For `FRICO_STATE_V2`, also retain the paired `initramfs.gz`, original Frame
+root image and independent specification pin. Add `--root "$ROOT"` and
+`--state-spec-sha256 "$STATE_SPEC_SHA256"` to `return_args` below for both
+commands. The host checks the measured root, embedded root description,
+installed init capability and exact external and embedded specification.
+It reconstructs the `FRICOI02` final boot plan against the original geometry
+and compares its digest with the independently recorded successful boot
+installation. A different repack needs its own completed installation record.
+
+`FRICOR02` appends the exact specification after the four full context
+digests. The target checks live partition identities and sizes, ext4 UUID
+and extent, all 4096 guard bytes, paired boot with stock tail and all three
+companions. It repeats admission after buffering and verifying the entire
+original boot, before committing any boot byte. Missing, partial or mixed
+context stops the operation. Never retry a mixed boot automatically.
+Return leaves userdata and the guard untouched.
+
 Use the [host setup and current production init](README.md#prepare-offline)
 with a fresh output directory. Keep the input files unchanged. `prepare`
 checks the exact exporter metadata, lengths, hashes, geometry and paired
@@ -79,11 +104,29 @@ return_args=(--images "$IMAGES" --capture-sha256 "$CAPTURE_SHA256" \
 python3 "$R" prepare "${return_args[@]}" --bundle "$BUNDLE" --init "$INIT"
 ```
 
-The physical operator selects the intended bootloader endpoint and uses
-ordinary temporary `fastboot -s "$TARGET" boot "$WORK/return/boot.img"`.
-Never flash the installer. Have the following command ready for the sole
-new ACM endpoint on a trusted direct link. The payload travels in cleartext.
-**This command authorizes replacing boot.**
+After private preparation, keep the inputs unchanged. Guarded `feed` reads
+the whole Frame root twice. Finish that work **before** launching the
+temporary receiver: its first read allows only 25 seconds.
+
+1. Start the feeder in the preparation shell:
+
+   ```bash
+   python3 "$R" feed "${return_args[@]}" --acm -
+   ```
+
+2. Wait for `Ready for boot return: enter the new ACM path` on stdout.
+   If preflight fails, stop. Leave the feeder running.
+3. In another shell, temporarily launch the receiver on the selected
+   bootloader endpoint with `fastboot -s "$TARGET" boot "$WORK/return/boot.img"`.
+   Never flash the installer.
+4. On a trusted direct link, identify its new ACM endpoint. **Supplying
+   this path authorizes replacing boot.** Enter the path alone on one line
+   in the feeder shell, or send that line to its stdin from automation.
+   End the line with LF or CRLF. A blank line or EOF before the newline
+   stops the feeder without opening the port. The payload travels in cleartext.
+
+The existing direct form remains available when the selected path is
+known and preflight fits the receiver window:
 
 ```bash
 python3 "$R" feed "${return_args[@]}" --acm "$ACM"
@@ -114,6 +157,10 @@ is incomplete. An interruption would leave stock boot selected against
 that volume. Replacing the header first removes the identity this boot
 return requires, even if every original data byte was recovered. Neither
 order provides a supported combined return.
+
+The [first-return engine](tests/WHOLE-RETURN.md) exercises whole-userdata
+delivery on generated regular files. It has no physical dispatch or
+post-displacement boot operation.
 
 The [regular-file test](tests/return_order.rs) exercises the host planner,
 receipt exchange and receiver checks with generated bytes. Only the test

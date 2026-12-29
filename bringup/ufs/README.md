@@ -111,6 +111,11 @@ Compare complete images with matching [stock references](../../docs/pico4-stock-
 only when build, role and length agree. An OTA may contain just a short
 `vbmeta` payload. Never trim a partition dump to force equality. These four
 images do not cover app data, calibration, `super` or backup partitions.
+The [read-only measurement profile](MEASURE.md) compares unmounted userdata
+with retained evidence without exporting partition contents.
+
+The [dedicated RAM backup](BACKUP.md#what-the-five-images-cover) separately
+preserves the full `userdata` partition.
 For [returning boot after paired installation](../install/RESTORE.md),
 preserve the complete original `images/` and record the `installed.json`
 digest separately **at capture time**. The exporter remains read-only.

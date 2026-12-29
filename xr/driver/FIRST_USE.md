@@ -53,3 +53,45 @@ suppressed volume keys and return to head control. `FIRST-DRAIN-PASS`
 checks passive server cleanup separately. Require `FINISH 0` for the
 whole run. Neither marker certifies pose validity, complete origins,
 optical tracking, dashboard default selection or Steam UI delivery.
+
+## Split Phoenix buttons
+
+For an independent digital-only guest use the same recipe, replacing the
+observer build and adding one marker. Run the generated controls first:
+
+```bash
+cc -O2 -I"$SDK" -DSPLIT_BUTTONS -DSPLIT_CONTROLS \
+  "$tests/first_use.c" -ldl -o "$T/../split-controls"
+"$T/../split-controls"
+zig cc -target aarch64-linux-gnu.2.39 -O2 -I"$SDK" -DSPLIT_BUTTONS \
+  "$tests/first_use.c" -ldl -o "$run/observer"
+touch "$run/split-buttons"
+```
+
+Use only a fresh private work directory and the offline virt guest with
+the read-only Frame disk and RAM overlay. Never forward host input. The
+guest creates [Phoenix's two volume devices](../../system/sensors/README.md#selecting-before-pairing)
+before launching the server. In the pinned Linux tree
+[pm8941_resin](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/input/misc/pm8941-pwrkey.c#L350-L365)
+leaves the zero-initialized bus unchanged;
+[gpio-keys](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/input/keyboard/gpio_keys.c#L886-L895)
+uses `BUS_HOST`. Resolve each uinput sysname to its event node. Require
+the name, bus, sole key capability and root:input 0660 permissions.
+
+Independent non-grabbing descriptors must receive exactly the matching
+key and sync for each press and release before startup and after server
+exit. Keep those same descriptors through neither, left, both, right,
+neither, left reconnect and neither. Allow 40 initial and 16 subsequent
+connection frames, then eight per edge at the original 40 ms interval.
+Check identity and digital state throughout the second half, changes over
+the whole edge and origins on settled presses. Require reader silence
+for head selection and dashboard toggle, and exact matching reader delivery
+with both actions suppressed while either hand is connected.
+
+Hold Up through the reconnect. Report transition activity separately,
+require the action to clear, then require the independent reader to receive
+the release alone. Check all following edges for stuck state. Require
+`SPLIT pre=1`, `SPLIT completed=7 cumulative=1`, `SPLIT post=1` and the
+original digital and passive cleanup verdicts. This measures guest evdev
+and public digital actions. It cannot certify hardware, device hotplug,
+system volume changes or visible setup navigation.

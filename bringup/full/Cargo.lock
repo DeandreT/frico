@@ -104,11 +104,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "phoenix-ram-cooling"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "phoenix-root"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "libc",
+ "phoenix-ram-cooling",
  "sha2",
 ]
 

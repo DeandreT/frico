@@ -8,11 +8,25 @@ mod inventory {
     use std::fs::{File, OpenOptions};
     use std::io;
 
+    pub fn check_file(p: &Partition, file: &File) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata()?;
+        let current = std::fs::symlink_metadata(&p.node)?;
+        crate::require(
+            m.is_file()
+                && m.len() == p.sectors * 512
+                && (m.dev(), m.ino()) == (current.dev(), current.ino()),
+            "fixture extent or identity",
+        )
+    }
+
     // Only the three companion reads in Plan::check_context use this shim.
     pub fn open_checked(p: &Partition, options: &mut OpenOptions) -> io::Result<File> {
         assert!(ROLES[1..].contains(&p.role.as_str()));
         assert!(std::fs::symlink_metadata(&p.node)?.is_file());
-        options.open(&p.node)
+        let file = options.open(&p.node)?;
+        check_file(p, &file)?;
+        Ok(file)
     }
 }
 #[path = "../src/plan.rs"]
@@ -89,8 +103,47 @@ fn captured(plan: &Plan, file: &mut File) -> io::Result<()> {
     plan.verify(file)
 }
 
+mod boot_first;
+#[path = "../src/final_boot.rs"]
+mod final_boot;
+mod final_transition;
 mod prefix;
 mod restart;
+mod whole;
+#[path = "../src/whole_return.rs"]
+mod whole_return;
+
+// The host binds only after verifying the saved images. Preparation time
+// cannot consume a receiver deadline. READY is local fixture IPC only.
+fn prepared_peer(
+    dir: &Path,
+    mut command: Command,
+    read: u64,
+    write: u64,
+) -> io::Result<(UnixStream, std::process::Child)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = [0; 5];
+    if child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .is_err()
+    {
+        return Err(io::Error::other(format!(
+            "host preparation failed: {}",
+            child.wait()?
+        )));
+    }
+    require(&ready == b"READY", "unexpected peer output")?;
+    let socket = UnixStream::connect(dir.join("prepared.sock"))?;
+    socket.set_read_timeout(Some(Duration::from_secs(read)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(write)))?;
+    Ok((socket, child))
+}
 
 struct Fixture {
     tmp: tempfile::TempDir,

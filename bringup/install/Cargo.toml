@@ -11,6 +11,7 @@ guest-fixture = []
 wire-fixture = ["guest-fixture"]
 
 [dependencies]
+phoenix-ram-cooling = { path = "../power/ram" }
 libc = "=0.2.191"
 sha2 = "=0.10.9"
 hmac = "=0.12.1"

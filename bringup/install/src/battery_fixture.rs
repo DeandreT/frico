@@ -70,6 +70,7 @@ impl Write for Io {
             Self::Disk(file) => {
                 let n = file.write(buf)?;
                 if n > 0 {
+                    super::fan_fixture::during_write();
                     inject(if buf[0] == 0 && buf.iter().all(|&x| x == 0) {
                         "/zero"
                     } else {
@@ -93,6 +94,9 @@ impl Seek for Io {
 }
 
 pub fn emergency() {
+    if super::fan_fixture::emergency() {
+        return;
+    }
     if Path::new("/battery").exists() {
         let _ = File::options()
             .write(true)

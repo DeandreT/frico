@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Feed a temporary Phoenix root and observe startup on one direct USB port."""
+"""Feed a temporary Phoenix root or attach to a guarded installed trial."""
 
 import argparse
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -14,12 +15,13 @@ import sys
 import termios
 import time
 import tty
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import feed
 import root_acm
-from wait_root import wait_root
+from wait_root import _fastboot, wait_root
 
 sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
@@ -27,6 +29,77 @@ import client
 _RETURN_SECONDS = 30.0
 # Full strict request budget in the paired client.hands().
 _HANDS_SECONDS = 12.0
+_PLATFORM_SECONDS = 8.0
+
+
+def _psi_window(
+    slot: int, current: dict[str, int], previous: tuple[int, dict[str, int]] | None
+) -> dict[str, object]:
+    result: dict[str, object] = {"sample_us": current, "delta_us": None}
+    if previous is None:
+        return {**result, "interval": "baseline"}
+    index, old = previous
+    if slot != index + 1 or current["end_us"] - old["start_us"] > 10_000_000:
+        return {**result, "interval": "gap"}
+    if current["start_us"] <= old["end_us"]:
+        return {**result, "interval": "clock"}
+    delta = {key: current[key] - old[key] for key in client.PSI_TOTALS}
+    if min(delta.values()) < 0:
+        return {**result, "interval": "reset"}
+    return {
+        **result,
+        "interval": "adjacent",
+        "elapsed_min_us": current["start_us"] - old["end_us"],
+        "elapsed_max_us": current["end_us"] - old["start_us"],
+        "delta_us": delta,
+    }
+
+
+def _rejections(report: dict[str, Any]) -> set[int]:
+    # Only SteamVR service stdout can also be in PLATFORM's selection.
+    return {
+        event["ms"]
+        for key in ("journal_first", "journal_last")
+        for event in report.get(key) or []
+        if event["source"] == "steamvr" and event["event"] == "platform_rejection"
+    }
+
+
+def _early_window(markers: set[int], evidence: dict[str, Any]) -> dict[str, Any]:
+    """Compare window bounds only. A shared millisecond cannot identify a row."""
+    count = evidence["matches"]
+    first = evidence["first"]
+    last = evidence["last"]
+    if count is None:
+        timing = "unavailable"
+    elif not count:
+        timing = "missed"
+    else:
+        lo = first["monotonic_us"] // 1000
+        hi = last["monotonic_us"] // 1000
+        if (
+            not any(lo <= ms <= hi for ms in markers)
+            or count == 2
+            and lo not in markers
+            and hi not in markers
+        ):
+            timing = "unrelated"
+        elif len(markers) > 1 or count > 1:
+            timing = "ambiguous"
+        else:
+            timing = "same_ms"
+    return {
+        "marker_ms": sorted(markers),
+        "timing": timing,
+        "coverage": evidence["coverage"],
+        "rows": evidence["rows"],
+        "skipped": evidence["skipped"],
+        "matches": count,
+        "classes": evidence["classes"],
+        "first": first
+        and {"monotonic_us": first["monotonic_us"], "class": first["class"]},
+        "last": last and {"monotonic_us": last["monotonic_us"], "class": last["class"]},
+    }
 
 
 def _prepare_capture(directory: Path) -> Callable[[int], str]:
@@ -126,19 +199,39 @@ def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
             termios.tcsetattr(fd, termios.TCSANOW, original)
 
 
+_KMS = (
+    "unchecked",
+    "verified",
+    "unavailable",
+    "route",
+    "inactive",
+    "geometry",
+    "timing",
+    "no-primary",
+    "ambiguous",
+    "no-framebuffer",
+    "destination",
+    "no-mode",
+    "refresh",
+)
+
+
 def _direct(payload: str) -> dict[str, object]:
     state, *parts = payload.split(" ")
     if state in ("pending", "timeout", "unavailable") and not parts:
         return {"state": state}
-    stage, reason, vk, hz, ack, kms, release = parts
+    stage, reason, vk, hz, ack, kms, release, legacy = parts
     if (
         state not in ("passed", "failed", "pending", "timeout")
         or not re.fullmatch(
-            r"(?:[0-9]|10) (?:[0-9]|1[01]) (?:\?|0|-?[1-9][0-9]{0,9}) (?:0|90) [0-3] [0-2] [0-3]",
+            r"(?:[0-9]|10) (?:[0-9]|1[01]) (?:\?|0|-?[1-9][0-9]{0,9}) (?:0|90) [0-3] (?:[0-9]|1[0-2]) [0-3] [0-2]",
             " ".join(parts),
         )
         or (vk != "?" and not -(2**31) <= int(vk) < 2**31)
-        or (reason == "1" and " ".join(parts) != "10 1 ? 90 3 1 2")
+        or (kms == "0" and legacy != "0")
+        or (legacy == "0" and kms not in ("0", "2", "3"))
+        or (reason == "9" and (stage != "6" or int(kms) < 2 or ack not in ("1", "3")))
+        or (reason == "1" and " ".join(parts[:-1]) != "10 1 ? 90 3 1 2")
         or (state == "passed" and reason != "1")
         or (state == "failed" and int(reason) < 2)
     ):
@@ -151,6 +244,8 @@ def _direct(payload: str) -> dict[str, object]:
         "hz": int(hz),
         "ack": int(ack),
         "kms": int(kms),
+        "kms_result": _KMS[int(kms)],
+        "legacy_fb": (None, False, True)[int(legacy)],
         "release": int(release),
     }
 
@@ -161,14 +256,14 @@ def observe_direct(fd: int) -> bool:
     previous = None
     sampled = False
     while True:
-        report = _direct(client._query(fd, 6, False, b"DIRECT", strict=True))
+        report = _direct(client._query(fd, 6, False, b"DIRECT2", strict=True))
         if previous != report:
             print("direct", json.dumps(report), flush=True)
             previous = report
         done = report["state"] != "pending"
         if done or (report.get("stage") == 7 and not sampled):
             print(
-                "display final" if done else "display hold",
+                "display final" if done else "display after-stage-7",
                 json.dumps(client.display(fd)),
                 flush=True,
             )
@@ -185,11 +280,70 @@ def observe_direct(fd: int) -> bool:
         time.sleep(1)
 
 
+@contextmanager
+def _upload(stream: Path, pin_file: Path) -> Generator[tuple[Path, str], None, None]:
+    if not pin_file.is_file() or not stream.is_file():
+        raise ValueError("expected regular pin and stream files")
+    if pin_file.stat().st_size > 128:
+        raise ValueError("expected a small root.sha256 file")
+    pin = pin_file.read_text("ascii").strip()
+    if not re.fullmatch("[0-9a-f]{64}", pin):
+        raise ValueError("expected root SHA-256")
+    with stream.open("rb") as source:
+        if source.read(2) != b"\x1f\x8b":
+            raise ValueError("expected a gzip stream")
+        # Keep the checked inode available to feed across the transition.
+        yield Path(f"/proc/self/fd/{source.fileno()}"), pin
+
+
+@contextmanager
+def _installed(port: str, seconds: int) -> Generator[int, None, None]:
+    # The streamed receiver uses the same descriptors. Never attach to a
+    # pre-existing root or send its greeting as a way of probing the peer.
+    previous = None
+    try:
+        device = root_acm.direct_device(port)
+    except FileNotFoundError:
+        pass
+    else:
+        previous = root_acm.connection(device)
+        if not _fastboot(device) or root_acm.connection(device) != previous:
+            raise ValueError(
+                "arm before the installed trial on an empty port or Fastboot"
+            )
+    print(f"Waiting for installed trial on {port}", flush=True)
+    with wait_root(port, seconds) as fd:
+        if root_acm.connection(root_acm.direct_device(port)) == previous:
+            raise ValueError("expected a fresh installed trial connection")
+        original = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd, termios.TCSANOW)
+            yield fd
+        finally:
+            if os.isatty(fd):
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("port", help="direct Linux USB port, e.g. 1-3")
-    parser.add_argument("stream", type=Path, help="unpadded root.gz")
-    parser.add_argument("pin", type=Path, help="root.sha256 from the matching pack")
+    parser.add_argument("stream", nargs="?", type=Path, help="unpadded root.gz")
+    parser.add_argument(
+        "pin", nargs="?", type=Path, help="root.sha256 from the matching pack"
+    )
+    parser.add_argument(
+        "--installed-trial",
+        action="store_true",
+        help="attach on fresh enumeration without a stream or pin (default wait 7200s)",
+    )
+    persistence = getattr(client, "persistence", None)
+    if callable(persistence):
+        parser.add_argument(
+            "--persistence",
+            action="store_true",
+            help="read one installed trial persistence result before any return",
+        )
+    parser.set_defaults(persistence=False)
     start = parser.add_mutually_exclusive_group()
     start.add_argument(
         "--wait", action="store_true", help="wait for Enter before opening"
@@ -198,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         "--wait-root",
         type=int,
         metavar="SECONDS",
-        help="wait 1–300 seconds for Fastboot to give way to the root gadget",
+        help="wait 1–300 seconds for root enumeration (up to 7200 for installed trials)",
     )
     parser.add_argument("--feed-only", action="store_true", help="skip OS status")
     parser.add_argument(
@@ -233,6 +387,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--vkd3d", action="store_true", help="query VKD3D-Proton prerequisites"
     )
+    parser.add_argument(
+        "--psi",
+        action="store_true",
+        help="sample system pressure after --startup when time permits",
+    )
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
@@ -246,9 +405,48 @@ def main(argv: list[str] | None = None) -> int:
         help="sample early VR and Steam evidence during --display windows",
     )
     parser.add_argument(
+        "--startup2",
+        action="store_true",
+        help="replace --startup requests with paired named allocation observations",
+    )
+    parser.add_argument(
+        "--platform",
+        action="store_true",
+        help="classify platform evidence after --steamvr",
+    )
+    parser.add_argument(
+        "--early-platform",
+        action="store_true",
+        help="sample PLATFORM on new SteamVR journal rejection markers during --startup",
+    )
+    parser.add_argument(
+        "--aborts", action="store_true", help="request terminal compositor abort counts"
+    )
+    parser.add_argument(
+        "--volume-metadata",
+        action="store_true",
+        help="request final passive split-key metadata on a matched engineering build",
+    )
+    parser.add_argument(
+        "--sharp-panel",
+        action="store_true",
+        help="read Sharp panel history once after other normal probes",
+    )
+    parser.add_argument(
         "--tracking",
         action="store_true",
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
+    )
+    tracking_mode = parser.add_mutually_exclusive_group()
+    tracking_mode.add_argument(
+        "--tracking2",
+        action="store_true",
+        help="replace --tracking with interval evidence from a tracking2 responder",
+    )
+    tracking_mode.add_argument(
+        "--stock-tracking",
+        action="store_true",
+        help="replace --tracking with stock feed metadata from a stock-tracking responder",
     )
     parser.add_argument(
         "--capture-ufs",
@@ -264,21 +462,46 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --reboot-bootloader, continue after explicit unavailable replies and exit nonzero",
     )
+    parser.add_argument(
+        "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
+    )
     args = parser.parse_args(argv)
+    if args.psi and (not args.startup or not callable(getattr(client, "psi", None))):
+        parser.error("--psi requires --startup and the matching client")
+    if args.xcpu and not callable(getattr(client, "xcpu", None)):
+        parser.error("--xcpu requires the matching client")
+    if args.startup2 and (
+        not args.startup or not callable(getattr(client, "startup2", None))
+    ):
+        parser.error("--startup2 requires --startup and the matching client")
     strict = args.return_on_unavailable
+    if args.volume_metadata and not callable(getattr(client, "volume_metadata", None)):
+        parser.error("--volume-metadata requires the matching client")
+    if args.early_platform and (not args.startup or not hasattr(client, "platform")):
+        parser.error("--early-platform requires --startup and the matching client")
+    if args.aborts and not hasattr(client, "aborts"):
+        parser.error("--aborts requires the matching client")
+    if args.platform and (not args.steamvr or not hasattr(client, "platform")):
+        parser.error("--platform requires --steamvr and the matching client")
+    if args.sharp_panel and not hasattr(client, "panel"):
+        parser.error("--sharp-panel needs the matching root-status/client.py")
     if strict and not (
         args.reboot_bootloader
         and (
             args.direct
+            or args.volume_metadata
+            or args.aborts
+            or args.xcpu
             or args.display
             or args.steamvr
+            or args.sharp_panel
             or args.turnip
             or args.vkd3d
             or args.hands
         )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --turnip, --vkd3d or --hands (or --direct)"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --xcpu, --volume-metadata, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -296,8 +519,33 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.tracking and (not args.startup or not hasattr(client, "tracking")):
         parser.error("--tracking requires --display --startup and the matching client")
-    if args.wait_root is not None and not 1 <= args.wait_root <= 300:
-        parser.error("--wait-root requires 1–300 seconds")
+    if args.tracking2 and (
+        not args.tracking or not callable(getattr(client, "tracking2", None))
+    ):
+        parser.error("--tracking2 requires --tracking and the matching client")
+    if args.stock_tracking and (
+        not args.tracking or not callable(getattr(client, "stock_tracking", None))
+    ):
+        parser.error("--stock-tracking requires --tracking and the matching client")
+    if args.persistence and not args.installed_trial:
+        parser.error("--persistence requires --installed-trial")
+    if args.installed_trial:
+        if (
+            args.stream is not None
+            or args.pin is not None
+            or args.feed_only
+            or args.wait
+            or args.direct
+            or args.capture_ufs is not None
+        ):
+            parser.error(
+                "--installed-trial excludes stream, pin, --feed-only, --wait, --direct and --capture-ufs"
+            )
+    elif args.stream is None or args.pin is None:
+        parser.error("stream and pin are required without --installed-trial")
+    limit = 7200 if args.installed_trial else 300
+    if args.wait_root is not None and not 1 <= args.wait_root <= limit:
+        parser.error(f"--wait-root requires 1–{limit} seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
         parser.error("--login-samples requires a count from 2 to 11")
     login = any(
@@ -319,10 +567,14 @@ def main(argv: list[str] | None = None) -> int:
         if any(
             (
                 args.feed_only,
+                args.volume_metadata,
+                args.aborts,
+                args.xcpu,
                 args.login,
                 args.login_samples is not None,
                 args.display,
                 args.startup,
+                args.sharp_panel,
                 args.services,
                 args.steamvr,
                 args.turnip,
@@ -334,13 +586,29 @@ def main(argv: list[str] | None = None) -> int:
         ):
             parser.error("--direct permits only power and return observations")
         login = False
-    if args.feed_only and (login or args.reboot_bootloader):
+    if args.feed_only and (
+        login
+        or args.sharp_panel
+        or args.aborts
+        or args.xcpu
+        or args.volume_metadata
+        or args.reboot_bootloader
+    ):
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
     options = (
         {"strict": True}
-        if strict or args.direct or args.display or args.capture_ufs is not None
+        if strict
+        or args.installed_trial
+        or args.direct
+        or args.display
+        or args.platform
+        or args.aborts
+        or args.xcpu
+        or args.volume_metadata
+        or args.sharp_panel
+        or args.capture_ufs is not None
         else {}
     )
 
@@ -395,30 +663,34 @@ def main(argv: list[str] | None = None) -> int:
             _prepare_capture(args.capture_ufs) if args.capture_ufs is not None else None
         )
         stage = "local inputs"
-        if not args.pin.is_file() or not args.stream.is_file():
-            raise ValueError("expected regular pin and stream files")
-        if args.pin.stat().st_size > 128:
-            raise ValueError("expected a small root.sha256 file")
-        pin = args.pin.read_text("ascii").strip()
-        if not re.fullmatch("[0-9a-f]{64}", pin):
-            raise ValueError("expected root SHA-256")
-        with args.stream.open("rb") as source:
-            if source.read(2) != b"\x1f\x8b":
-                raise ValueError("expected a gzip stream")
-            # Keep the checked inode available to feed's Path API across the transition.
-            stream = Path(f"/proc/self/fd/{source.fileno()}")
-            if args.wait:
-                input("Inputs ready. Press Enter at the root USB transition: ")
+        inputs = (
+            nullcontext() if args.installed_trial else _upload(args.stream, args.pin)
+        )
+        with inputs as upload:
+            if upload is None:
+                opener = _installed(args.port, args.wait_root or 7200)
+            else:
+                if args.wait:
+                    input("Inputs ready. Press Enter at the root USB transition: ")
+                print(f"Waiting for Phoenix root on {args.port}", flush=True)
+                opener = (
+                    wait_root(args.port, args.wait_root)
+                    if args.wait_root is not None
+                    else root_acm.open_root(args.port)
+                )
             stage = "root ACM"
-            print(f"Waiting for Phoenix root on {args.port}", flush=True)
-            opener = (
-                wait_root(args.port, args.wait_root)
-                if args.wait_root is not None
-                else root_acm.open_root(args.port)
-            )
             with opener as fd:
                 check = None
-                if strict or args.direct or args.display or capture is not None:
+                if (
+                    strict
+                    or args.installed_trial
+                    or args.direct
+                    or args.display
+                    or args.aborts
+                    or args.xcpu
+                    or args.volume_metadata
+                    or capture is not None
+                ):
                     connection = root_acm.connection(root_acm.direct_device(args.port))
                     endpoint = root_acm._endpoint(args.port, connection)
 
@@ -430,12 +702,16 @@ def main(argv: list[str] | None = None) -> int:
                             raise ValueError("root endpoint changed")
 
                     check = check_endpoint
-                stage = "root transfer"
-                print("Root ACM open; starting transfer", flush=True)
-                feed.feed(fd, stream, pin)
-                print("Root verified in RAM; OS startup unconfirmed", flush=True)
-                if args.feed_only:
-                    return 0
+                if upload is None:
+                    assert check is not None
+                    check()
+                else:
+                    stage = "root transfer"
+                    print("Root ACM open; starting transfer", flush=True)
+                    feed.feed(fd, *upload)
+                    print("Root verified in RAM; OS startup unconfirmed", flush=True)
+                    if args.feed_only:
+                        return 0
                 stage = "systemd status"
                 print("Waiting for systemd status", flush=True)
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
@@ -448,7 +724,11 @@ def main(argv: list[str] | None = None) -> int:
                     previous_ms: int | None = None
                     previous_sample = 0
                     count = args.login_samples or 2
+                    seen: set[int] = set()
+                    pending: set[int] = set()
+                    previous_psi: tuple[int, dict[str, int]] | None = None
                     for sample in range(1, count + 1):
+                        early_sent = False
                         if sample > 1:
                             time.sleep(delay)
                         stage = f"login {sample}"
@@ -503,8 +783,16 @@ def main(argv: list[str] | None = None) -> int:
                                         break
                                     last = time.monotonic()
                                     stage = f"startup {sample}.{slot}"
-                                    report = client.startup(fd)
+                                    report = (
+                                        client.startup2(fd)
+                                        if args.startup2
+                                        else client.startup(fd)
+                                    )
                                     print(stage, json.dumps(report), flush=True)
+                                    if args.early_platform:
+                                        new = _rejections(report) - seen
+                                        pending.update(new)
+                                        seen.update(new)
                                     if "unavailable" in (
                                         report["file_probe"],
                                         report["system_probe"],
@@ -521,14 +809,22 @@ def main(argv: list[str] | None = None) -> int:
                                         if time.monotonic() + 4.5 > started + 30:
                                             print(stage, "skipped_budget", flush=True)
                                             break
-                                        observation = client.tracking(fd, previous_ms)
+                                        observation: dict[str, Any] = dict(
+                                            client.stock_tracking(fd, previous_ms)
+                                            if args.stock_tracking
+                                            else client.tracking2(fd, previous_ms)
+                                            if args.tracking2
+                                            else client.tracking(fd, previous_ms)
+                                        )
+                                        interval_gap = observation.pop("gap", False)
                                         print(
                                             stage,
                                             json.dumps(
                                                 {
                                                     "previous_sample": previous_sample
                                                     or None,
-                                                    "gap": sample > previous_sample + 1,
+                                                    "gap": sample > previous_sample + 1
+                                                    or interval_gap,
                                                     **observation,
                                                 }
                                             ),
@@ -537,14 +833,70 @@ def main(argv: list[str] | None = None) -> int:
                                         if observation["sample_ms"] is not None:
                                             previous_ms = observation["sample_ms"]
                                             previous_sample = sample
-                                        if "unavailable" in (
-                                            observation["head"],
-                                            observation["tail"],
+                                        if observation.get(
+                                            "incomplete"
+                                        ) or "unavailable" in (
+                                            observation.get("head"),
+                                            observation.get("tail"),
                                         ):
                                             unavailable(
-                                                stage, "tracking journal incomplete"
+                                                stage,
+                                                "stock observation incomplete"
+                                                if args.stock_tracking
+                                                else "tracking journal incomplete",
                                             )
+                                    if (
+                                        pending
+                                        and not early_sent
+                                        and time.monotonic() + _PLATFORM_SECONDS
+                                        <= started + 30
+                                    ):
+                                        stage = f"early-platform {sample}.{slot}"
+                                        early_sent = True
+                                        window = _early_window(
+                                            pending, client.platform(fd)
+                                        )
+                                        pending.clear()
+                                        print(stage, json.dumps(window), flush=True)
+                                        if window["coverage"] == "unavailable":
+                                            unavailable(
+                                                stage,
+                                                "platform journal query unavailable",
+                                            )
+                                    if args.psi:
+                                        stage = f"psi {sample}.{slot}"
+                                        # Never reserve time ahead of another probe or catch up.
+                                        deadline = started + (
+                                            30 if sample == count else (slot + 1) * 5
+                                        )
+                                        if (
+                                            time.monotonic() + client.PSI_SECONDS
+                                            >= deadline
+                                        ):
+                                            print(stage, "skipped_budget", flush=True)
+                                            previous_psi = None
+                                            continue
+                                        current = client.psi(fd)
+                                        if current is None:
+                                            print(stage, "unavailable", flush=True)
+                                            previous_psi = None
+                                            unavailable(
+                                                stage, "system pressure unavailable"
+                                            )
+                                            continue
+                                        index = (sample - 1) * 6 + slot
+                                        window_psi = _psi_window(
+                                            index, current, previous_psi
+                                        )
+                                        print(stage, json.dumps(window_psi), flush=True)
+                                        previous_psi = index, current
                             delay = max(0.0, 30 - (time.monotonic() - started))
+                    if pending:
+                        print(
+                            "early-platform skipped_budget",
+                            json.dumps({"marker_ms": sorted(pending)}),
+                            flush=True,
+                        )
                 if args.power:
                     stage = "power"
                     print(stage, json.dumps(client.power(fd, **options)), flush=True)
@@ -557,6 +909,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(markers), flush=True)
                     if markers["scope"] == "unavailable":
                         unavailable(stage, "SteamVR journal query unavailable")
+                if args.platform:
+                    stage = "platform"
+                    evidence = client.platform(fd)
+                    print(stage, json.dumps(evidence), flush=True)
+                    if evidence["coverage"] == "unavailable":
+                        unavailable(stage, "platform journal query unavailable")
                 if args.turnip:
                     stage = "turnip"
                     graphics = client.turnip(fd, **options)
@@ -580,6 +938,55 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(audio), flush=True)
                 if hands_pending:
                     observe_hands(fd)
+                if args.sharp_panel:
+                    stage = "sharp-panel"
+                    panel = client.panel(fd)
+                    print(stage, json.dumps(panel), flush=True)
+                    if panel["journal"] == "unavailable":
+                        unavailable(stage, "Sharp panel journal unavailable")
+                if args.aborts:
+                    stage = "aborts"
+                    counts = client.aborts(fd)
+                    print(stage, json.dumps(counts), flush=True)
+                    if counts is None:
+                        unavailable(stage, "abort counts unavailable")
+                if args.xcpu:
+                    stage = "xcpu"
+                    assert check is not None
+                    check()
+                    limits = client.xcpu(fd)
+                    check()
+                    print(stage, json.dumps(limits), flush=True)
+                    if limits is None:
+                        unavailable(stage, "compositor limits unavailable")
+                if args.volume_metadata:
+                    stage = "volume-metadata"
+                    assert check is not None
+                    check()
+                    volume = client.volume_metadata(fd)
+                    check()
+                    print(stage, json.dumps(volume), flush=True)
+                    if volume["main"] != "same":
+                        unavailable(stage, "volume metadata incomplete")
+                if args.installed_trial:
+                    stage = "installed trial endpoint"
+                    assert check is not None
+                    check()
+                    if args.persistence:
+                        stage = "persistence"
+                        assert callable(persistence)
+                        result = persistence(fd)
+                        check()
+                        if result not in (
+                            "written",
+                            "verified",
+                            "failed",
+                            "unavailable",
+                        ):
+                            raise ValueError("invalid persistence result")
+                        print(stage, result, flush=True)
+                        if result in ("failed", "unavailable"):
+                            incomplete.append(stage)
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None

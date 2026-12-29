@@ -9,8 +9,10 @@ publish = false
 [features]
 display-test = []
 trial-stream-return = []
+installed-trial = []
 
 [dependencies]
+phoenix-ram-cooling = { path = "../power/ram" }
 libc = "=0.2.191"
 sha2 = "=0.11.3"
 flate2 = "=1.1.11"

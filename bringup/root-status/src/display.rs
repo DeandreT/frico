@@ -17,7 +17,7 @@ const UNITS: [&str; 3] = [
     "steam.service",
 ];
 
-fn read(path: &Path, limit: u64) -> Option<String> {
+pub(super) fn read(path: &Path, limit: u64) -> Option<String> {
     let mut s = String::new();
     File::open(path)
         .ok()?
@@ -64,27 +64,7 @@ fn details(data: &str) -> String {
 }
 
 fn connector(drm: &Path) -> Option<String> {
-    let mut selected = None;
-    for entry in fs::read_dir(drm).ok()?.take(128) {
-        let path = entry.ok()?.path();
-        let Some((card, index)) = path.file_name()?.to_str()?.split_once("-DSI-") else {
-            continue;
-        };
-        if !card
-            .strip_prefix("card")
-            .is_some_and(|n| n.parse::<u32>().is_ok())
-            || index.parse::<u32>().is_err()
-            || !fs::read_link(drm.join(card).join("device/driver"))
-                .is_ok_and(|p| p.ends_with("msm_dpu"))
-        {
-            continue;
-        }
-        if selected.is_some() {
-            return None;
-        }
-        selected = Some(path);
-    }
-    let path = selected?;
+    let path = dsi_path(drm, false)?;
     let flag = |file: &str, yes: &str, no: &str| match read(&path.join(file), 64)
         .as_deref()
         .map(str::trim)
@@ -100,6 +80,37 @@ fn connector(drm: &Path) -> Option<String> {
         flag("enabled", "enabled", "disabled"),
         bit(native)
     ))
+}
+
+pub(super) fn dsi_path(drm: &Path, strict: bool) -> Option<std::path::PathBuf> {
+    let mut selected = None;
+    let mut entries = fs::read_dir(drm).ok()?;
+    for entry in entries.by_ref().take(128) {
+        let path = entry.ok()?.path();
+        let Some((card, index)) = path.file_name()?.to_str()?.split_once("-DSI-") else {
+            continue;
+        };
+        if !card
+            .strip_prefix("card")
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+            || index.parse::<u32>().is_err()
+        {
+            continue;
+        }
+        match fs::read_link(drm.join(card).join("device/driver")) {
+            Ok(p) if p.ends_with("msm_dpu") => (),
+            Err(_) if strict => return None,
+            _ => continue,
+        }
+        if selected.is_some() {
+            return None;
+        }
+        selected = Some(path);
+    }
+    if strict && entries.next().is_some() {
+        return None;
+    }
+    selected
 }
 
 fn writable() -> Option<bool> {

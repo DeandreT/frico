@@ -4,6 +4,8 @@
 mod battery;
 #[cfg(feature = "wire-fixture")]
 mod battery_fixture;
+#[cfg(feature = "wire-fixture")]
+mod fan_fixture;
 #[path = "../../ufs/src/inventory.rs"]
 #[cfg_attr(feature = "guest-fixture", allow(dead_code))]
 mod inventory;
@@ -16,6 +18,7 @@ mod protocol;
 mod transport;
 
 use inventory::{Partition, open_checked};
+use phoenix_ram_cooling::{Worker, consume_reports, open_phoenix_uart};
 use plan::Plan;
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -71,17 +74,28 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
         }
     };
     let (target, state) = plan.select(&rows)?;
-    if plan.boot {
-        plan.check_state(&open_checked(state, File::options().read(true))?)?;
-    }
+    let staged = if plan.boot {
+        Some(open_checked(state, File::options().read(true))?)
+    } else {
+        None
+    };
     let disk = open_checked(target, File::options().read(true).write(true))?;
     #[cfg(feature = "wire-fixture")]
     let disk = battery_fixture::Io::Disk(disk);
     let mut disk = disk;
-    plan.check_context(&rows, &disk)?;
+    if let Some(data) = &staged {
+        plan.admit_boot(&rows, &disk, data)?;
+    }
     require(scan()? == rows, "inventory changed")?;
     eprintln!("phoenix-install: writing paired {}", target.role);
-    let delivered = plan.deliver(&mut disk, receive);
+    let delivered = plan.deliver_checked(&mut disk, receive, |disk| {
+        if plan.guarded() {
+            require(scan()? == rows, "inventory changed before boot commit")?;
+            plan.admit_boot(&rows, disk, staged.as_ref().ok_or_else(inventory::invalid)?)?;
+            require(!EMERGENCY.load(Ordering::Acquire), "emergency shutdown")?;
+        }
+        Ok(())
+    });
     // Also flush a partially completed state transfer before poweroff.
     disk.sync_all()?;
     delivered?;
@@ -92,16 +106,23 @@ fn install(plan: &Plan, receive: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -
     }
     eprintln!("phoenix-install: verifying written extent");
     plan.verify(&mut disk)?;
+    if plan.guarded() {
+        inventory::check_file(target, &disk)?;
+        if !plan.boot {
+            plan.check_state(&disk)?;
+        }
+    }
     require(scan()? == rows, "inventory changed during transfer")?;
     // A worker requesting shutdown must not wait for a blocked disk. If
     // the syscall stalls or returns, don't report the interrupted install.
-    require(!EMERGENCY.load(Ordering::Acquire), "battery shutdown")?;
+    require(!EMERGENCY.load(Ordering::Acquire), "emergency shutdown")?;
     eprintln!("phoenix-install: verified {} {}", target.role, plan.bytes);
     Ok(())
 }
 
 #[cfg(any(not(feature = "guest-fixture"), feature = "wire-fixture"))]
 fn run() -> io::Result<()> {
+    eprintln!("FRICO_GUARDED_INSTALL_V2");
     let raw = fs::read("/install.plan")?;
     let plan = Plan::parse(&raw)?;
     let key = fs::read("/install.key")?
@@ -165,6 +186,22 @@ fn run() -> io::Result<()> {
 
 static EMERGENCY: AtomicBool = AtomicBool::new(false);
 
+fn cooling() -> io::Result<Worker> {
+    #[cfg(feature = "wire-fixture")]
+    let observe = fan_fixture::observe;
+    #[cfg(not(feature = "wire-fixture"))]
+    let observe = |_, _| {};
+    #[cfg(not(feature = "guest-fixture"))]
+    let (sys, node) = (Path::new("/sys"), Path::new("/dev/ttyHS1"));
+    #[cfg(feature = "guest-fixture")]
+    let (sys, node) = (Path::new("/fan"), Path::new("/dev/pts/0"));
+    Worker::discover(
+        move || open_phoenix_uart(sys, node),
+        &sys.join("class/thermal"),
+        consume_reports(|_| power_off(Err(io::ErrorKind::Other.into())), observe),
+    )
+}
+
 fn main() {
     assert_eq!(std::process::id(), 1, "installer PID 1 only");
     let result = (|| {
@@ -186,8 +223,17 @@ fn main() {
             check_virt()?;
             Path::new("/battery")
         };
-        let monitor = battery::Monitor::start(supply);
+        let monitor = battery::Monitor::try_start(supply)?;
+        #[cfg(feature = "wire-fixture")]
+        fan_fixture::prepare()?;
+        // Recovery must still work without the fan UART or a cooling thread.
+        let fan = cooling().ok();
         let result = run();
+        let _joined = fan.map(Worker::stop);
+        #[cfg(feature = "wire-fixture")]
+        if matches!(_joined, Some(Ok(()))) {
+            fan_fixture::retired();
+        }
         battery::finish(Some(monitor));
         result
     })();
@@ -201,9 +247,11 @@ fn power_off(result: io::Result<()>) -> ! {
     if result.is_err() {
         EMERGENCY.store(true, Ordering::Release);
         #[cfg(feature = "wire-fixture")]
-        battery_fixture::emergency();
+        if EMERGENCY.load(Ordering::Acquire) {
+            battery_fixture::emergency();
+        }
     }
-    // SAFETY: installer PID 1 or its battery worker. Never wait for
+    // SAFETY: installer PID 1 or either emergency worker. Never wait for
     // the transfer, a storage flush, or the peer before emergency poweroff.
     unsafe {
         libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF);

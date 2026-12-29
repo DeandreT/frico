@@ -3,12 +3,12 @@
 
 import os
 from pathlib import Path
-import select
 import stat
 import subprocess
 import sys
-import tempfile
 import time
+
+from seat_capture import capture
 
 CONTROL = "/usr/libexec/seat-pointer"
 RUNTIME = Path("/run/user/1000")
@@ -73,35 +73,7 @@ def verify() -> tuple[int, str, int]:
 
 
 def composition(control: str = CONTROL, phase: str = "png") -> str:
-    with tempfile.TemporaryDirectory(dir=RUNTIME) as folder:
-        fifo = Path(folder) / "frame.png"
-        os.mkfifo(fifo, 0o600)
-        fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-        try:
-            with subprocess.Popen(
-                ["gamescopectl", "screenshot", str(fifo), "3"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ) as cmd:
-                buf = bytearray()
-                start = time.monotonic()
-                try:
-                    while time.monotonic() - start < 38 and len(buf) < 6000000:
-                        if cmd.poll() is None and time.monotonic() - start > 8:
-                            raise TimeoutError("command")
-                        if select.select([fd], [], [], 0.2)[0]:
-                            buf.extend(os.read(fd, 65536))
-                            if buf.endswith(b"\0\0\0\0IEND\xaeB`\x82"):
-                                break
-                    else:
-                        raise TimeoutError("incomplete frame", len(buf))
-                    if cmd.wait(3):
-                        raise RuntimeError("composition request")
-                finally:
-                    if cmd.poll() is None:
-                        cmd.kill()
-        finally:
-            os.close(fd)
+    buf = capture(RUNTIME)
     result = subprocess.check_output([control, phase], input=buf, timeout=10)
     print("composition", round(time.monotonic(), 2), result.decode().strip())
     return result.decode().strip()

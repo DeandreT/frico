@@ -9,6 +9,16 @@ serial logs and runtime private. Never install this fixture on a board.
 
 ## Inputs
 
+For a diskless DRM ownership check alone, supply only the indexed Debian
+kernel described below. With Zig, libdrm headers, QEMU, kmod, cpio and an
+absolute private `TMPDIR`, run `python3 -B xr/driver/tests/virtio_handoff.py KERNEL`.
+Two unprivileged guest processes open virtio DRM separately. The first drops
+master and keeps its framebuffer alive. The second replaces only the primary
+plane's framebuffer. The host compares full QMP frames before and after the
+transfer and the first process's exit. A second trial records what happens
+when the first exits before replacement. This checks sampled virtual output;
+it cannot establish gapless scanout, panel timing or compositor compatibility.
+
 Use an empty private directory `$I` on build storage, with space for a
 temporary initramfs alongside each new log. Use simple paths without commas.
 Supply the following trusted inputs; the runner does not authenticate an

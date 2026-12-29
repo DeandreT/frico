@@ -56,10 +56,23 @@ if [[ -f /run/overlay_guest.py ]]; then
     python3 -IB /run/overlay_guest.py
     exit 0
 fi
-timeout -k 2 65 /run/observer >observer.log &
-client=$!
-for _ in {1..50}; do [[ -e /run/keys ]] && break; sleep .2; done
-[[ -e /run/keys ]]
+if [[ -f /run/split-buttons ]]; then
+    [[ -f /run/first_use.json && -f /run/audio && -f /run/sensors.so ]]
+    [[ ! -e /run/first-use-pose && ! -e /run/request-shutdown && ! -e /run/waiter ]]
+    timeout -k 2 65 /run/observer > >(tee observer.log) &
+    client=$!
+    for _ in {1..50}; do
+        [[ ! -e "$XDG_RUNTIME_DIR/checked" ]] || break
+        kill -0 "$client" 2>/dev/null || break
+        sleep .2
+    done
+    [[ -e "$XDG_RUNTIME_DIR/checked" ]] || exit 16
+else
+    timeout -k 2 65 /run/observer >observer.log &
+    client=$!
+    for _ in {1..50}; do [[ -e /run/keys ]] && break; sleep .2; done
+    [[ -e /run/keys ]]
+fi
 if [[ -f /run/request-shutdown && -f /run/sensors.so ]]; then
     python3 -IB /run/process.py &
     server=$!
@@ -75,12 +88,19 @@ else
     touch "$XDG_RUNTIME_DIR/start"
 fi
 result=0
+if [[ -f /run/split-buttons ]]; then
+    launch=0
+    wait "$server" || launch=$?
+    touch "$XDG_RUNTIME_DIR/server-ended"
+fi
 wait "$client" || result=$?
-cat observer.log
+if [[ ! -f /run/split-buttons ]]; then cat observer.log; fi
 echo "PICO client=$result"
 touch "$XDG_RUNTIME_DIR/done"
-launch=0
-wait "$server" || launch=$?
+if [[ ! -f /run/split-buttons ]]; then
+    launch=0
+    wait "$server" || launch=$?
+fi
 echo "PICO lifecycle=$launch"
 if [[ -f /run/first_use.json ]]; then
     read -r pid <"$XDG_RUNTIME_DIR/first-client"
@@ -125,6 +145,10 @@ if [[ -f /run/first_use.json ]]; then
     grep -q 'Stopping HMD pose update thread' "$logs/vrserver.txt"
     if grep -Eq 'VRMsg_StartVRCompositor|Args: -shutdown' "$logs/vrserver.txt"; then exit 15; fi
     echo FIRST-DRAIN-PASS
+    if [[ -f /run/split-buttons ]]; then
+        grep -qx 'SPLIT post=1' observer.log
+        if grep -Ei 'Headset control: (no volume keys|volume keys (grab|release):)' server.log "$logs/vrserver.txt"; then exit 17; fi
+    fi
     [[ $result == 0 ]]
     grep -qx 'FIRST stopped digital=1' observer.log
     echo FIRST-DIGITAL-PASS

@@ -6,10 +6,42 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+/// Call after Phoenix identification. Check ancestry and dev_t before opening
+/// the node and recheck the owned descriptor before any configuration or I/O.
+pub fn open_phoenix_uart(sys: &Path, node: &Path) -> io::Result<OwnedFd> {
+    let controller = sys
+        .join("bus/platform/devices/984000.serial")
+        .canonicalize()?;
+    let tty = sys.join("class/tty/ttyHS1").canonicalize()?;
+    if !tty.starts_with(controller) {
+        return Err(io::Error::other("wrong fan UART"));
+    }
+    let expected = fs::read_to_string(tty.join("dev"))?;
+    let check = |meta: fs::Metadata| {
+        let id = meta.rdev();
+        if meta.file_type().is_char_device()
+            && expected.trim() == format!("{}:{}", libc::major(id), libc::minor(id))
+        {
+            Ok(())
+        } else {
+            Err(io::Error::other("wrong fan device"))
+        }
+    };
+    check(node.symlink_metadata()?)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(node)?;
+    check(file.metadata()?)?;
+    Ok(file.into())
+}
 
 /// Dedicated awake controller. Dropping the handle signals cancellation;
 /// use `stop` for a synchronous join. No final duty or power command.
@@ -25,26 +57,54 @@ impl Worker {
     pub fn start(
         tty: OwnedFd,
         thermal: &Path,
-        mut report: impl FnMut(Report) + Send + 'static,
+        report: impl FnMut(Report) + Send + 'static,
     ) -> io::Result<Self> {
         let (stop, cancel) = mpsc::channel();
-        let mut port = Port::new(tty, cancel)?;
-        let mut zones = Zones::new(thermal);
-        let mut controller = Controller::default();
+        let port = Port::new(tty, cancel)?;
+        let zones = Zones::new(thermal);
+        let thread = thread::Builder::new().spawn(move || Self::run(port, zones, report))?;
+        Ok(Self { stop, thread })
+    }
+
+    /// For callers that must keep working without a UART. Retry independently
+    /// until acquired or stopped. A handle only confirms thread startup.
+    pub fn discover(
+        mut open: impl FnMut() -> io::Result<OwnedFd> + Send + 'static,
+        thermal: &Path,
+        report: impl FnMut(Report) + Send + 'static,
+    ) -> io::Result<Self> {
+        let (stop, cancel) = mpsc::channel();
+        let zones = Zones::new(thermal);
         let thread = thread::Builder::new().spawn(move || {
-            let mut next = Instant::now();
-            while !port.stopping() {
-                zones.refresh(&mut controller, port.elapsed());
-                let sample = controller.cycle(port.elapsed(), |id| zones.read(id), &mut port);
-                if port.stopping() {
+            loop {
+                if let Ok(tty) = open() {
+                    if let Ok(port) = Port::new(tty, cancel) {
+                        Self::run(port, zones, report);
+                    }
                     break;
                 }
-                report(sample);
-                next = (next + PERIOD).max(Instant::now());
-                port.wait(next.saturating_duration_since(Instant::now()));
+                if cancel.recv_timeout(Duration::from_millis(250)) != Err(RecvTimeoutError::Timeout)
+                {
+                    break;
+                }
             }
         })?;
         Ok(Self { stop, thread })
+    }
+
+    fn run(mut port: Port, mut zones: Zones, mut report: impl FnMut(Report)) {
+        let mut controller = Controller::default();
+        let mut next = Instant::now();
+        while !port.stopping() {
+            zones.refresh(&mut controller, port.elapsed());
+            let sample = controller.cycle(port.elapsed(), |id| zones.read(id), &mut port);
+            if port.stopping() {
+                break;
+            }
+            report(sample);
+            next = (next + PERIOD).max(Instant::now());
+            port.wait(next.saturating_duration_since(Instant::now()));
+        }
     }
 
     pub fn stop(self) -> thread::Result<()> {

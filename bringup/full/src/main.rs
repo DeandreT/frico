@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MIT
 //! Phoenix initramfs PID 1. The host supplies bytes, never a block-device name.
 pub(crate) mod battery;
+#[cfg(feature = "installed-trial")]
+mod installed_trial;
+mod state_spec;
 mod storage;
 pub(crate) mod transport;
 
 use flate2::read::GzDecoder;
+use phoenix_ram_cooling::{Worker, consume_reports, open_phoenix_uart};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 pub(crate) fn require(ok: bool, reason: &'static str) -> io::Result<()> {
@@ -169,13 +174,33 @@ fn arm_display(root: &std::path::Path, volatile_frame: bool) -> io::Result<()> {
     file.set_permissions(fs::Permissions::from_mode(0o444))
 }
 
+fn installed_cooling(sys: &'static Path, node: &'static Path) -> io::Result<Worker> {
+    Worker::discover(
+        move || {
+            require(
+                fs::read(sys.join("firmware/devicetree/base/compatible"))?
+                    == b"pico,phoenix\0qcom,sm8250\0",
+                "expected Phoenix",
+            )?;
+            open_phoenix_uart(sys, node)
+        },
+        &sys.join("class/thermal"),
+        consume_reports(
+            |_| power_off(Err(io::Error::other("hot with failed blower"))),
+            |_, _| {},
+        ),
+    )
+}
+
 fn installed_root(
-    supply: &'static std::path::Path,
+    supply: &'static Path,
+    cooling: impl FnOnce() -> io::Result<Worker>,
     open: impl FnOnce() -> io::Result<String>,
-) -> io::Result<(String, battery::Monitor)> {
+) -> io::Result<(String, battery::Monitor, Option<Worker>)> {
     // Discovery and first-boot verity construction can both block PID 1.
-    let monitor = battery::Monitor::start(supply);
-    Ok((open()?, monitor))
+    let monitor = battery::Monitor::try_start(supply)?;
+    let fan = cooling().ok();
+    Ok((open()?, monitor, fan))
 }
 
 fn boot() -> io::Result<()> {
@@ -219,14 +244,33 @@ fn boot() -> io::Result<()> {
         "root size",
     )?;
     let persistent = std::path::Path::new("/state.spec").try_exists()?;
+    #[cfg(feature = "installed-trial")]
+    require(persistent, "installed trial requires paired state")?;
+    #[cfg(feature = "installed-trial")]
+    let mut admitted = String::new();
     let supply = std::path::Path::new("/sys/class/power_supply/battery");
     let mut monitor = None;
+    let mut fan = None;
     let root = if persistent {
         require(kind == "btrfs", "persistent root format")?;
-        let (root, guard) = installed_root(supply, || {
-            storage::open(&fs::read_to_string("/state.spec")?, length)
+        let cooling = || installed_cooling(Path::new("/sys"), Path::new("/dev/ttyHS1"));
+        let (root, guard, worker) = installed_root(supply, cooling, || {
+            let state = fs::read_to_string("/state.spec")?;
+            #[cfg(feature = "installed-trial")]
+            installed_trial::admit(
+                &state,
+                &fs::read("/installed-trial.spec")?,
+                &fs::read("/sys/firmware/devicetree/base/compatible")?,
+            )?;
+            let root = storage::open(&state, length)?;
+            #[cfg(feature = "installed-trial")]
+            {
+                admitted = state;
+            }
+            Ok(root)
         })?;
         monitor = Some(guard);
+        fan = worker;
         root
     } else {
         eprintln!("phoenix-root: receiving {kind} {length}");
@@ -274,6 +318,8 @@ fn boot() -> io::Result<()> {
             fs::create_dir("/run/frico-home")?;
             mount("/ram/home", "/run/frico-home", "", libc::MS_BIND, "")?;
             mount("/run/frico-home", "/sysroot/home", "", libc::MS_BIND, "")?;
+            #[cfg(feature = "installed-trial")]
+            installed_trial::check_backing(Path::new("/"))?;
             // The root switch hides these mounts from systemd-shutdown.
             // OverlayFS and the home binds now hold their own references.
             // Drop the staging mounts so unmounting the overlay releases
@@ -297,10 +343,22 @@ fn boot() -> io::Result<()> {
             )?;
         }
     }
+    #[cfg(feature = "installed-trial")]
+    installed_trial::handoff(
+        Path::new("/run"),
+        admitted.as_bytes(),
+        phoenix_return_supported(),
+        || transport::gadget(std::time::Instant::now()),
+    )?;
     #[cfg(feature = "display-test")]
     if let Err(error) = arm_display(std::path::Path::new("/"), !persistent && kind == "btrfs") {
         // Never block power or the independent status/return service on this probe.
         eprintln!("phoenix-root: display control disabled: {}", error.kind());
+    }
+    // Retire the UART owner while /dev and /sys are still in place. Keep
+    // battery polling live through the join and recheck after chroot.
+    if let Some(worker) = fan {
+        let _ = worker.stop();
     }
     for dir in ["dev", "proc", "sys", "run"] {
         let dest = format!("/sysroot/{dir}");

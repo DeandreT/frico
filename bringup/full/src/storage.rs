@@ -88,20 +88,12 @@ fn measure(file: &File, expected: &str) -> io::Result<()> {
 }
 
 pub fn open(spec: &str, length: u64) -> io::Result<String> {
-    let mut lines = spec.lines();
-    let uuid = lines.next().unwrap_or_default();
-    let expected = lines.next().unwrap_or_default();
-    require(
-        uuid.len() == 32
-            && expected.len() == 64
-            && lines.next().is_none()
-            && uuid
-                .bytes()
-                .chain(expected.bytes())
-                .all(|b| b.is_ascii_hexdigit()),
-        "invalid state specification",
-    )?;
-    let disk = partition(uuid)?;
+    let state = super::state_spec::parse(spec.as_bytes())?;
+    let disk = partition(state.identity)?;
+    if state.prefix.is_some() {
+        state.check_guard(&File::open(&disk)?)?;
+        eprintln!("FRICO_STATE_V2 guard verified");
+    }
     mount(
         &disk,
         "/ram",
@@ -109,13 +101,21 @@ pub fn open(spec: &str, length: u64) -> io::Result<String> {
         libc::MS_NODEV | libc::MS_NOSUID,
         "errors=remount-ro",
     )?;
+    #[cfg(feature = "installed-trial")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        require(
+            fs::metadata("/ram")?.dev() == fs::metadata(&disk)?.rdev(),
+            "trial state mount mismatch",
+        )?;
+    }
     let image = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open("/ram/frame.btrfs")?;
     let meta = image.metadata()?;
     require(meta.is_file() && meta.len() == length, "Frame image length")?;
-    measure(&image, expected)?;
+    measure(&image, state.measurement)?;
     let ctl = File::open("/dev/loop-control")?;
     // SAFETY: LOOP_CTL_GET_FREE has no pointer argument.
     let id = unsafe { libc::ioctl(ctl.as_raw_fd(), 0x4c82, 0) };

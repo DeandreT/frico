@@ -1,14 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
+mod aborts;
 #[cfg(feature = "display-test")]
 mod direct;
 mod display;
 mod login;
+mod panel;
+#[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
+mod persistence;
+mod platform;
 mod power;
 mod probes;
+#[cfg(all(feature = "psi", not(feature = "display-test")))]
+mod psi;
 mod startup;
 mod steamvr;
+#[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+mod stock;
 mod turnip;
+#[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+mod volume;
+mod xcpu;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -167,14 +179,26 @@ fn serve(
     services: fn() -> String,
     login: fn() -> String,
     power: fn() -> String,
+    #[cfg(all(feature = "psi", not(feature = "display-test")))] pressure: fn() -> String,
     export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
     mut vkd3d: impl FnMut() -> String,
+    mut dxvk: impl FnMut() -> String,
     startup: fn() -> String,
     display: fn() -> String,
     early: fn() -> String,
+    #[cfg(all(feature = "startup2", not(feature = "display-test")))] early2: fn() -> String,
     tracking: fn() -> String,
+    #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+    mut tracking2: impl FnMut() -> String,
+    #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+    mut stock: impl FnMut() -> String,
+    panel: fn() -> String,
+    platform: fn() -> String,
+    aborts: fn() -> String,
+    xcpu: fn() -> String,
+    #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
@@ -203,14 +227,56 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
-                    #[cfg(feature = "display-test")]
-                    "FRICO_OS_DIRECT" => {
+                    #[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
+                    "FRICO_OS_PERSISTENCE" => {
                         pending = None;
-                        writeln!(tty, "FRICO_DIRECT_V1 {id} {}", direct::snapshot())?;
+                        let result = persistence::snapshot();
+                        writeln!(tty, "FRICO_PERSISTENCE_V1 {id} {result}")?;
+                    }
+                    #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+                    "FRICO_OS_VOLUME" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_VOLUME_V1 {id} {}", volume())?;
+                    }
+                    #[cfg(feature = "display-test")]
+                    "FRICO_OS_DIRECT2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_DIRECT2_V1 {id} {}", direct::snapshot())?;
+                    }
+                    "FRICO_OS_ABORTS" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_ABORTS_V1 {id} {}", aborts())?;
+                    }
+                    "FRICO_OS_XCPU" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_XCPU_V1 {id} {}", xcpu())?;
+                    }
+                    "FRICO_OS_PLATFORM" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PLATFORM_V1 {id} {}", platform())?;
+                    }
+                    "FRICO_OS_PANEL" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PANEL_V1 {id} {}", panel())?;
+                    }
+                    #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+                    "FRICO_OS_TRACKING2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_TRACKING2_V1 {id} {}", tracking2())?;
+                    }
+                    #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+                    "FRICO_OS_STOCK" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STOCK_V1 {id} {}", stock())?;
                     }
                     "FRICO_OS_TRACKING" => {
                         pending = None;
                         writeln!(tty, "FRICO_TRACKING_V1 {id} {}", tracking())?;
+                    }
+                    #[cfg(all(feature = "startup2", not(feature = "display-test")))]
+                    "FRICO_OS_STARTUP2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STARTUP2_V1 {id} {}", early2())?;
                     }
                     "FRICO_OS_STARTUP" => {
                         pending = None;
@@ -228,6 +294,10 @@ fn serve(
                         pending = None;
                         writeln!(tty, "FRICO_TURNIP_V1 {id} {}", graphics())?;
                     }
+                    "FRICO_OS_DXVK" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_DXVK_V1 {id} {}", dxvk())?;
+                    }
                     "FRICO_OS_VKD3D" => {
                         pending = None;
                         writeln!(tty, "FRICO_VKD3D_V1 {id} {}", vkd3d())?;
@@ -244,6 +314,11 @@ fn serve(
                     "FRICO_OS_LOGIN" => {
                         pending = None;
                         writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
+                    }
+                    #[cfg(all(feature = "psi", not(feature = "display-test")))]
+                    "FRICO_OS_PSI" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PSI_V1 {id} {}", pressure())?;
                     }
                     "FRICO_OS_POWER" => {
                         pending = None;
@@ -295,6 +370,10 @@ fn serve(
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+    if args == ["--volume-metadata"] {
+        return volume::helper();
+    }
     #[cfg(feature = "display-test")]
     if args == ["--display-supervisor"] {
         return direct::supervise();
@@ -325,14 +404,29 @@ fn main() -> io::Result<()> {
         probes::services,
         login::snapshot,
         power::snapshot,
+        #[cfg(all(feature = "psi", not(feature = "display-test")))]
+        psi::snapshot,
         export_ufs,
         station,
         turnip::snapshot,
         turnip::vkd3d,
+        turnip::dxvk::snapshot,
         steamvr::snapshot,
         display::snapshot,
         startup::snapshot,
+        #[cfg(all(feature = "startup2", not(feature = "display-test")))]
+        startup::named::snapshot,
         startup::tracking::snapshot,
+        #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+        startup::tracking::interval::sampler(),
+        #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+        stock::sampler(),
+        panel::snapshot,
+        platform::snapshot,
+        aborts::snapshot,
+        xcpu::snapshot,
+        #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+        volume::snapshot,
     )?;
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");

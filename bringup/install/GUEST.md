@@ -10,6 +10,19 @@ its filesystem and storage modules, and Fastboot 37.0.0. Use a fresh
 private directory on a Linux filesystem supporting range reflinks and hole punching.
 Keep the pair, logs and guest files private.
 
+For guarded media add `--state-spec-sha256 "$STATE_SPEC_SHA256"` to
+`installed_guest.py` and use the matching guarded state verifier. The helper
+checks the whole prefix. Each installed start must report guard admission;
+the detached host checks the page separately from the shorter ext4 range.
+Fastboot loopback exercises transport only. It produces no authenticated
+final boot installation receipt and cannot authorize boot return.
+
+For `full_wire_guest.py` with a guarded 16 or 106 GiB pair, supply both
+`--root "$ROOT"` and `--state-spec-sha256 "$STATE_SPEC_SHA256"` with the
+guarded wire fixture. The 16 GiB profile uses its own 1 MiB partition tail.
+The authenticated state receipt covers the declared prefix, including its
+guard. Chunk statistics exclude the plan's specification suffix.
+
 The state length selects the fixture. Both use a 100,663,296-byte boot
 partition. The 16 GiB case leaves 1 MiB of userdata padding. The 106 GiB
 case uses a 113,885,650,944-byte partition and checks all 69,017,600 trailing
@@ -251,6 +264,17 @@ control, cable behavior or UFS compatibility.
 
 ### Emergency shutdown on the small disk
 
+Append `--cooling` to the small `wire_guest.py` invocation to exercise a
+separate guest PTY with synthetic sysfs identity and temperatures. It checks
+a mismatched device number, delayed UART registration, duty/RPM refresh
+while the host withholds data, late GPU boost and normal retirement. Two
+other guests hold a generated zero write while the real battery poll fires
+during unanswered brightness-63 wake or the real two-minute hot stall
+policy fires. Both require the emergency flag, poweroff without a receipt
+and unchanged bytes outside that write. The hold is inside the fixture
+writer after a successful write, not a simulated kernel hang. The ordinary
+guest has no fan device. None of these cases measures airflow or durability.
+
 Append `--battery` to the small `wire_guest.py` invocation above. The
 QEMU-only wire build reads fixture files under `/battery`. A 59.0 °C
 reading with no capacity must allow the normal authenticated exchange.
@@ -266,6 +290,52 @@ receipt ordering. Only the acknowledgment case can already have a valid
 receipt. Interrupted writes have no required durable prefix. These checks
 use a private synthetic disk and cannot establish physical power loss
 behavior, cooling or battery accuracy.
+
+## Guarded installation and boot-only return
+
+Use the `wire-fixture` receiver and Debian kernel tree described below.
+Keep `TMPDIR` and `WORK` on private reflink-capable storage. First run
+`python3 -B -m unittest test_guarded_wire_guest` with `bringup/install`
+on the packer Python path, `WIRE_KERNEL` set to the absolute kernel tree
+and `WIRE_INIT` to the absolute receiver. This uses a generated 64 MiB
+state and dummy paired boot. The installed init is never executed here.
+
+For the integrated comparison, stage separate read-only copies of a fresh
+16 or 106 GiB guarded pair and root. Verify the copies against independently
+held hashes. Use the original specification pin from that handoff. The
+`Capacity` controls use sparse files to check the larger GPT and final
+chunk without assembling a pair or launching a guest.
+
+```sh
+python3 -B bringup/install/guarded_wire_guest.py --work "$WORK" \
+  --kernel "$WIRE_KERNEL" --init "$WIRE_INIT" --media "$MEDIA" \
+  --root "$ROOT" --state-spec-sha256 "$STATE_SPEC_SHA256"
+```
+
+Three fresh receiver boots share one generated disk. The first stages
+userdata, so omit the separate state-only run for this pair. Each operation
+uses a new key. The host waits for authenticated readback, acknowledgment
+and poweroff before using the completed plan digest. A Fastboot transfer
+cannot supply this evidence. Data counts exclude the specification and
+return context. Payload bytes include only transmitted chunks, including
+the actual length of a partial final chunk. Guest elapsed time runs from
+launch through exit; the overall time also covers planning and comparisons.
+
+For 106 GiB, the final 4096-byte guard starts at userdata byte
+113,816,629,248. Chunk 27,135 must carry the digest of the final 4 MiB
+including that guard. No omitted chunks may follow it. The fixture reports
+the preceding zero run and the maximum writable wait both overall and
+during the last attempted state chunk. Buffering can hide part of the gap.
+The 180-second writable and 7,200-second receipt limits stay unchanged.
+
+The synthetic capture includes the full 96 MiB boot, recovery, dtbo and
+vbmeta. After each shutdown the host checks the entire staged prefix,
+guard, nonzero tail, companions, GPT and expected boot bytes. The tail is
+1 MiB for 16 GiB and 69,017,600 bytes for 106 GiB. Recovery starts at the
+exact end of userdata, including the fractional MiB of padding. The
+paired image must retain the original padding. Return restores the full
+synthetic boot. This exercises the guest NVMe and virtual console paths;
+it cannot establish physical storage, USB or Android startup behavior.
 
 ## Full-size RAM installer wire
 

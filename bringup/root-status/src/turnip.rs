@@ -5,6 +5,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub(crate) mod dxvk;
+
 const UNKNOWN: &str = "unknown ?????????????";
 
 fn validated(data: &[u8]) -> Option<String> {

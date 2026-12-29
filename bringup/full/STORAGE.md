@@ -19,6 +19,10 @@ python3 bringup/full/pack.py "${common[@]}" \
   --state-gib 8 --output "$WORK/local"
 ```
 
+For [verified CV exclusion](CV.md), keep the selected `ROOT` and `--cv-kernel`
+in `common` for both fresh pairs and repacks. An original-root pair cannot
+switch to the selected filesystem by repacking its boot image.
+
 Omit the compressed-home overlay: it would cover the persistent home. The example
 size is for a storage test. With a 5 GiB root, the 8 GiB test pair fell
 short of the [Steam setup budget](PROVISION.md#create-and-inspect-the-pair)
@@ -35,6 +39,44 @@ rebuilds boot media without opening the volume. Existing upper files may
 hide changes to lower layers. Replacing a populated
 state image with a fresh one loses saved changes. Keep private copies of
 important files before switching pairs. This format provides no encryption.
+
+### Guarded state (opt in)
+
+For fresh offline media, add `--guarded-state` to `--state-gib`. The
+default remains the two-line UUID and measurement pair. Guarded media
+require an init with the `FRICO_STATE_V2 guard verified` capability string.
+Use a trusted build: the string detects incompatible builds but cannot
+authenticate the executable.
+
+The declared prefix keeps its full length. Its final 4,096 bytes are
+ASCII `G` outside the smaller ext4 filesystem. Never extend ext4 over
+this page or place it in partition padding. The canonical `state.spec`
+is at most 256 ASCII bytes, with LF after every line:
+
+```text
+FRICO_STATE_V2
+<32 lowercase UUID hex digits>
+<64 lowercase Frame fs-verity hex digits>
+<prefix bytes> <prefix bytes minus 4096> 4096
+4f936eee8955a5e746d06143545f337bdc303a4b18b48220e3934c65e0c1c019
+```
+
+Use unsigned decimal byte counts without leading zeros. The final line
+is the ordinary page's SHA-256. Separately retain `state.spec.sha256`
+from generation: it covers **all** specification bytes including the final
+LF. For guarded repacks, supply `--state-spec PATH --state-spec-sha256 HEX`
+with that independently retained digest. The packer never takes the pin
+from adjacent media. Keep the pin with the pair's records: removing both
+the guarded fields and the independent evidence leaves an ordinary-looking
+legacy specification. Repacking does not establish installation completion.
+
+After unique UUID discovery, guarded startup checks the live ext4 extent
+and reads the complete page before mounting writable. A short read or
+mismatch stops startup. A matching page allows ordinary journal recovery.
+Only use a transport and boot return path that explicitly support guarded
+media. Direct flashing cannot provide an authenticated installation receipt.
+
+### Installed startup
 
 PID 1 looks for the ext4 UUID on partitions visible through sysfs and
 devtmpfs. It mounts the matching volume writable, then enables fs-verity on
@@ -202,3 +244,46 @@ if grep -qw needs_recovery "$phase.header"; then exit 1; fi
 Do not repair the copy or count journal replay on the next start as a
 clean shutdown. `e2fsck -fn` can skip journal recovery and exit zero even
 when the superblock still advertises `needs_recovery`.
+
+### Reduced installed shutdown diagnostic
+
+Use `installed_release.py` only in a fresh private Linux guest workspace on a
+filesystem supporting range clones. Generate the 16 GiB `local/state.ext4`
+and `local/state.spec` pair above. Use the normal installed layers and the
+same state spec for the guest ramdisk. Add `release-fixture` and only
+`usr/lib/frico/check-storage` from `storage-fixture`; omit its forced poweroff
+unit. Supply the uncompressed ARM64 `Image` and static BusyBox from the
+[Debian virtual seat](virtual-seat.md). For this **NVMe** disk, extend that
+guide's `modprobe --show-depends` loop with `nvme virtio_pci dm_verity
+sha256_generic` before deduplicating. The generic list alone omits NVMe.
+Keep the dependency order and load every resulting module under `set -e`
+before `exec /init` in `/guest-start`. The reference `6.12.117+deb13-arm64`
+closure has 44 modules, including `nvme-auth`, `nvme-core`, then `nvme`.
+PCI host support, GPT, virtio PCI, SHA-256 and fs-verity are built in.
+The installed root measures `frame.btrfs` with fs-verity, then uses a
+read-only loop; the profile's dm-verity module does not replace fs-verity.
+
+Append the prelude as an uncompressed newc archive after decompressing the
+guest initramfs and padding it to a 512-byte boundary. Inspect **both**
+archives in the resulting `ram`. Match `/init`, `/state.spec`, the guest
+unit and scripts, executable `/guest-start` and `/busybox`, and every
+`/early` module to their staged bytes. Check kernel release, configuration,
+module vermagic and dependency order against the same kernel tree.
+Run `python3 -B /path/to/bringup/full/installed_release.py`
+from that workspace under the intended CPU affinity.
+
+The reduced service verifies both home binds and the read-only loop backing
+device around the existing user and overlay writes. It requests an ordinary
+reboot. Start QEMU with `-S` and the inherited QMP socket. After capability
+negotiation, require a stopped `prelaunch` state. Check the direct child's
+executable against the resolved binary, its parent, exact argument vector
+and affinity before sending `cont`. Repeat at first verity construction,
+requiring the same PID and start ticks. Neither sample may be empty.
+Record counts and classifications only. A proper byte prefix describes the
+read, not its cause. A later match cannot clear a failed check.
+Verify running state and the worker configuration after resume and consume
+events through disconnect. The target ext4 message marks entry to teardown. The host uses
+`libext2fs.so.2` to read the internal journal directly at the disk partition
+offset, then checks the detached view with `dumpe2fs` and `e2fsck -fn`.
+Check both results even when console, reset or process observations fail.
+Never restart from the disk or replay its journal to qualify the result.

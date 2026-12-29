@@ -14,8 +14,9 @@ From the repository root:
 
 ```bash
 set -eu
-mkdir "$WORK/variant"
+mkdir -p "$WORK/variant" "$WORK/power/ram"
 cp -r bringup/full/{Cargo.toml,Cargo.lock,src} "$WORK/variant/"
+cp -r bringup/power/ram/{Cargo.toml,src} "$WORK/power/ram/"
 patch -d "$WORK/variant" -p1 --fuzz=0 < bringup/install/tests/guarded-init.patch
 build() {
   RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
@@ -51,6 +52,25 @@ header change. This experiment assumes exclusive access and an independently
 reachable restart environment. It cannot demonstrate those, physical
 persistence, Android startup or recovery from mixed boot bytes.
 
+## Installed guard without a patch
+
+Build only `base` above. Replace `--variant "$WORK/modified/$p"` with
+`--candidate` to run the same compiled init with both legacy and guarded
+specifications. The two patched experiments remain separate controls.
+Compare journal replay against excluded boots and check the last guard
+byte and ext4 extent independently. One more boot uses a correctly sized
+generated file to exercise first-use fs-verity. The synthetic archive
+omits `/system`, so startup stops after the measurement. The failure
+path powers off without syncing the filesystem and can leave the next
+boot rebuilding the tree. Use the full installed guest with an orderly
+shutdown to verify persistence and remeasurement without rebuilding.
+
+To exercise packing with that init, set the [paired host verifier](../../../README.md)
+`FRICO_RS_BIN`, add `FRICO_GUARD_TEST_INIT="$WORK/base/$p"`
+to the Python unit test command below and include `test_guarded_state`.
+It uses the smallest whole-GiB prefix the packer accepts for a nonempty
+root (2 GiB sparse), generated board inputs and the actual boot wrapper.
+
 ## Reservation inside the generated prefix
 
 For a separate experiment use a **fresh** `WORK` and the same public
@@ -76,8 +96,8 @@ cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml \
 
 The host package uses dummy kernel and DT bytes. Pin the original
 specification independently in the model. Reject a stripped layout even
-if the remaining lines look valid. The current high-level inspector and
-reuse function require two lines. The fixture validates its own layout
+if the remaining lines look valid. Production inspection and reuse reject
+this historical third-line format. The fixture validates its own layout
 before exercising the ordinary chunk planner and receiver. Sparse decoding
 uses the existing peer on regular files without a transport or device.
 
@@ -90,13 +110,16 @@ independent environment will be reachable after interruption.
 ### Versioned boot return
 
 The same `--run-ignored all` command includes `prefix::versioned`. It
-uses two private directories, one per format. The legacy case uses the
-original feeder and target. The guarded case uses the same protocol
-and a fixture feeder restricted to one nonzero boot chunk. It appends
-the exact `FRICO_STATE_V2` specification to the final installation
-(`FRICOI02`) and return (`FRICOR02`) plans. The original parser must
-reject both. The fixture checks the operation and canonical specification
-before reusing the existing chunk and context checks.
+uses two private directories, one per format. Both use the production
+plan parser, feeder and authenticated session. The guarded case stages
+the complete generated prefix before installing and returning boot.
+`FRICOI02` appends the exact `FRICO_STATE_V2` specification after the
+state or boot chunk entries. `FRICOR02` appends it after the complete
+context. The original V1 parser rejected both new versions in the
+[historical comparison](https://github.com/DeandreT/frico/issues/911#issuecomment-8148126272).
+Keep the legacy-shaped negative controls and the independent one-chunk
+boot encoding check. The synthetic installed init carries only a marker;
+the host measures the actual generated root.
 
 The parent retains the capture manifest and specification digests in
 memory. It accepts a final plan digest only after verified readback and

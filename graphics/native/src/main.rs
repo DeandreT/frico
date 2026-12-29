@@ -10,6 +10,7 @@ use std::{
 
 const USAGE: &str = "\
 Usage: frico-gfx-check [options]
+       frico-gfx-check --dxvk-status [--mode hardware|gpu-only|lavapipe-test]
        frico-gfx-check --vkd3d-status [--mode hardware|gpu-only|lavapipe-test]
                                     JSON only; inspect selected Vulkan adapter without rendering
 
@@ -174,7 +175,13 @@ fn parse(
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--vkd3d-status") {
+    let query: Option<fn(FricoRunMode) -> serde_json::Value> =
+        match args.next().as_deref().and_then(|s| s.to_str()) {
+            Some("--dxvk-status") => Some(vulkan::dxvk_status),
+            Some("--vkd3d-status") => Some(vulkan::vkd3d_status),
+            _ => None,
+        };
+    if let Some(query) = query {
         let mode = match (args.next(), args.next(), args.next()) {
             (None, None, None) => Some(FRICO_RUN_MODE_HARDWARE),
             (Some(flag), Some(value), None) if flag == "--mode" => mode(&value),
@@ -184,7 +191,7 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         };
-        println!("{}", vulkan::vkd3d_status(mode));
+        println!("{}", query(mode));
         return ExitCode::SUCCESS;
     }
     if std::env::args_os().skip(1).eq(["--turnip-status"]) {

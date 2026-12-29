@@ -31,20 +31,72 @@ The helper never commands the backlight. A failed wait stops submission;
 if a driver hangs, the independent service timeout can interrupt cleanup.
 Only an observer can confirm what appeared in the lenses.
 
-Each pipe line is `FRICO_PRESENT_V1 stage reason vk hz ack kms release`.
+After the pattern wait the helper requests atomic property visibility on
+the existing DRM file (this includes universal planes). It reads current
+state without probing, taking master or committing a mode. The connected
+DSI encoder and connector `CRTC_ID` must agree. Require `ACTIVE=1`, a
+valid bonded Sharp mode with the pinned clock, sync positions and totals
+(907932 kHz / 4534 / 2225, rounded to 90 Hz), and exactly one routed
+primary with a nonzero framebuffer covering `(0,0) 4320×2160`. The legacy
+`GETCRTC` framebuffer describes the designated primary, which may differ
+from the routed one. Reads are bounded to 32 planes and 64 properties per
+object. Missing properties, overflow and conflicting evidence fail closed.
+These sequential reads do not measure physical refresh or prove light.
+
+Each pipe line is `FRICO_PRESENT_V2 stage reason vk hz ack kms release legacy`.
 `vk` is a signed Vulkan result or `?`. The stages, starting at zero, are
 gate, node, master, display, surface, swapchain, pattern, hold, black, cleanup
 and done. Reasons from zero are progress, pass, gate, hardware, access, busy,
 unsupported, Vulkan, timeout, KMS, cleanup and I/O. `hz` is zero until mode
 selection. `ack` combines completed pattern (1) and black (2) waits. `kms`
-is unchecked (0), active (1) or mismatch (2). Release is unacquired (0),
+is unchecked (0), verified (1), unavailable read (2), broken route (3),
+inactive (4), wrong geometry (5), invalid or unexpected timing (6),
+no routed primary (7), ambiguous evidence (8), missing framebuffer (9),
+wrong destination (10), missing mode (11) or wrong refresh (12).
+`legacy` records unknown (0), zero (1) or nonzero (2) `GETCRTC.fb_id`.
+Release is unacquired (0),
 acquired (1), released (2) or failed (3). Require successful exit **and**
-`FRICO_PRESENT_V1 10 1 ? 90 3 1 2`. An interrupted stream is inconclusive.
+`FRICO_PRESENT_V2 10 1 ? 90 3 1 2 L` with `L` equal to 1 or 2. An
+interrupted stream is inconclusive. V1 mismatch code 2 identified no
+specific predicate and cannot be interpreted as a V2 read failure.
 
 For device-free unit tests use `cargo +nightly nextest run --offline --locked
 --manifest-path graphics/native/Cargo.toml --features display-test --bin display-test`
 with an isolated target directory. These checks cover policy, pixel content
 and result sequencing. They never open a graphics device.
+
+## Packaged DXVK prerequisites
+
+`frico-gfx-check --dxvk-status` prints one JSON report for the first
+matching Turnip Adreno 650. `--mode gpu-only` selects the same adapter;
+`--mode lavapipe-test` selects Mesa Lavapipe instead. The query follows
+the caller's Vulkan loader and ICD settings. It needs no login or UI and
+creates no logical device, surface or swapchain.
+
+This checks the [adapter requirements](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_device_info.cpp#L692-L716)
+of `v2.7.1-498-ga6764047e587178` in the
+[ARM64 UMU-Proton 11.0-2e package](https://github.com/DeandreT/frico/issues/544#issuecomment-8100754346).
+The revision identifies the rules, not any locally installed DLL.
+The helper checks Vulkan 1.3, a nonempty queue family supporting both
+graphics and compute, and the [required features](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_device_info.cpp#L748-L1009).
+It uses core features through 1.3. This revision still looks up the
+extension names for maintenance5 and maintenance6 even on Vulkan 1.4.
+
+`required.checks` uses true, false and null for observed support, absence
+and unavailable evidence. A missing extension leaves its feature bits
+unqueried. Check `selected_device` and `error` first. Exit zero means the
+report was produced. `observed` covers only these default adapter checks;
+WineVulkan exposure, DXVK initialization, D3D feature levels, presentation
+and game compatibility remain untested.
+
+- Without an enabled descriptor heap, DXVK needs
+  [256 bytes of push constants](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_limits.h#L22).
+  The [default option](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_options.cpp)
+  disables heaps even on [automatically preferred drivers](https://github.com/doitsujin/dxvk/blob/a6764047e587178283fcde4073ae6e1410af594f/src/dxvk/dxvk_device_info.cpp#L462-L475).
+  `VK_EXT_descriptor_heap` reports the name alone. The helper does not
+  evaluate overrides or establish that a heap can be enabled.
+- `selected_device.storageBuffer8BitAccess` is informational for this
+  revision. Other DXVK releases can have different requirements.
 
 ## Packaged vkd3d-proton prerequisites
 
