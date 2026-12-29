@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Verify the installed runtime without a login
+Requires=home.mount steamos-create-homedir.service user-runtime-dir@1000.service
+After=home.mount steamos-create-homedir.service user-runtime-dir@1000.service
+Before=systemd-user-sessions.service sddm.service
+JobTimeoutSec=1190
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=1130
+TimeoutStopSec=10
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
+ExecStart=/usr/bin/python3 -IBu /usr/libexec/displayless-control.py ready
+ExecStart=/usr/bin/timeout -k 2 298 /usr/libexec/place1068
+ExecStart=/usr/bin/touch /run/frico-displayless
+ExecStart=/usr/bin/python3 -Bu /usr/libexec/observe1068.py
