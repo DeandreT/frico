@@ -16,18 +16,23 @@ BASE = HERE.parent / "steam-repair/tests"
 
 def main(root: str, kernel: str) -> None:
     spec = importlib.util.spec_from_file_location("boot", BASE / "run.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("Cannot load the repair fixture")
     boot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(boot)
-    kernel = Path(kernel).resolve()
-    root = Path(root).resolve()
+    kernel_dir = Path(kernel).resolve()
+    root_image = Path(root).resolve()
     for path, digest in (
-        (root, "668da2b1d32e9b779a1ee27ed570961ceaaf83a5dfeadd8129b62603223c319d"),
         (
-            kernel / "usr/bin/busybox",
+            root_image,
+            "668da2b1d32e9b779a1ee27ed570961ceaaf83a5dfeadd8129b62603223c319d",
+        ),
+        (
+            kernel_dir / "usr/bin/busybox",
             "7d93682be37cf6ed46699f6fff546b80bf133cf8ec342c2d04bc23387f78bc34",
         ),
         (
-            kernel / f"boot/vmlinuz-{boot.KVER}",
+            kernel_dir / f"boot/vmlinuz-{boot.KVER}",
             "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65",
         ),
     ):
@@ -36,9 +41,9 @@ def main(root: str, kernel: str) -> None:
                 raise ValueError(path.name)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
         os.chdir(tmp)
-        Path("kernel").symlink_to(kernel)
-        Path("busybox").symlink_to(kernel / "usr/bin/busybox")
-        Path("rootfs-A").symlink_to(root)
+        Path("kernel").symlink_to(kernel_dir)
+        Path("busybox").symlink_to(kernel_dir / "usr/bin/busybox")
+        Path("rootfs-A").symlink_to(root_image)
         for name in ("init", "repair-test.service"):
             shutil.copy(BASE / name, name)
         actors = (HERE / "actors.sh").read_text()
@@ -47,7 +52,7 @@ def main(root: str, kernel: str) -> None:
             .read_text()
             .replace('ACTORS = ""', f"ACTORS = {actors!r}")
         )
-        boot.HERE = Path.cwd()
+        vars(boot)["HERE"] = Path.cwd()
         sp.run(["mkfs.ext4", "-q", "-m", "0", "blank.img", "128M"], check=True)
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
             boot.ramdisk(Path(d), "lifetime", [], 0)
@@ -99,6 +104,7 @@ def main(root: str, kernel: str) -> None:
             with sp.Popen(
                 cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT
             ) as vm:
+                assert vm.stdout is not None
                 done = False
                 for raw in vm.stdout:
                     line = raw.decode(errors="replace").strip()

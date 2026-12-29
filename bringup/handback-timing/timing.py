@@ -58,7 +58,7 @@ class TimedPipe(io.RawIOBase):
         return True
 
     def readinto(self, buffer: Buffer) -> int:
-        size = self.pipe.readinto(buffer)
+        size: int | None = self.pipe.readinto(buffer)
         if size is None:
             raise BlockingIOError
         self.trace.mark("raw" if size else "eof", size)

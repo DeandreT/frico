@@ -11,11 +11,14 @@ mod persistence;
 mod platform;
 mod power;
 mod probes;
+#[cfg(all(feature = "psi", not(feature = "display-test")))]
+mod psi;
 mod startup;
 mod steamvr;
 mod turnip;
 #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
 mod volume;
+mod xcpu;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -174,6 +177,7 @@ fn serve(
     services: fn() -> String,
     login: fn() -> String,
     power: fn() -> String,
+    #[cfg(all(feature = "psi", not(feature = "display-test")))] pressure: fn() -> String,
     export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
@@ -184,9 +188,12 @@ fn serve(
     early: fn() -> String,
     #[cfg(all(feature = "startup2", not(feature = "display-test")))] early2: fn() -> String,
     tracking: fn() -> String,
+    #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+    mut tracking2: impl FnMut() -> String,
     panel: fn() -> String,
     platform: fn() -> String,
     aborts: fn() -> String,
+    xcpu: fn() -> String,
     #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
@@ -236,6 +243,10 @@ fn serve(
                         pending = None;
                         writeln!(tty, "FRICO_ABORTS_V1 {id} {}", aborts())?;
                     }
+                    "FRICO_OS_XCPU" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_XCPU_V1 {id} {}", xcpu())?;
+                    }
                     "FRICO_OS_PLATFORM" => {
                         pending = None;
                         writeln!(tty, "FRICO_PLATFORM_V1 {id} {}", platform())?;
@@ -243,6 +254,11 @@ fn serve(
                     "FRICO_OS_PANEL" => {
                         pending = None;
                         writeln!(tty, "FRICO_PANEL_V1 {id} {}", panel())?;
+                    }
+                    #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+                    "FRICO_OS_TRACKING2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_TRACKING2_V1 {id} {}", tracking2())?;
                     }
                     "FRICO_OS_TRACKING" => {
                         pending = None;
@@ -289,6 +305,11 @@ fn serve(
                     "FRICO_OS_LOGIN" => {
                         pending = None;
                         writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
+                    }
+                    #[cfg(all(feature = "psi", not(feature = "display-test")))]
+                    "FRICO_OS_PSI" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PSI_V1 {id} {}", pressure())?;
                     }
                     "FRICO_OS_POWER" => {
                         pending = None;
@@ -374,6 +395,8 @@ fn main() -> io::Result<()> {
         probes::services,
         login::snapshot,
         power::snapshot,
+        #[cfg(all(feature = "psi", not(feature = "display-test")))]
+        psi::snapshot,
         export_ufs,
         station,
         turnip::snapshot,
@@ -385,9 +408,12 @@ fn main() -> io::Result<()> {
         #[cfg(all(feature = "startup2", not(feature = "display-test")))]
         startup::named::snapshot,
         startup::tracking::snapshot,
+        #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+        startup::tracking::interval::sampler(),
         panel::snapshot,
         platform::snapshot,
         aborts::snapshot,
+        xcpu::snapshot,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::snapshot,
     )?;

@@ -59,6 +59,9 @@ python3 -IB -m unittest discover -s bringup/full -p test_stock_support.py
 
 ## Boundary for physical composition
 
+See [offline join and trial boundaries](stock-join.md) for checking a
+separately verified private stage without composing a boot image.
+
 Keep this layer inactive. A later join must independently verify the
 [read-only runtime layout](https://github.com/overpressure/packages/blob/a7886717/phoenix/pico4-base/preinit-mounted.sh#L23-L33):
 compatible `system` and `vendor`, CDSP modules at `vendor/dsp/cdsp`,
