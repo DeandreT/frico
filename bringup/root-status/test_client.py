@@ -29,6 +29,7 @@ def exercise_pty(trial: bool) -> None:
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
     if not trial:
+        os.write(0, b"FRICO_OS_PRESENT2 aaaaaaaaaaaaaaaa\n")
         os.write(0, b"FRICO_OS_PICOINIT aaaaaaaaaaaaaaaa\n")
         assert client.status_once(0) == "degraded"
     if os.environ.get("FRICO_TEST_PERSISTENCE") == "true":
@@ -277,6 +278,14 @@ def exercise_trial(fd: int) -> None:
         os.write(fd, request)
     else:
         os.write(fd, b"FRICO_OS_PICOINIT aaaaaaaaaaaaaaaa\n")
+    if os.environ.get("FRICO_TEST_PRESENT2") == "true":
+        arm(a)
+        poll = client.present_poll(fd)
+        assert poll["first"]["first_wait"] == "entered"
+        assert poll["replacement"]["poll"] == {"other_ms": 10, "rt_ms": None}
+        os.write(fd, request)
+    else:
+        os.write(fd, b"FRICO_OS_PRESENT2 aaaaaaaaaaaaaaaa\n")
     if os.environ.get("FRICO_TEST_PRESENT") == "true":
         arm(a)
         claims = client.present_summary(fd)

@@ -706,6 +706,55 @@ The user-owned hints never control a return or its verdict. Even two
 unavailable slots allow the independent fresh challenge. Transport or
 framing failures retain the existing strict failure handling.
 
+## Optional PRESENT2 polling evidence
+
+For a matched engineering responder, enable `present-poll` and the existing
+`--allow-bootloader` guard without `display-test`. This feature and
+`present-summary` are independent. Neither prepares or activates the
+[v2 producer](https://github.com/DeandreT/frico/blob/f35510956a1a3949cbb1cea806d0b3f3e98ae963/xr/driver/tests/present/poll.md).
+Use matching `client.py` and `status_observations.py` on the exclusive,
+already verified descriptor. `client.present_poll(fd)` makes one strict
+request under an absolute one-second deadline. There is no discovery,
+retry, v1 fallback or automatic transfer request. Check the same endpoint
+before and after the call. As with v1, use a fresh return challenge.
+
+`FRICO_OS_PRESENT2 <id>` clears any pending challenge. Its reply is
+`FRICO_PRESENT2_V1 <id> <first> <replacement>`. The suffix versions this
+reply grammar. Only `0xa2` words under `/run/frico-present-v2` qualify.
+Both slots use the v1 ownership, pinning and stable-read checks above.
+Read after attempts stop. The two reads cannot establish finality, an
+atomic pair, writer identity, service order or a crash association.
+
+Each claim is `missing`, `invalid`, `unstable`, `unknown`, `lost` or
+`overlap` without measurements, `unknown/<budget>` without call evidence,
+or `observed/<budget>/<flags>/<equal-other>/<equal-rt>/<poll-other>/<poll-rt>/<mixed-other>/<mixed-rt>`.
+Budget is `unknown`, `time`, `waits` or `reads`. Each milestone is `?`
+or the highest credited caller CPU threshold in milliseconds (10, 50, 90).
+Flags follow set bits 0–20 in order, joined by hyphens:
+
+```text
+wait returned zero timeout error entryrt returnrt interrupted cpu10 cpu50 cpu90
+counter read changed broken switch policy equal poll rt other
+```
+
+`entered` without a recorded return leaves the outcome unknown. Only a
+recorded first wait return with neither error nor timeout yields `ok`.
+First-wait CPU includes interrupted waits. `read` records a counter return;
+`changed` and `broken` can refer to later reads. Group milestones distinguish
+equal successful reads, zero-timeout waits returning timeout, and mixed
+prefixes. Each credits one sampled policy class with unchanged voluntary
+switch count. Separate flags or thresholds need not share an interval.
+
+Lost accounting or another caller within the window discards the claim.
+Expiry, including a late foreign caller, preserves the prefix. The five
+second, 256 wait and 4,194,304 counter limits bound producer observation;
+an open budget says nothing about completion. Later unreturned calls can
+be invisible. Caller CPU includes intervening work, policy changes can
+escape sampling and voluntary switches only approximate watchdog resets.
+Neither missing nor positive evidence establishes continuous RT execution,
+a watchdog crossing, signal origin or presentation outcome. Valid replies
+are informational; framing and transport failures remain strict errors.
+
 ## Controller tracking detail
 
 Stage `status_observations.py` beside `client.py` for display, startup and
