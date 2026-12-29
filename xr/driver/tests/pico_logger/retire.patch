@@ -1,0 +1,12 @@
+Copyright 2020,2024 Collabora, Ltd.
+SPDX-License-Identifier: BSL-1.0
+--- a/ovrd_driver.cpp
++++ b/ovrd_driver.cpp
+@@ -2649,0 +2650 @@ CServerDriver_Monado::Init: after logging instance creation failure
++		ovrd_log_cleanup();
+@@ -2656,0 +2658 @@ CServerDriver_Monado::Init: after instance destruction on system failure
++		ovrd_log_cleanup();
+@@ -2664,0 +2667 @@ CServerDriver_Monado::Init: after full XRT destruction on missing head
++		ovrd_log_cleanup();
+@@ -2722,0 +2726 @@ CServerDriver_Monado::Cleanup: after final instance destruction
++	ovrd_log_cleanup();
