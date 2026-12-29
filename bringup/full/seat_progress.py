@@ -11,6 +11,7 @@ import secrets
 import socket
 import subprocess as sp
 import time
+from typing import Any
 
 from seat_welcome import optional_log as log
 from welcome_observer import USER, Trial, run
@@ -31,7 +32,7 @@ LIMIT = 64
 LATE = ("sampled", "cutoff", "late_first", "teardown", "exit", "size_at", "cleanup")
 
 
-def record(path: Path, info: dict) -> None:
+def record(path: Path, info: dict[str, Any]) -> None:
     # Private datagrams only. No journal work or waiting in the visual bracket.
     values = [str(path), *(info[k] for k in FIELDS)]
     if "cutoff" in info:
@@ -44,7 +45,7 @@ def record(path: Path, info: dict) -> None:
         raise OSError("incomplete progress")
 
 
-def receipts(reader: socket.socket) -> list:
+def receipts(reader: socket.socket) -> list[tuple[str, dict[str, Any]]]:
     records = []
     for _ in range(LIMIT + 1):
         try:
@@ -98,7 +99,7 @@ def receipts(reader: socket.socket) -> list:
     return records
 
 
-def snapshot(invocation: str, pid: int, fd: int) -> sp.Popen:
+def snapshot(invocation: str, pid: int, fd: int) -> sp.Popen[bytes]:
     if not re.fullmatch("[0-9a-f]{32}", invocation) or pid <= 0:
         raise ValueError
     # JSON without --all caps each field at 4096 bytes. Never follow the journal.
@@ -136,7 +137,7 @@ class Journal:
         self.deferred = None
         self.folder = None
         self.fd: int | None = None
-        self.child: sp.Popen | None = None
+        self.child: sp.Popen[bytes] | None = None
 
     def prepare(
         self, runtime: Path = Path("/run/user/1000"), uid: int = 1000
@@ -218,7 +219,7 @@ class Journal:
         finally:
             os.close(fd)
 
-    def coverage(self, records: list) -> None:
+    def coverage(self, records: list[tuple[str, dict[str, Any]]]) -> None:
         if not self.late:
             return
         if self.interrupted or len(records) != self.expected:
@@ -276,7 +277,7 @@ class Journal:
                 os.close(self.fd)
 
 
-def classify(raw: bytes, records: list, end: float) -> None:
+def classify(raw: bytes, records: list[tuple[str, dict[str, Any]]], end: float) -> None:
     paths = [path for path, _ in records]
     unique = [(path, info) for path, info in records if paths.count(path) == 1]
     if len(unique) != len(records):

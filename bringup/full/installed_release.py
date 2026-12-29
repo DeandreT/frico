@@ -140,7 +140,7 @@ def prelaunch(stream: BufferedIOBase, events: list[dict[str, object]]) -> bool:
     if request(stream, events, "qmp_capabilities") != {}:
         return False
     status = request(stream, events, "query-status")
-    return (
+    return bool(
         isinstance(status, dict)
         and status["status"] == "prelaunch"
         and status["running"] is False
@@ -179,7 +179,7 @@ def monitor(
     )
     for line in stream:
         events.append(json.loads(line))
-    return valid
+    return bool(valid)
 
 
 def boot(identity: UUID) -> list[str]:

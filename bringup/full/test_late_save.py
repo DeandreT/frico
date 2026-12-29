@@ -16,6 +16,7 @@ import subprocess
 import sys
 from threading import Event
 import time
+from typing import Any, Unpack
 import unittest
 from unittest.mock import patch
 
@@ -44,7 +45,7 @@ class LateSave(unittest.TestCase):
         self.records = []
         self.frozen = []
 
-        def receive(path: Path, info: dict) -> None:
+        def receive(path: Path, info: dict[str, Any]) -> None:
             self.records.append((path, info))
             self.done.set()
 
@@ -58,12 +59,16 @@ class LateSave(unittest.TestCase):
         capture = client.capture
 
         def call(
-            runtime: Path, *, timeout: float, report: object, **kwargs: object
+            runtime: Path,
+            *,
+            timeout: float,
+            report: object,
+            **kwargs: "Unpack[visual.CaptureOptions]",
         ) -> bytes:
             self.assertEqual(timeout, 22)
             assert callable(report)
 
-            def freeze(info: dict) -> None:
+            def freeze(info: dict[str, Any]) -> None:
                 self.frozen.append(info)
                 report(info)
 
@@ -88,9 +93,10 @@ class LateSave(unittest.TestCase):
         self.assertEqual(path.stat().st_size, 0)
         return path
 
-    def finish(self) -> dict:
+    def finish(self) -> dict[str, Any]:
         self.late.stop()
         self.worker.result(timeout=4)
+        assert self.late.thread is not None
         self.assertFalse(self.late.thread.is_alive())
         self.assertEqual(list(self.peer.runtime.iterdir()), [])
         with self.assertRaises(ChildProcessError):

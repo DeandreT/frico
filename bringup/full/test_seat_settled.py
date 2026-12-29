@@ -121,7 +121,7 @@ class SettledFixture(unittest.TestCase):
                 frames = [self.frame] * 2
                 values = list(self.frame)
                 values[j] = bytes(v + 6 for v in values[j])
-                frames[i] = tuple(values)
+                frames[i] = values[0], values[1]
                 self.draw.return_value = frames
                 self.assertEqual(self.sample(0), 0)
         self.request.assert_not_called()
@@ -396,6 +396,7 @@ class SettledFixture(unittest.TestCase):
                     (vis.U, vis.I, vis.U, vis.U, vis.P),
                     strict=True,
                 ):
+                    assert isinstance(dest, type(c.byref(value)))
                     c.cast(dest, c.POINTER(ty))[0] = number
                 return 0
 

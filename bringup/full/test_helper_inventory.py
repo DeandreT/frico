@@ -221,12 +221,19 @@ class Inventory(unittest.TestCase):
             sweeps = 0
 
             def change(
-                path: Path, *args: object, case: str = mode, **kwargs: object
+                path: Path,
+                mode: str = "r",
+                buffering: int = -1,
+                encoding: str | None = None,
+                errors: str | None = None,
+                newline: str | None = None,
+                *,
+                case: str = mode,
             ) -> object:
                 nonlocal sweeps
-                if path == self.members and args == ("rb",):
+                if path == self.members and mode == "rb":
                     sweeps += 1
-                if path == self.members and args == ("rb",) and sweeps == 2:
+                if path == self.members and mode == "rb" and sweeps == 2:
                     self.make(24, 23, "62")
                     if case == "reuse":
                         self.make(23, 12, "99")
@@ -243,7 +250,7 @@ class Inventory(unittest.TestCase):
                         (self.proc(23) / "cgroup").write_text(
                             "0::" + self.group + "/child"
                         )
-                return original(path, *args, **kwargs)
+                return original(path, mode, buffering, encoding, errors, newline)
 
             with (
                 self.subTest(mode=mode),

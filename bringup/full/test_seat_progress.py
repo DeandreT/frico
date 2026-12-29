@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -92,6 +93,7 @@ class Progress(unittest.TestCase):
                 stderr=subprocess.PIPE,
             ) as child:
                 try:
+                    assert child.stderr is not None
                     raw = b""
                     while b"R " not in raw:
                         self.assertTrue(select.select([child.stderr], [], [], 3)[0])
@@ -101,9 +103,9 @@ class Progress(unittest.TestCase):
                     peer.synced.set()
                     stamp, _ = child.communicate(timeout=3)
                     self.assertEqual(child.returncode, 0)
-                    self.assertLessEqual(
-                        client.milestones(raw, 0, 1e12)["synced"], int(stamp) / 1e9
-                    )
+                    synced = client.milestones(raw, 0, 1e12)["synced"]
+                    assert synced is not None
+                    self.assertLessEqual(synced, int(stamp) / 1e9)
                 finally:
                     if child.poll() is None:
                         child.kill()
@@ -134,7 +136,7 @@ class Progress(unittest.TestCase):
         self.assertNotIn("secret", self.output.getvalue())
 
     def timeout(
-        self, runtime: Path, deadline: float, info: dict, diagnostic: bool
+        self, runtime: Path, deadline: float, info: dict[str, Any], diagnostic: bool
     ) -> None:
         self.assertTrue(diagnostic)
         info.update(request=1.0, _path=runtime, bytes=0)
@@ -149,12 +151,14 @@ class Progress(unittest.TestCase):
         info.update(request=1.0, retiring=2.0, retired=2.1)
 
         def fake_run(current: settled.Passive, marker: str) -> int:
+            journal = current.journal
+            assert journal is not None
             with patch.dict(os.environ, SEAT_PROGRESS_FD=str(current.evidence_fd)):
                 evidence.record(path, info)
             with patch.object(
                 evidence.Trial,
                 "stop",
-                side_effect=lambda: current.journal.start(invocation, 123),
+                side_effect=lambda: journal.start(invocation, 123),
             ):
                 current.stop()
             return 1
@@ -188,8 +192,8 @@ class Progress(unittest.TestCase):
             patch.object(evidence.sp, "Popen") as journal,
         ):
 
-            def spawn(*args: object, **kwargs: object) -> object:
-                os.write(kwargs["stdout"], raw)
+            def spawn(*args: object, stdout: int, **kwargs: object) -> object:
+                os.write(stdout, raw)
                 return journal.return_value
 
             journal.side_effect = spawn
@@ -253,17 +257,19 @@ class Progress(unittest.TestCase):
         ) as slow:
 
             def fake_run(current: settled.Passive, marker: str) -> int:
+                journal = current.journal
+                assert journal is not None
                 with patch.object(
                     evidence.Trial,
                     "stop",
-                    side_effect=lambda: current.journal.start("a" * 32, 123),
+                    side_effect=lambda: journal.start("a" * 32, 123),
                 ):
                     current.stop()
                 self.assertEqual(slow.returncode, -9)
                 with self.assertRaises(ChildProcessError):
                     os.waitpid(slow.pid, os.WNOHANG)
                 with self.assertRaises(OSError):
-                    os.fstat(current.journal.fd)
+                    os.fstat(journal.fd)
                 return 0
 
             with (

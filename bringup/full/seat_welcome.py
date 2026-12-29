@@ -11,7 +11,15 @@ import signal
 import subprocess as sp
 import sys
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict
+
+if TYPE_CHECKING:
+    from seat_capture import Late
+
+    class CaptureOptions(TypedDict, total=False):
+        progress: Callable[[Path, dict[str, Any]], None]
+        late: Late
+
 
 REGIONS = ((277, 177, 218, 384), (574, 715, 132, 55))
 REFERENCE = "74748a0a9712d5e012bd3758f6bc026e51dc82e1e61e4e68b6a1b13c0090afaf"
@@ -110,8 +118,8 @@ class Sequence:
 
 RUNTIME = Path("/run/user/1000")
 pending = False
-progress: Callable[[Path, dict], None] | None = None
-late = None
+progress: Callable[[Path, dict[str, Any]], None] | None = None
+late: "Late | None" = None
 
 
 def request() -> bytes:
@@ -124,7 +132,7 @@ def request() -> bytes:
     records: list[dict[str, object]] = []
     pending = True
     try:
-        options = {} if progress is None else {"progress": progress}
+        options: CaptureOptions = {} if progress is None else {"progress": progress}
         if late is not None:
             options["late"] = late
         data = seat_capture.capture(
@@ -164,8 +172,8 @@ def request() -> bytes:
     if (
         len(records) != 1
         or pending
-        or info["outcome"] != "ok"
-        or info["completion"] is None
+        or records[0]["outcome"] != "ok"
+        or records[0]["completion"] is None
     ):
         raise RuntimeError("composition-receipt")
     return data
@@ -554,7 +562,7 @@ class Surfaces:
                 return -1
             if not count.value:
                 return 0  # Gamescope publishes an empty CARDINAL for no selection.
-            return c.cast(data, c.POINTER(U))[0] & 0xFFFFFFFF if data else -1
+            return int(c.cast(data, c.POINTER(U))[0]) & 0xFFFFFFFF if data else -1
         finally:
             if data:
                 self.release(data)
