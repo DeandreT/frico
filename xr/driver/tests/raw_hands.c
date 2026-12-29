@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
-#include "hand_writer.h"
 
 static int64_t now(void) {
     struct timespec ts;
@@ -33,6 +32,8 @@ static bool quitting(struct VR_IVRSystem_FnTable *vr) {
     return false;
 }
 
+#ifndef FRICO_LOOKUP_CONTROL
+#include "hand_writer.h"
 static void write_pose(FILE *out, const TrackedDevicePose_t *p) {
     for (int j = 0; j < 3; j++)
         for (int k = 0; k < 4; k++)
@@ -45,6 +46,12 @@ static void write_pose(FILE *out, const TrackedDevicePose_t *p) {
 
 #ifdef FRICO_PUBLIC_AIM
 #include "public_aim.h"
+#endif
+#ifdef FRICO_RENDER_LOOKUP
+#ifdef FRICO_PUBLIC_AIM
+#error "Use separate observers for input and render lookup"
+#endif
+#include "render_lookup.h"
 #endif
 
 int main(void) {
@@ -64,6 +71,13 @@ int main(void) {
     mark("init-returned");
     FILE *out = NULL;
     int result = 4;
+#ifdef FRICO_RENDER_LOOKUP
+    struct lookup probe = {0};
+    if (access("/run/user/1000/hand-manifest-verified", F_OK) ||
+        access("/run/hand-early-background", F_OK) ||
+        access("/run/hand_recovery.py", R_OK))
+        goto shutdown;
+#endif
     struct VR_IVRSystem_FnTable *vr = (void *)get("FnTable:IVRSystem_023", &error);
     if (!vr || error)
         goto shutdown;
@@ -129,6 +143,9 @@ int main(void) {
             write_pose(out, &p[i]);
         }
         fputc('\n', out);
+#ifdef FRICO_RENDER_LOOKUP
+        lookup_step(&probe, vr, get, left, right, p, now() - start);
+#endif
 #ifdef FRICO_PUBLIC_AIM
         if (aim_step(vr, start, tick + 4800000))
             goto shutdown;
@@ -137,13 +154,17 @@ int main(void) {
     }
     result = 0;
     mark("sampling-complete");
-#ifdef FRICO_PUBLIC_AIM
+#if defined(FRICO_PUBLIC_AIM) || defined(FRICO_RENDER_LOOKUP)
     if (quitting(vr))
         result = 8;
 #else
     (void)quitting(vr);
 #endif
 shutdown:
+#ifdef FRICO_RENDER_LOOKUP
+    if (!lookup_finish(&probe) && !result)
+        result = 9;
+#endif
     if (result == 6)
         mark("sampling-incomplete");
     if (out && hand_writer_failed(out))
@@ -157,3 +178,4 @@ shutdown:
     mark("shutdown-returned");
     return result;
 }
+#endif
