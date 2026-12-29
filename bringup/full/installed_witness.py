@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Host-only checks for a disposable installed seat. Never emit argv or headers."""
 
+from collections.abc import Callable
 import ctypes as c
 from dataclasses import dataclass
 import os
@@ -8,7 +9,102 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+from typing import BinaryIO
 from uuid import UUID
+
+
+class Console:
+    """First host receipt per category. A quiet interval is not a guest clock."""
+
+    def __init__(self, elapsed: Callable[[], float]) -> None:
+        self.elapsed = elapsed
+        self.first: dict[str, float] = {}
+        self.last_line: float | None = None
+        self.end = "pending"
+        self.ended: float | None = None
+
+    def uncertain(self) -> None:
+        self.first.setdefault("uncertain", self.elapsed())
+
+    def _observe(self, row: bytes, stamp: float) -> None:
+        if row == b"phoenix-root: exec systemd":
+            self.first.setdefault("exec-attempt", stamp)
+        elif (
+            re.fullmatch(rb"phoenix-root: stopped: [^\r\n]+", row)
+            and row.count(b"phoenix-root:") == 1
+        ):
+            self.first.setdefault("init-stopped", stamp)
+        elif b"phoenix-root: exec systemd" in row or b"phoenix-root: stopped:" in row:
+            self.uncertain()
+        elif match := re.fullmatch(
+            rb"(?:\[FAILED\] |systemd\[1\]: )?Failed to (?:start|mount) "
+            rb"(home\.mount|steamos-create-homedir\.service|systemd-sysctl\.service|installed-release\.service)"
+            rb"(?:\.| - [^\r\n]+)?",
+            row,
+        ):
+            self.first.setdefault(match[1].decode("ascii") + "-failed", stamp)
+
+    def read(
+        self,
+        stream: BinaryIO,
+        consume: Callable[[bytes], None],
+        failures: dict[bytes, str],
+        reject: Callable[[str], None],
+    ) -> None:
+        """Scan every chunk for failures. Only deliver complete bounded records."""
+        pending = failures.copy()
+        overlap = max(map(len, pending), default=1) - 1
+        tail = b""
+        draining = False
+        try:
+            while True:
+                line = stream.readline(4097)
+                if not line:
+                    self.end = "partial" if draining else "eof"
+                    return
+                stamp = self.elapsed()
+                window = tail + line
+                for text, tag in list(pending.items()):
+                    if text in window[max(0, len(tail) - len(text) + 1) :]:
+                        # A busy loop before detach is allowed. A later one is not.
+                        if tag != "left":
+                            del pending[text]
+                        self.first.setdefault(tag, stamp)
+                        reject(tag)
+                complete = line.endswith(b"\n")
+                tail = window[-overlap:] if overlap and not complete else b""
+                if draining or len(line) > 4096:
+                    self.first.setdefault("oversize", stamp)
+                    draining = not complete
+                    continue
+                if not complete:
+                    draining = True
+                    continue
+                self.last_line = stamp
+                row = line[:-1].removesuffix(b"\r")
+                self._observe(row, stamp)
+                try:
+                    consume(line)
+                except Exception:  # noqa: BLE001 - never export a parser exception or its input
+                    self.first.setdefault("handler-error", stamp)
+        except (OSError, ValueError):
+            self.end = "read-error"
+        finally:
+            self.ended = self.elapsed()
+
+    def report(self) -> None:
+        try:
+            print(
+                "console",
+                self.first,
+                "last-line",
+                self.last_line,
+                self.end,
+                self.ended,
+                flush=True,
+            )
+        except (OSError, ValueError):
+            return
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 from contextlib import redirect_stdout
 from dataclasses import replace
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,125 @@ Journal start: 0
 
 
 class InstalledWitness(unittest.TestCase):
+    def test_console_milestones(self) -> None:
+        ticks = iter(range(10))
+        console = witness.Console(lambda: float(next(ticks)))
+        stream = BytesIO(
+            b"phoenix-root: exec systemd\r\n"
+            b"phoenix-root: exec systemd\n"
+            b"systemd[1]: Failed to start steamos-create-homedir.service - PRIVATE\n"
+            b"[FAILED] Failed to mount home.mount.\n"
+            b"phoenix-root: stopped: PRIVATE\n"
+            b"PRIVATE phoenix-root: exec systemd\n"
+        )
+        console.read(stream, lambda _: None, release.FAILURES, self.fail)
+        self.assertEqual(
+            console.first,
+            {
+                "exec-attempt": 0,
+                "steamos-create-homedir.service-failed": 2,
+                "home.mount-failed": 3,
+                "init-stopped": 4,
+                "uncertain": 6,
+            },
+        )
+        self.assertEqual((console.last_line, console.end, console.ended), (5, "eof", 7))
+        with redirect_stdout(StringIO()) as output:
+            console.report()
+        self.assertNotIn("PRIVATE", output.getvalue())
+
+    def test_console_boundaries(self) -> None:
+        class Broken(BytesIO):
+            def readline(self, size: int | None = -1, /) -> bytes:
+                raise OSError("PRIVATE")
+
+        for stream, end in (
+            (BytesIO(), "eof"),
+            (Broken(), "read-error"),
+            (BytesIO(b"phoenix-root: exec systemd"), "partial"),
+        ):
+            console = witness.Console(lambda: 1.0)
+            console.read(stream, lambda _: None, release.FAILURES, self.fail)
+            self.assertEqual(
+                (console.end, console.ended, console.last_line), (end, 1, None)
+            )
+            self.assertFalse(console.first)
+
+        def consume(line: bytes) -> None:
+            if line == b"bad\n":
+                raise ValueError("PRIVATE")
+            if not release.reference_fragment(line):
+                seen.append(release.marker(line, IDENTITY))
+
+        seen: list[str | None] = []
+        console = witness.Console(lambda: 2.0)
+        console.read(
+            BytesIO(
+                b"x" * 4097 + b"FRICO_STATE_BINDS\nbad\n"
+                b"mixed FRICO_STATE_WRITTEN\nFRICO_STATE_LOOP\r\nFRICO_STATE_BINDS"
+            ),
+            consume,
+            release.FAILURES,
+            self.fail,
+        )
+        self.assertEqual(seen, ["loop"])
+        self.assertEqual(console.first, {"oversize": 2, "handler-error": 2})
+        self.assertEqual(console.end, "partial")
+
+    def test_discarded_failures(self) -> None:
+        oom = b"Out of memory: Killed process"
+        for data, expected, end in (
+            (b"Kernel panic", ["panic"], "partial"),
+            (b"x" * 9000 + oom + b" FRICO_STATE_LOOP\n", ["oom"], "eof"),
+            (b"x" * 4094 + oom + b"Kernel panic", ["oom", "panic"], "partial"),
+            (b"FRICO_STATE_LOOP Kernel panic " + oom + b"\n", ["panic", "oom"], "eof"),
+            (b"Kernel pan\nic\n", [], "eof"),
+        ):
+            marks = MARKERS.copy()
+            rows: list[bytes] = []
+            console = witness.Console(lambda: 1.0)
+            console.read(BytesIO(data), rows.append, release.FAILURES, marks.append)
+            self.assertEqual(console.end, end)
+            self.assertCountEqual(witness.handback_errors(marks, [RESET], 0), expected)
+            self.assertFalse(
+                [
+                    row
+                    for row in rows
+                    if not release.reference_fragment(row)
+                    and release.marker(row, IDENTITY)
+                ]
+            )
+            if len(data) > 4096 or end == "partial":
+                self.assertFalse(rows)
+
+    def test_loop_warning_order(self) -> None:
+        warning = b"Not all loop devices detached"
+        early = warning + b"\nAll loop devices detached.\nRestarting system\n"
+        for late in (
+            b"",
+            warning + b"\n",
+            warning,
+            b"x" * 9000 + warning + b" All loop devices detached.\n",
+            b"x" * 4091 + warning + b"\n",
+            b"x" * 8187 + warning,
+        ):
+            marks = ["home", "bind"]
+
+            def consume(line: bytes, marks: list[str] = marks) -> None:
+                tag = release.marker(line, IDENTITY)
+                if tag and tag not in release.FAILURES.values():
+                    marks.append(tag)
+
+            console = witness.Console(lambda: 1.0)
+            console.read(BytesIO(early + late), consume, release.FAILURES, marks.append)
+            self.assertEqual(
+                marks[2:], ["left", "detach", "reboot"] + (["left"] if late else [])
+            )
+            self.assertEqual(
+                witness.handback_errors(marks, [RESET], 0),
+                ["loop-order"] if late else [],
+            )
+
     def test_original_journal_is_independent(self) -> None:
         sb = bytearray(1024)
         struct.pack_into("<I", sb, 224, 8)
