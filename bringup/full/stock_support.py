@@ -217,6 +217,11 @@ def stage(inputs: Path, output: Path, layers: tuple[Path, ...] = ()) -> None:
     files, modes = projection(inputs)
     for layer in layers:
         check_overlap(layer, set(files) | set(MOUNTS))
+    _publish(output, files, modes)
+
+
+def _publish(output: Path, files: dict[str, bytes], modes: dict[str, int]) -> None:
+    """Publish an already verified projection without replacing an existing tree."""
     with TemporaryDirectory(dir=output.parent) as tmp:
         tree = Path(tmp) / "overlay"
         for name in MOUNTS:

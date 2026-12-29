@@ -116,7 +116,9 @@ def inventory(root: Path, pin: str) -> dict[str, str]:
     return result
 
 
-def overlaps(base: Path, files: dict[str, str], names: list[str]) -> int:
+def overlaps(
+    base: Path, files: dict[str, str], names: list[str], *, root: Path | None = None
+) -> int:
     require(
         len(set(names)) == len(names) == 9
         and "cdsp.mdt" in names
@@ -135,9 +137,18 @@ def overlaps(base: Path, files: dict[str, str], names: list[str]) -> int:
         # The firmware stage is private (0600); pack.entries installs it as 0644.
         regular(path, 0o600)
         with path.open("rb") as stream:
+            if root is not None:
+                # Compare directly in one baseline pass without staging its bytes.
+                with (root / FW / name).open("rb") as source:
+                    digest = hashlib.sha256()
+                    while chunk := source.read(65536):
+                        require(stream.read(len(chunk)) == chunk, "firmware conflict")
+                        digest.update(chunk)
+                    require(not stream.read(1), "firmware conflict")
+            else:
+                digest = hashlib.file_digest(stream, "sha256")
             require(
-                hashlib.file_digest(stream, "sha256").hexdigest()
-                == files.get(FW + path.name),
+                digest.hexdigest() == files.get(FW + path.name),
                 "firmware conflict",
             )
     return len(names)
