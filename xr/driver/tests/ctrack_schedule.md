@@ -1,5 +1,20 @@
 # Naturally scheduled native CTrack aims
 
+This topic runs the elapsed-position candidate only. Keep the Git object
+for [the candidate generator](https://github.com/DeandreT/frico/blob/0453ca1bff755d382430e68ec9fb5d790cdda3f7/xr/driver/tests/ctrack_candidate.py)
+available locally. The launcher applies its behavioral edits to the private
+archive, omits the deterministic fixture's diagnostics and verifies both
+resulting file hashes before compilation. To check correspondence, generate
+the deterministic candidate sources separately with the observer insertions
+from the same revision's `ctrack_aim.sh`. Remove the standalone `::timing::`
+statements and compare all remaining lines ignoring indentation. No model
+or motion run is needed for that comparison.
+
+The transition uses elapsed source time between consecutive moving 6DoF
+updates. Resuming without a predecessor suppresses the prior velocity
+advance; initialization, resets and fallback retain the legacy step.
+The scheduled observer sees the resulting poses, not internal step values.
+
 Use the [native aim recipe](ctrack_aim.md) inputs and private scratch on
 Linux x86-64 with GCC and GNU binutils. Keep all models, pose records and
 images private. The launcher builds and runs once, then removes its build
@@ -70,3 +85,14 @@ records exactly at the original set 8–16 exposure timestamps. The latter
 can occur in the next request bin. Counts of distinct states in overlapping
 views are not additive. Preserve the [fixed-snapshot result](https://github.com/DeandreT/frico/issues/772)
 independently of this asynchronous observation.
+
+Group −2 combines restoration request bins 8–16, counting distinct source
+states across bin boundaries once. Bin 17 prints separately even without
+misses. Group −3 covers eligible selections of right sources 1006–1010.
+Report the first eligible selection at or after source 1006 separately.
+Source indices 951–1005 count current placed still 3DoF outputs with zero
+lead and compare unpredicted positions with the preceding source within
+1e-9 m. Held requests are grouped by selected source. The two flanking
+request times are relative to the monotonic origin; a missing source
+index of −1 means that side was unobserved. Neither these selections nor
+the worker outputs establish the exact publication times.
