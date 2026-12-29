@@ -6,7 +6,6 @@ from array import array
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -169,66 +168,7 @@ def _early_window(markers: set[int], evidence: dict[str, Any]) -> dict[str, Any]
 
 
 def _prepare_capture(directory: Path) -> Callable[[int], str]:
-    if not directory.is_absolute() or directory.resolve().is_relative_to(
-        HERE.parents[1]
-    ):
-        raise ValueError(
-            "use an absolute private capture directory outside the checkout"
-        )
-    if not hasattr(client, "status_once"):
-        raise ValueError("use the matching root-status/client.py for capture")
-    sys.path.insert(0, str(HERE.parent / "ufs"))
-    try:
-        from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm  # ty: ignore[import-not-found]
-        import receive
-    except ImportError as exc:
-        raise ValueError(
-            "UFS capture requires bringup/ufs/receive.py and cryptography"
-        ) from exc
-    finally:
-        sys.path.pop(0)
-    if not hasattr(receive, "load_recipient"):
-        raise ValueError("use the matching ufs/receive.py for capture")
-
-    digest_path = directory / "installed.json.sha256"
-
-    def fresh() -> None:
-        if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
-            raise ValueError("expected a writable capture directory")
-        if any(
-            os.path.lexists(p)
-            for p in (directory / "images", directory / "inventory-only", digest_path)
-        ):
-            raise ValueError("capture directory already used; select a fresh recipient")
-
-    fresh()
-    try:
-        receive.load_recipient(directory)
-    except (TypeError, UnsupportedAlgorithm) as exc:
-        raise ValueError("invalid UFS recipient") from exc
-
-    def capture(fd: int) -> str:
-        fresh()
-        try:
-            kind = receive.receive(fd, directory, paced=True)
-        except (InvalidTag, TypeError, UnsupportedAlgorithm) as exc:
-            raise ValueError(
-                "UFS recipient or encrypted record verification failed"
-            ) from exc
-        if kind == "images":
-            manifest = (directory / "images/installed.json").read_bytes()
-            digest = hashlib.sha256(manifest).hexdigest()
-            with os.fdopen(
-                os.open(digest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "w"
-            ) as out:
-                out.write(digest + "\n")
-                out.flush()
-                os.fsync(out.fileno())
-        elif kind != "inventory-only":
-            raise ValueError("unexpected UFS result")
-        return kind
-
-    return capture
+    return feed.prepare_capture(directory, HERE, client)
 
 
 def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
