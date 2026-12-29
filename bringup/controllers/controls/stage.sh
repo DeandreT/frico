@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -eu
 if [ "$#" != 3 ]; then
-    [ "$#" = 4 ] && [ "$4" = --permanent-maintenance ] || exit 2
+    [ "$#" = 4 ] && { [ "$4" = --permanent-maintenance ] || [ "$4" = --observe-init ]; } || exit 2
 fi
 root=$1
 here=$(dirname "$0")
@@ -12,7 +12,10 @@ wants=$root/etc/systemd/user/steamvr.service.wants
 mkdir "$root"
 mkdir -p "$bin" "$wants"
 install -m644 "$here/dashboard.py" "$here/panel.py" "$bin/"
-if [ "$#" = 4 ]; then
+if [ "${4-}" = --observe-init ]; then
+    sed -i 's/^OBSERVE_INIT = False$/OBSERVE_INIT = True/' "$bin/dashboard.py"
+    grep -qx 'OBSERVE_INIT = True' "$bin/dashboard.py"
+elif [ "$#" = 4 ]; then
     install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$bin/"
     sed -i 's/^from panel import Panel$/from maintenance_panel import MaintenancePanel as Panel/' "$bin/dashboard.py"
     grep -qx 'from maintenance_panel import MaintenancePanel as Panel' "$bin/dashboard.py"
