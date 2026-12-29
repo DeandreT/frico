@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Generated data only. No QEMU, guest, graphical clients or downloaded packages."""
+
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
@@ -18,16 +20,16 @@ import evidence
 import host
 import placement
 import seat_identity
-import seat_swap
 from seat_pixels import expected
+import seat_swap
 import system_observer as observer
 
 
 class Comparison(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def test_collision(self):
+    def test_collision(self) -> None:
         src, home = self.tmp / "payload", self.tmp / "user"
         src.mkdir()
         home.mkdir()
@@ -44,7 +46,7 @@ class Comparison(unittest.TestCase):
         placement.place(src, home, expected_hash, roots)
         self.assertEqual((home / "b").read_bytes(), b"b")
 
-    def test_real_ext4_readback(self):
+    def test_real_ext4_readback(self) -> None:
         tree = self.tmp / "content"
         payload = tree / "home/.swap-payload"
         payload.mkdir(parents=True)
@@ -54,23 +56,38 @@ class Comparison(unittest.TestCase):
         disk = self.tmp / "generated.ext4"
         roots = ("a", "link")
         assemble.image(tree, disk, uuid4(), 32 << 20)
-        self.assertEqual(assemble.readback(disk, self.tmp / "read", roots),
-                         placement.inventory(payload, roots))
+        self.assertEqual(
+            assemble.readback(disk, self.tmp / "read", roots),
+            placement.inventory(payload, roots),
+        )
 
-    def test_precedence(self):
+    def test_precedence(self) -> None:
         unit = "[Service]\nEnvironmentFile=/usr/share/deckard/mesavars.sh\n"
-        fragments = {"99-seat.conf": assemble.GRAPHICS, assemble.LATE: assemble.OVERRIDE,
-                     "disable_bootstrapper.conf": "[Service]\nEnvironment=STEAM_EXTRA_ARGS=-skipinitialbootstrap\n"}
+        fragments = {
+            "99-seat.conf": assemble.GRAPHICS,
+            assemble.LATE: assemble.OVERRIDE,
+            "disable_bootstrapper.conf": "[Service]\nEnvironment=STEAM_EXTRA_ARGS=-skipinitialbootstrap\n",
+        }
         assemble.controls(unit, fragments)
-        self.assertEqual(assemble.effective(unit, fragments)["MESA_GL_VERSION_OVERRIDE"], "4.3")
-        for extra in ("EnvironmentFile=/unexpected", "UnsetEnvironment=STEAM_EXTRA_ARGS",
-                      "Environment=STEAM_EXTRA_ARGS=lost", "UnsetEnvironment="):
+        self.assertEqual(
+            assemble.effective(unit, fragments)["MESA_GL_VERSION_OVERRIDE"], "4.3"
+        )
+        for extra in (
+            "EnvironmentFile=/unexpected",
+            "UnsetEnvironment=STEAM_EXTRA_ARGS",
+            "Environment=STEAM_EXTRA_ARGS=lost",
+            "UnsetEnvironment=",
+        ):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
-                assemble.controls(unit, {**fragments, "zzz.conf": "[Service]\n" + extra})
+                assemble.controls(
+                    unit, {**fragments, "zzz.conf": "[Service]\n" + extra}
+                )
         with self.assertRaises(ValueError):
-            assemble.controls(unit, {**fragments, "disable_bootstrapper.conf": "[Service]\n"})
+            assemble.controls(
+                unit, {**fragments, "disable_bootstrapper.conf": "[Service]\n"}
+            )
 
-    def test_prepare_interface(self):
+    def test_prepare_interface(self) -> None:
         deps = Path(assemble.stage.__file__).parent
         (self.tmp / "deps").symlink_to(deps)
         payload = self.tmp / "payload"
@@ -80,8 +97,12 @@ class Comparison(unittest.TestCase):
             assemble.put(payload, name, "generated")
         (payload / placement.RUNTIME).mkdir()
         for name in ("pe", "lavapipe"):
-            assemble.put(self.tmp, name + ".sha256", placement.digest(payload / "swap12.exe"))
-        assemble.put(self.tmp, "seat-capture", b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00")
+            assemble.put(
+                self.tmp, name + ".sha256", placement.digest(payload / "swap12.exe")
+            )
+        assemble.put(
+            self.tmp, "seat-capture", b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
+        )
         base = self.tmp / "base"
         assemble.put(base, "usr/share/deckard/RUNSTEAM.sh", "$STEAM_EXTRA_ARGS")
         pin = assemble.env.PACKAGED_MESAVARS_PIN
@@ -89,9 +110,11 @@ class Comparison(unittest.TestCase):
         assemble.put(base, pin.vpath, "generated")
         calls = []
 
-        def digest(path):
+        def digest(path: Path) -> str:
             if path == payload / placement.TOOL / "proton":
-                return "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e"
+                return (
+                    "196712088843f8b29e8d5c73f68df509aa414213d5cc030590613ba1b381674e"
+                )
             if path == mesa:
                 calls.append(path)
                 if path.read_bytes() == b"generated":
@@ -99,19 +122,24 @@ class Comparison(unittest.TestCase):
             return placement.digest(path)
 
         # Stop at the first absent Frame input, after real comparison layer assembly.
-        with (patch.object(assemble.stage, "stage"), patch.object(assemble, "digest", digest),
-              patch.object(assemble, "COUNT", len(placement.inventory(payload))),
-              patch.object(os, "getuid", return_value=1000)):
+        with (
+            patch.object(assemble.stage, "stage"),
+            patch.object(assemble, "digest", digest),
+            patch.object(assemble, "COUNT", len(placement.inventory(payload))),
+            patch.object(os, "getuid", return_value=1000),
+        ):
             with self.assertRaises(FileNotFoundError) as missing:
                 assemble.prepare(self.tmp)
             self.assertEqual(missing.exception.filename, str(self.tmp / "frame.btrfs"))
             self.assertEqual(calls, [mesa])
-            self.assertTrue((self.tmp / "comparison/usr/libexec/swap.inventory").is_file())
+            self.assertTrue(
+                (self.tmp / "comparison/usr/libexec/swap.inventory").is_file()
+            )
             mesa.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "packaged environment"):
                 assemble.prepare(self.tmp)
 
-    def test_actual_pack_imports(self):
+    def test_actual_pack_imports(self) -> None:
         deps = Path(assemble.stage.__file__).parent
         layer = self.tmp / "layer"
         # Inert placeholder for the separately checked ELF; never execute it.
@@ -123,23 +151,45 @@ class Comparison(unittest.TestCase):
                 assemble.put(self.tmp, key, data, mode & 0o777)
         lib = self.tmp / "private/usr/libexec"
         self.assertEqual((lib / "seat-capture").stat().st_mode & 0o777, 0o755)
-        self.assertEqual((lib / "seat_capture.py").read_bytes(), (deps / "seat_capture.py").read_bytes())
-        sp.run([sys.executable, "-B", "-c", "import system_observer, seat_capture, placement"],
-               cwd=lib, env={"PATH": os.environ["PATH"]}, check=True)
+        self.assertEqual(
+            (lib / "seat_capture.py").read_bytes(),
+            (deps / "seat_capture.py").read_bytes(),
+        )
+        sp.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import system_observer, seat_capture, placement",
+            ],
+            cwd=lib,
+            env={"PATH": os.environ["PATH"]},
+            check=True,
+        )
         sp.run(["bash", "-n", lib / "compare-seat"], check=True)
-        self.assertIn(b"TimeoutStartSec=300", archive["private/etc/systemd/system/swap-place.service"][1])
+        self.assertIn(
+            b"TimeoutStartSec=300",
+            archive["private/etc/systemd/system/swap-place.service"][1],
+        )
 
-    def test_packed_precedence_and_tamper(self):
+    def test_packed_precedence_and_tamper(self) -> None:
         base = self.tmp / "base"
         unit = "[Service]\nEnvironmentFile=/usr/share/deckard/mesavars.sh\n"
         for service in ("steam", "gamescope-session", "steamvr"):
             assemble.put(base, f"usr/lib/systemd/user/{service}.service", unit)
-        assemble.put(base, "usr/lib/systemd/user/steam.service.d/disable_bootstrapper.conf",
-                     "[Service]\nEnvironment=STEAM_EXTRA_ARGS=-skipinitialbootstrap\n")
-        assemble.put(self.tmp / "repair", assemble.stage.UNIT, unit + "ExecStart=/generated\n")
+        assemble.put(
+            base,
+            "usr/lib/systemd/user/steam.service.d/disable_bootstrapper.conf",
+            "[Service]\nEnvironment=STEAM_EXTRA_ARGS=-skipinitialbootstrap\n",
+        )
+        assemble.put(
+            self.tmp / "repair", assemble.stage.UNIT, unit + "ExecStart=/generated\n"
+        )
         (self.tmp / "graphics").mkdir()
         deps = Path(assemble.stage.__file__).parent
-        assemble.overlay(self.tmp / "comparison", deps, deps / "seat_capture.c", "synthetic")
+        assemble.overlay(
+            self.tmp / "comparison", deps, deps / "seat_capture.c", "synthetic"
+        )
         entries = assemble.pack.entries(None, assemble.layers(self.tmp))
         assemble.precedence(base, assemble.layer_files(entries))
         assemble.put(self.tmp, "state.spec", "fixture")
@@ -155,23 +205,27 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "packed comparison"):
             assemble.finish(self.tmp)
 
-    def test_paused_profile(self):
+    def test_paused_profile(self) -> None:
         args = host.graphical_command(13)
         self.assertIn("-S", args)
         self.assertEqual(args.count("-serial"), 2)
-        self.assertEqual(args[args.index("-nic")+1], "none")
-        self.assertEqual(args[args.index("-icount")+1], "shift=1,sleep=off")
-        self.assertEqual(args[args.index("-smp")+1], "4")
-        self.assertEqual(args[args.index("-m")+1], "7680")
-        kernel = args[args.index("-append")+1]
+        self.assertEqual(args[args.index("-nic") + 1], "none")
+        self.assertEqual(args[args.index("-icount") + 1], "shift=1,sleep=off")
+        self.assertEqual(args[args.index("-smp") + 1], "4")
+        self.assertEqual(args[args.index("-m") + 1], "7680")
+        kernel = args[args.index("-append") + 1]
         self.assertNotIn("systemd.unit=", kernel)
         self.assertNotIn("mask=sddm", kernel)
         self.assertIn("frico.swap=once", kernel)
 
-    def test_readiness(self):
+    def test_readiness(self) -> None:
         pair = {(1, 2), (1, 3)}
-        for changed in [(2, True, pair), (1, False, pair), (1, True, set()),
-                        (1, True, {(1, 3), (1, 4)})]:
+        for changed in [
+            (2, True, pair),
+            (1, False, pair),
+            (1, True, set()),
+            (1, True, {(1, 3), (1, 4)}),
+        ]:
             state = evidence.Stable(0)
             self.assertFalse(state.sample(1, 1, False, pair))
             self.assertFalse(state.sample(810, 1, True, pair))
@@ -184,53 +238,95 @@ class Comparison(unittest.TestCase):
         with self.assertRaises(ValueError):
             state.sample(900.1, 1, True, pair)
 
-    def test_missing_completion_each_phase(self):
+    def test_missing_completion_each_phase(self) -> None:
         for missing in (0, 1):
             drive = self.tmp / str(missing)
             drive.mkdir()
             run = seat_swap.begin_exchange(drive)
             for phase, (name, _) in enumerate(seat_swap.STAGES, 1):
                 (drive / (name + ".present")).write_bytes(
-                    f"PRESENT fence={phase} wrong=0 adapter=llvmpipe run=".encode() + run + b"\n")
+                    f"PRESENT fence={phase} wrong=0 adapter=llvmpipe run=".encode()
+                    + run
+                    + b"\n"
+                )
                 (drive / (name + ".xid")).write_bytes(b"42")
                 (drive / name).touch()
             calls = []
 
-            def phase():
+            def phase(drive: Path = drive) -> int:
                 return int((drive / "seen").exists())
 
-            def capture(runtime, timeout, report):
+            def capture(
+                runtime: Path,
+                timeout: float,
+                report: Callable[[dict[str, object]], None],
+                *,
+                calls: list[int] = calls,
+                phase: Callable[[], int] = phase,
+                missing: int = missing,
+            ) -> bytes:
                 calls.append(phase())
                 bad = phase() == missing
-                report(dict(request=1, first=None, completion=None if bad else 2, exit=3,
-                            cleanup=4, forced=bad, bytes=10, returncode=-9 if bad else 0,
-                            outcome="timeout" if bad else "ok"))
+                report(
+                    {
+                        "request": 1,
+                        "first": None,
+                        "completion": None if bad else 2,
+                        "exit": 3,
+                        "cleanup": 4,
+                        "forced": bad,
+                        "bytes": 10,
+                        "returncode": -9 if bad else 0,
+                        "outcome": "timeout" if bad else "ok",
+                    }
+                )
                 if bad:
                     raise TimeoutError
                 return b"generated"
 
-            with (self.subTest(missing=missing), patch.object(seat_swap, "DRIVE", drive),
-                  patch.object(seat_swap, "HOME", drive), patch.object(seat_swap.time, "sleep"),
-                  patch.dict(os.environ, XDG_RUNTIME_DIR=str(drive)),
-                  patch.object(seat_swap, "load_capture", return_value=Mock(capture=capture)),
-                  patch.object(seat_swap.sp, "check_output", return_value=expected(0)),
-                  patch.object(seat_swap, "sample", lambda *args: b"42 1\n" + expected(phase())),
-                  redirect_stderr(io.StringIO()) as logs, self.assertRaises(SystemExit)):
+            with (
+                self.subTest(missing=missing),
+                patch.object(seat_swap, "DRIVE", drive),
+                patch.object(seat_swap, "HOME", drive),
+                patch.object(seat_swap.time, "sleep"),
+                patch.dict(os.environ, XDG_RUNTIME_DIR=str(drive)),
+                patch.object(
+                    seat_swap, "load_capture", return_value=Mock(capture=capture)
+                ),
+                patch.object(seat_swap.sp, "check_output", return_value=expected(0)),
+                patch.object(
+                    seat_swap,
+                    "sample",
+                    lambda *args, phase=phase: b"42 1\n" + expected(phase()),
+                ),
+                redirect_stderr(io.StringIO()) as logs,
+                self.assertRaises(SystemExit),
+            ):
                 seat_swap.seat()
-            self.assertEqual(calls, list(range(missing+1)))
+            self.assertEqual(calls, list(range(missing + 1)))
             self.assertTrue(all((drive / a).exists() for _, a in seat_swap.STAGES))
             self.assertEqual(logs.getvalue().count("seat PRESENT"), 2)
             self.assertNotIn("SEAT-PIXELS-PASS", logs.getvalue())
 
-    def test_results(self):
+    def test_results(self) -> None:
         lines = [f"1.0 {key} 0" for key in evidence.RETURNS]
-        lines += ["1.0 SEAT-PIXELS-PASS", "1.0 SWAP12-CHILD-EXITED", "1.0 INNER-COMPLETED True",
-                  "BOOTSTRAP-DRAINED", "D3D12-DRAINED", "PACKAGED-VKD3D-PROTON",
-                  "PACKAGED-VKD3D-PROTON"]
-        wine = evidence.wine_exits(["0040:trace:loaddll: Loaded C:\\steam.exe",
-                                    "0040:trace:process: exit_code 0, process_exiting 1",
-                                    "0050:trace:loaddll: Loaded C:\\swap12.exe",
-                                    "0050:trace:process: exit_code 0, process_exiting 1"])
+        lines += [
+            "1.0 SEAT-PIXELS-PASS",
+            "1.0 SWAP12-CHILD-EXITED",
+            "1.0 INNER-COMPLETED True",
+            "BOOTSTRAP-DRAINED",
+            "D3D12-DRAINED",
+            "PACKAGED-VKD3D-PROTON",
+            "PACKAGED-VKD3D-PROTON",
+        ]
+        wine = evidence.wine_exits(
+            [
+                "0040:trace:loaddll: Loaded C:\\steam.exe",
+                "0040:trace:process: exit_code 0, process_exiting 1",
+                "0050:trace:loaddll: Loaded C:\\swap12.exe",
+                "0050:trace:process: exit_code 0, process_exiting 1",
+            ]
+        )
         success = evidence.outcomes("\n".join(lines))
         self.assertTrue(evidence.accepted(0, success, wine))
         for stage in evidence.RETURNS:
@@ -241,31 +337,53 @@ class Comparison(unittest.TestCase):
             self.assertEqual(seat_identity.observation_status(None, 0), 1)
             self.assertEqual(seat_identity.observation_status(0, 1), 1)
 
-    def test_observer_failure_still_stops(self):
-        with (patch.object(observer.state_refs, "main"), patch.object(observer, "HOME", self.tmp),
-              patch.object(observer, "ready", side_effect=TimeoutError),
-              patch.object(observer, "unit", return_value={}), patch.object(observer, "stop") as stop,
-              redirect_stdout(io.StringIO())):
+    def test_observer_failure_still_stops(self) -> None:
+        with (
+            patch.object(observer.state_refs, "main"),
+            patch.object(observer, "HOME", self.tmp),
+            patch.object(observer, "ready", side_effect=TimeoutError),
+            patch.object(observer, "unit", return_value={}),
+            patch.object(observer, "stop") as stop,
+            redirect_stdout(io.StringIO()),
+        ):
             (self.tmp / ".swap730").touch()
             self.assertEqual(observer.run(), 1)
             stop.assert_called_once()
 
-    def test_nonzero_invocation_survives_handback(self):
+    def test_nonzero_invocation_survives_handback(self) -> None:
         process = Mock(returncode=23)
         process.communicate.return_value = (b"1.0 APPLICATION-DRAIN-RETURN 0\n", None)
         launch = Mock(return_value=process)
-        with (patch.object(observer, "HOME", self.tmp),
-              patch.object(observer, "GUEST_MARKER", self.tmp / "guest"),
-              patch.object(observer.state_refs, "main"),
-              patch.object(observer, "ready", return_value=("1", 2, (3, "4"), (5, "6"), "/cg", "same")),
-              patch.object(observer.base, "command", return_value="GAMESCOPE_WAYLAND_DISPLAY=test"),
-              patch.object(observer.sp, "Popen", launch),
-              patch.object(observer.base, "owner"), patch.object(observer, "graphics"),
-              patch.object(seat_identity, "snapshot", return_value="same"),
-              patch.object(observer.base, "verify_helper"),
-              patch.object(observer, "unit", return_value=dict(ActiveState="failed", Result="exit-code",
-                                                             ExecMainStatus="1", NRestarts="0")),
-              patch.object(observer, "stop") as stop, redirect_stdout(io.StringIO()) as output):
+        with (
+            patch.object(observer, "HOME", self.tmp),
+            patch.object(observer, "GUEST_MARKER", self.tmp / "guest"),
+            patch.object(observer.state_refs, "main"),
+            patch.object(
+                observer,
+                "ready",
+                return_value=("1", 2, (3, "4"), (5, "6"), "/cg", "same"),
+            ),
+            patch.object(
+                observer.base, "command", return_value="GAMESCOPE_WAYLAND_DISPLAY=test"
+            ),
+            patch.object(observer.sp, "Popen", launch),
+            patch.object(observer.base, "owner"),
+            patch.object(observer, "graphics"),
+            patch.object(seat_identity, "snapshot", return_value="same"),
+            patch.object(observer.base, "verify_helper"),
+            patch.object(
+                observer,
+                "unit",
+                return_value={
+                    "ActiveState": "failed",
+                    "Result": "exit-code",
+                    "ExecMainStatus": "1",
+                    "NRestarts": "0",
+                },
+            ),
+            patch.object(observer, "stop") as stop,
+            redirect_stdout(io.StringIO()) as output,
+        ):
             (self.tmp / ".swap730").touch()
             self.assertEqual(observer.run(), 23)
             process.communicate.assert_called_once_with(timeout=1800)
@@ -280,19 +398,25 @@ class Comparison(unittest.TestCase):
             self.assertEqual(result.combined, 23)
             self.assertFalse(result.passed())
 
-    def test_pipe_outlives_group(self):
+    def test_pipe_outlives_group(self) -> None:
         # Hold the same pipe in a second session, as an escaped descendant can.
         read, write = os.pipe()
         with os.fdopen(write, "wb") as writer, os.fdopen(read, "rb") as reader:
-            holder = sp.Popen([sys.executable, "-c", "import time; time.sleep(8)"],
-                              stdout=writer, start_new_session=True)
+            holder = sp.Popen(
+                [sys.executable, "-c", "import time; time.sleep(8)"],
+                stdout=writer,
+                start_new_session=True,
+            )
             try:
-                app = sp.Popen([sys.executable, "-c", "raise SystemExit(23)"],
-                               stdout=writer, start_new_session=True)
+                app = sp.Popen(
+                    [sys.executable, "-c", "raise SystemExit(23)"],
+                    stdout=writer,
+                    start_new_session=True,
+                )
                 app.stdout = reader
                 writer.close()
                 start = time.monotonic()
-                _, expired = observer.collect(app, timeout=.5)
+                _, expired = observer.collect(app, timeout=0.5)
                 self.assertTrue(expired)
                 self.assertLess(time.monotonic() - start, 4)
                 self.assertEqual(app.returncode, 23)
@@ -303,13 +427,16 @@ class Comparison(unittest.TestCase):
             finally:
                 holder.kill()
                 holder.wait(timeout=3)
-        app = sp.Popen([sys.executable, "-c", "import time; time.sleep(8)"],
-                       start_new_session=True, stdout=sp.PIPE)
-        self.assertTrue(observer.collect(app, timeout=.2)[1])
+        app = sp.Popen(
+            [sys.executable, "-c", "import time; time.sleep(8)"],
+            start_new_session=True,
+            stdout=sp.PIPE,
+        )
+        self.assertTrue(observer.collect(app, timeout=0.2)[1])
         self.assertEqual(app.returncode, -9)
 
-    def test_producer_to_console(self):
-        def consume(lines):
+    def test_producer_to_console(self) -> None:
+        def consume(lines: list[bytes]) -> host.Outcome:
             status = host.Outcome()
             for row in lines:
                 status.read(row)
@@ -327,49 +454,83 @@ class Comparison(unittest.TestCase):
             self.assertEqual(status.passed(), app == obs == 0)
             if rc == 0:
                 a, b, c = lines
-                for bad in ([a, c], [a, b, b, c], [a, b, c, b"APP_EXIT 0"],
-                            [a, b.split(b" ", 1)[1], c], [a, b, b"SWAP_RESULT 1"],
-                            [a, b.replace(b"OBSERVE_RC 0", b"OBSERVE_RC 1"), c],
-                            [a.replace(b"observer-status 0", b"observer-status 1"), b, c],
-                            [a, b.replace(b"APP_EXIT 0", b"APP_EXIT None"), c]):
+                for bad in (
+                    [a, c],
+                    [a, b, b, c],
+                    [a, b, c, b"APP_EXIT 0"],
+                    [a, b.split(b" ", 1)[1], c],
+                    [a, b, b"SWAP_RESULT 1"],
+                    [a, b.replace(b"OBSERVE_RC 0", b"OBSERVE_RC 1"), c],
+                    [a.replace(b"observer-status 0", b"observer-status 1"), b, c],
+                    [a, b.replace(b"APP_EXIT 0", b"APP_EXIT None"), c],
+                ):
                     self.assertFalse(consume(bad).passed())
 
-    def test_serial_reserve_without_login(self):
+    def test_serial_reserve_without_login(self) -> None:
         marks = []
-        with (patch.object(host.client, "reboot") as reboot, patch.object(host.client, "status") as status):
-            host.serial(Mock(), os.devnull, threading.Event(), threading.Event(), 0, marks)
+        with (
+            patch.object(host.client, "reboot") as reboot,
+            patch.object(host.client, "status") as status,
+        ):
+            host.serial(
+                Mock(), os.devnull, threading.Event(), threading.Event(), 0, marks
+            )
             status.assert_not_called()
             reboot.assert_called_once()
             self.assertEqual(marks, ["reserve", "requested"])
 
-    def test_managed_start(self):
-        unit = dict(ActiveState="active", SubState="running", NRestarts="0",
-                    InactiveExitTimestampMonotonic="1000000", ActiveEnterTimestampMonotonic="761000000")
-        with patch.object(observer, "unit", return_value=unit), redirect_stdout(io.StringIO()) as report:
+    def test_managed_start(self) -> None:
+        unit = {
+            "ActiveState": "active",
+            "SubState": "running",
+            "NRestarts": "0",
+            "InactiveExitTimestampMonotonic": "1000000",
+            "ActiveEnterTimestampMonotonic": "761000000",
+        }
+        with (
+            patch.object(observer, "unit", return_value=unit),
+            redirect_stdout(io.StringIO()) as report,
+        ):
             self.assertEqual(observer.startup("steam", 760)[1], 761)
             self.assertIn("within-420 False", report.getvalue())
             unit["ActiveEnterTimestampMonotonic"] = "761000001"
             with self.assertRaisesRegex(ValueError, "startup bound"):
                 observer.startup("steam", 760)
 
-    def test_automatic_login_before_unit(self):
+    def test_automatic_login_before_unit(self) -> None:
         user = "User=1000\nName=steamos\nSeat=seat0\nActive=yes\nRemote=no\nClass=user"
         greeter = "Name=sddm\nSeat=seat0\nRemote=no\nClass=greeter"
         now = [100.0]
-        def advance(seconds):
+
+        def advance(seconds: float) -> None:
             now[0] += seconds
-        with (patch.object(observer, "clock", lambda: now[0]), patch.object(observer, "sleep", advance),
-              patch.object(observer.sp, "check_output") as query, redirect_stdout(io.StringIO())):
+
+        with (
+            patch.object(observer, "clock", lambda: now[0]),
+            patch.object(observer, "sleep", advance),
+            patch.object(observer.sp, "check_output") as query,
+            redirect_stdout(io.StringIO()),
+        ):
             query.side_effect = ["", "c1", greeter, "c2", user, "c2"]
             self.assertEqual(observer.automatic_login(106), "c2")
             self.assertEqual(now[0], 104)
-            pending = dict(ActiveState="activating", SubState="start", NRestarts="0",
-                           InactiveExitTimestampMonotonic="104000000")
-            with patch.object(observer, "unit", return_value=pending), self.assertRaises(TimeoutError):
+            pending = {
+                "ActiveState": "activating",
+                "SubState": "start",
+                "NRestarts": "0",
+                "InactiveExitTimestampMonotonic": "104000000",
+            }
+            with (
+                patch.object(observer, "unit", return_value=pending),
+                self.assertRaises(TimeoutError),
+            ):
                 observer.startup("gamescope-session", 540, deadline=106)
             self.assertEqual(now[0], 106)
-            for replies in (["c2", user.replace("1000", "1001"), "c2"],
-                            ["c2", user, "c3"], ["c1", greeter.replace("sddm", "other")]):
+            for replies in (
+                ["c2", user.replace("1000", "1001"), "c2"],
+                ["c2", user, "c3"],
+                ["c1", greeter.replace("sddm", "other")],
+            ):
                 query.side_effect = replies
                 with self.assertRaises(ValueError):
                     observer.automatic_login(110)
@@ -378,15 +539,20 @@ class Comparison(unittest.TestCase):
                 observer.automatic_login(109)
             self.assertEqual(now[0], 109)
 
-    def test_receipt_before_ack(self):
+    def test_receipt_before_ack(self) -> None:
         rows = []
         for phase, (_, ack) in enumerate(seat_swap.STAGES, 1):
             for reader in ("runtime", "seat"):
-                rows.append(f"{phase*2} {reader} PRESENT fence={phase} wrong=0 adapter=llvmpipe")
-            rows.append(f"{phase*2+1} ack {ack}")
+                rows.append(
+                    f"{phase * 2} {reader} PRESENT fence={phase} wrong=0 adapter=llvmpipe"
+                )
+            rows.append(f"{phase * 2 + 1} ack {ack}")
         text = "\n".join(rows)
         self.assertEqual(evidence.reported(text), "llvmpipe")
-        for bad in (text.replace("4 seat", "6 seat"), text.replace("runtime", "other"),
-                    text.replace("llvmpipe", "lavapipe", 1)):
+        for bad in (
+            text.replace("4 seat", "6 seat"),
+            text.replace("runtime", "other"),
+            text.replace("llvmpipe", "lavapipe", 1),
+        ):
             with self.assertRaises(ValueError):
                 evidence.reported(bad)

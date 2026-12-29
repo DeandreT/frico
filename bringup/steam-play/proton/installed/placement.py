@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Same-ext4 handoff before user sessions. No unpacking or client priming here."""
+
 import ctypes
 import hashlib
 import os
@@ -14,21 +15,21 @@ ROOTS = (RUNTIME, TOOL, "sw", "swap12.exe", *SCRIPTS)
 COUNT = 16656
 
 
-def require(value, stage):
+def require(value: object, stage: str) -> None:
     if not value:
         raise ValueError(stage)
 
 
-def digest(path):
+def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def inventory(root, roots=ROOTS):
+def inventory(root: Path, roots: tuple[str, ...] = ROOTS) -> dict[str, tuple[int, str]]:
     # Include link targets and modes; never traverse a release symlink.
-    entries = {}
+    entries: dict[str, tuple[int, str]] = {}
 
-    def visit(path):
+    def visit(path: Path) -> None:
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
             for child in path.iterdir():
@@ -46,15 +47,24 @@ def inventory(root, roots=ROOTS):
     return entries
 
 
-def fingerprint(entries):
+def fingerprint(entries: dict[str, tuple[int, str]]) -> str:
     return hashlib.sha256(repr(sorted(entries.items())).encode()).hexdigest()
 
 
-def place(src, home, expected, roots=ROOTS):
+def place(src: Path, home: Path, expected: str, roots: tuple[str, ...] = ROOTS) -> None:
     require(src.stat().st_dev == home.stat().st_dev, "different filesystem")
     require({p.name for p in src.iterdir()} == set(roots), "payload roots")
-    for name in (*roots, "compat", ".steam", ".local/share/Steam", ".swap730",
-                 ".app-start", ".runtime-exit", ".inner-ok", "readback.log"):
+    for name in (
+        *roots,
+        "compat",
+        ".steam",
+        ".local/share/Steam",
+        ".swap730",
+        ".app-start",
+        ".runtime-exit",
+        ".inner-ok",
+        "readback.log",
+    ):
         require(not os.path.lexists(home / name), "placement collision")
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     for name in roots:
@@ -64,17 +74,33 @@ def place(src, home, expected, roots=ROOTS):
     require(fingerprint(inventory(home, roots)) == expected, "placement readback")
 
 
-def guest():
-    require(os.getuid() == 1000 and "frico.swap=once" in Path("/proc/cmdline").read_text().split()
-            and b"linux,dummy-virt" in Path("/proc/device-tree/compatible").read_bytes().split(b"\0"),
-            "disposable user only")
+def guest() -> None:
+    require(
+        os.getuid() == 1000
+        and "frico.swap=once" in Path("/proc/cmdline").read_text().split()
+        and b"linux,dummy-virt"
+        in Path("/proc/device-tree/compatible").read_bytes().split(b"\0"),
+        "disposable user only",
+    )
     home = Path("/home/steamos")
-    require(home.is_dir() and not home.is_symlink() and home.stat().st_uid == 1000
-            and Path("/home").samefile("/run/frico-home")
-            and home.stat().st_dev == Path("/dev/nvme0n1p1").stat().st_rdev, "state home")
-    place(Path("/home/.swap-payload"), home, Path("/usr/libexec/swap.inventory").read_text().strip())
-    for relative in (RUNTIME + "/pressure-vessel/bin/pv-verify", RUNTIME + "/_v2-entry-point",
-                     TOOL + "/proton"):
+    require(
+        home.is_dir()
+        and not home.is_symlink()
+        and home.stat().st_uid == 1000
+        and Path("/home").samefile("/run/frico-home")
+        and home.stat().st_dev == Path("/dev/nvme0n1p1").stat().st_rdev,
+        "state home",
+    )
+    place(
+        Path("/home/.swap-payload"),
+        home,
+        Path("/usr/libexec/swap.inventory").read_text().strip(),
+    )
+    for relative in (
+        RUNTIME + "/pressure-vessel/bin/pv-verify",
+        RUNTIME + "/_v2-entry-point",
+        TOOL + "/proton",
+    ):
         require(os.access(home / relative, os.X_OK), "executable")
     (home / RUNTIME / "var").mkdir(exist_ok=True)
     require(os.access(home / RUNTIME / "var", os.W_OK), "runtime var")
@@ -84,5 +110,5 @@ def guest():
 if __name__ == "__main__":
     try:
         guest()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - expose only the failure class
         sys.exit("placement failed: " + type(exc).__name__)
