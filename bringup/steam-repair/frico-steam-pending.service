@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Replay pending Steam repair at graphical login
+Wants=frico-steam-login.service
+After=gamescope-session.service frico-steam-login.service
+ConditionPathIsDirectory=%t/frico-steam-login/armed
+Before=steamvr.service steam.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=90s
+TimeoutStopSec=20s
+# The condition runs before directory setup. Manager cleanup consumes the
+# login grant even when startup fails before the helper can execute.
+RuntimeDirectory=frico-steam-login/armed
+ExecStart=/usr/libexec/frico/steam-repair prepare

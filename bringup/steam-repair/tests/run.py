@@ -34,7 +34,7 @@ def digest(stream: IO[bytes]) -> str:
     return h.hexdigest()
 
 
-def manifest(archive: Path) -> tuple[Members, int]:
+def manifest(archive: Path, *, ordering: bool = False) -> tuple[Members, int]:
     for path, pin in (
         (archive, PINS[ARCHIVE]),
         (
@@ -43,7 +43,9 @@ def manifest(archive: Path) -> tuple[Members, int]:
         ),
         (
             Path("busybox"),
-            "18008a39f338e00e3229aea605c5f1fed9363b8f20fcd039f76862a1857236b1",
+            "7d93682be37cf6ed46699f6fff546b80bf133cf8ec342c2d04bc23387f78bc34"
+            if ordering
+            else "18008a39f338e00e3229aea605c5f1fed9363b8f20fcd039f76862a1857236b1",
         ),
         (
             Path(f"kernel/boot/vmlinuz-{KVER}"),
@@ -103,11 +105,28 @@ def ramdisk(
     pins = PINS.copy()
     if overlay:
         layer = d / "layer"
-        shutil.copytree(overlay, layer)
+        shutil.copytree(overlay, layer, symlinks=True)
+        if phase == "ordering":
+            shutil.copy(HERE / "ordering.py", d / "guest.py")
+            (d / "ordering").touch()
+            for name in ("usr/lib/systemd/user", "etc/systemd/user"):
+                shutil.copytree(
+                    Path("session") / name,
+                    layer / name,
+                    symlinks=True,
+                    dirs_exist_ok=True,
+                )
+            early = "frico-steam-pending.service"
+            link = layer / "usr/lib/systemd/user/gamescope-session.target.wants" / early
+            assert link.readlink() == Path("..") / early
         board = layer / "usr/share/pico4/openvrpaths.vrpath"
         board.parent.mkdir(parents=True)
         shutil.copy("openvrpaths.vrpath", board)
         for path in layer.rglob("*"):
+            if path.is_symlink():
+                if phase != "ordering":
+                    raise ValueError("unexpected link in repair overlay")
+                continue
             if path.is_dir():
                 path.chmod(0o755)
             else:
@@ -174,7 +193,7 @@ def ramdisk(
 def boot(phase: str, members: Members, target: int, overlay: Path | None) -> None:
     disk = Path(phase + ".img")
     assert not disk.exists() and not disk.is_symlink()
-    if phase == "seed":
+    if phase in ("seed", "ordering"):
         sp.run(
             ["mkfs.ext4", "-q", "-m", "0", "-L", "REPAIR725", disk, "6G"], check=True
         )
@@ -237,7 +256,10 @@ def boot(phase: str, members: Members, target: int, overlay: Path | None) -> Non
             assert vm.stdout is not None
             for raw in vm.stdout:
                 line = raw.decode(errors="replace").strip()
-                if "REPAIR725 " in line:
+                if phase == "ordering" and "ORDER " in line:
+                    print(line[:300], flush=True)
+                    done |= line == "ORDER done"
+                elif "REPAIR725 " in line:
                     print(line.split("REPAIR725 ", 1)[1], flush=True)
                     done |= f'["done","{phase}"]' in line
                 elif any(
@@ -251,6 +273,7 @@ def boot(phase: str, members: Members, target: int, overlay: Path | None) -> Non
                         "Error",
                         "panic",
                         "guest.py",
+                        "AssertionError",
                         "init:",
                         "reboot:",
                     )
@@ -271,7 +294,8 @@ if __name__ == "__main__":
     parser.add_argument("phases", nargs="+")
     args = parser.parse_args()
     phases = args.phases
-    assert set(phases) <= (
+    ordering = phases == ["ordering"] and args.overlay is not None
+    assert ordering or set(phases) <= (
         set(ADAPTED)
         if args.overlay
         else {
@@ -282,6 +306,6 @@ if __name__ == "__main__":
             "complete",
         }
     )
-    data = manifest(args.archive)
+    data = manifest(args.archive, ordering=ordering)
     for phase in phases:
         boot(phase, *data, args.overlay)

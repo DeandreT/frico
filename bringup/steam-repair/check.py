@@ -4,16 +4,21 @@
 
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from configparser import ConfigParser
 import errno
 import hashlib
 import os
 from pathlib import Path
 import select
+import shlex
+import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repair
@@ -27,6 +32,56 @@ def executable(path: Path, body: str = "exit 0") -> Path:
     path.write_text("#!/bin/sh\n" + body + "\n")
     path.chmod(0o755)
     return path
+
+
+class GraphicalLogin:
+    """Model only the job boundaries observed in tests/ordering.py, no manager."""
+
+    def __init__(self, install: repair.Installation) -> None:
+        self.install = install
+        self.login = ConfigParser(interpolation=None)
+        self.early = ConfigParser(interpolation=None)
+        for config, role in ((self.login, "login"), (self.early, "pending")):
+            config.read(Path(stage.__file__).with_name(f"frico-steam-{role}.service"))
+        self.parent = install.home / self.login["Service"]["RuntimeDirectory"]
+        self.grant = install.home / self.early["Service"]["RuntimeDirectory"]
+        self.attempts = 0
+        self.queued = False
+
+    def expand(self, value: str) -> str:
+        return value.replace("%t", str(self.install.home)).replace(
+            "%h", str(self.install.home)
+        )
+
+    def queue(self) -> None:
+        # Gamescope is PartOf VR; its bound target wants early preparation.
+        # Neither restart path restarts the graphical target or Steam.
+        if not self.parent.exists():
+            self.parent.mkdir()
+            command = self.login["Service"]["ExecStart"]
+            subprocess.run(
+                [self.expand(arg) for arg in shlex.split(command)], check=True
+            )
+        self.queued = True
+
+    def dispatch(self, *, before_exec: bool = False) -> None:
+        if not self.queued:
+            raise AssertionError("no early job")
+        self.queued = False
+        condition = self.early["Unit"]["ConditionPathIsDirectory"]
+        if not Path(self.expand(condition)).is_dir():
+            return
+        self.attempts += 1
+        try:
+            if before_exec:
+                raise OSError(errno.ENOEXEC, "generated startup failure")
+            self.install.prepare()
+        finally:
+            # Default RuntimeDirectoryPreserve=no, including failed startup.
+            self.grant.rmdir()
+
+    def logout(self) -> None:
+        shutil.rmtree(self.parent)
 
 
 class Controls(unittest.TestCase):
@@ -65,6 +120,131 @@ class Controls(unittest.TestCase):
         )
         overrides.start()
         self.addCleanup(overrides.stop)
+
+    def test_early_contract(self) -> None:
+        session = GraphicalLogin(self.install)
+        login, early = session.login, session.early
+        for edge in ("Requisite", "After", "PartOf"):
+            self.assertEqual(login["Unit"][edge], "graphical-session.target")
+        self.assertEqual(login["Service"]["RemainAfterExit"], "yes")
+        self.assertEqual(early["Unit"]["Wants"], "frico-steam-login.service")
+        self.assertEqual(
+            early["Unit"]["After"].split(),
+            ["gamescope-session.service", "frico-steam-login.service"],
+        )
+        self.assertEqual(
+            early["Unit"]["Before"].split(), ["steamvr.service", "steam.service"]
+        )
+        self.assertNotIn("PartOf", early["Unit"])
+        service = early["Service"]
+        self.assertEqual(service["Type"], "oneshot")
+        self.assertEqual(service["TimeoutStartSec"], "90s")
+        self.assertEqual(service["TimeoutStopSec"], "20s")
+        self.assertNotIn("ExecStartPre", service)
+        self.assertNotIn("RuntimeDirectoryPreserve", service)
+        self.assertEqual(service["ExecStart"], stage.HELPER + " prepare")
+        self.assertEqual(session.grant, session.parent / "armed")
+        packaged = (
+            "ExecStartPre=steam-health-check --track-started\n"
+            "ExecStartPre=/usr/bin/cp -u RUNSTEAM.sh .\nExecStart=selector\n"
+        )
+        self.assertEqual(
+            stage.adapt(stage.UNIT, packaged).splitlines(),
+            [
+                "ExecStartPre=steam-health-check --track-started",
+                f"ExecStartPre={stage.HELPER} prepare",
+                f"ExecStart={stage.HELPER} launch selector",
+            ],
+        )
+
+    def test_failed_start_and_partial_extraction(self) -> None:
+        i = self.install
+        session = GraphicalLogin(i)
+        i.request()
+        # Negative control: an exec failure before the old rm leaves the
+        # path condition true, admitting the same pending request again.
+        old = self.home / "old-armed"
+        old.touch()
+        with self.assertRaises(FileNotFoundError):
+            subprocess.run([self.home / "missing-rm", old], check=True)
+        self.assertTrue(old.exists() and i.pending.exists())
+        session.queue()
+        with self.assertRaises(OSError) as failure:
+            session.dispatch(before_exec=True)
+        self.assertEqual(failure.exception.errno, errno.ENOEXEC)
+        session.queue()
+        session.dispatch()
+        self.assertEqual(session.attempts, 1)
+        self.assertTrue(i.pending.exists())
+        self.assertFalse(i.root.exists())
+        session.logout()
+
+        # GNU tar writes a prefix of the generated member before unexpected EOF.
+        broken = self.home / "partial.tar"
+        info = tarfile.TarInfo("steamrtarm64/steam")
+        info.size = 8192
+        broken.write_bytes(info.tobuf() + b"x" * 1024)
+        session.queue()
+        with (
+            patch.object(repair, "ARCHIVE", broken),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            session.dispatch()
+        partial = i.root / info.name
+        evidence = partial.read_bytes()
+        self.assertTrue(evidence.startswith(b"x"))
+        self.assertLess(len(evidence), info.size)
+        for event in ("automatic VR restart", "manual VR restart"):
+            with self.subTest(event=event):
+                session.queue()
+                session.dispatch()
+                self.assertEqual(session.attempts, 2)
+                self.assertTrue(i.pending.exists())
+                self.assertFalse(i.sentinel.exists())
+                self.assertEqual(partial.read_bytes(), evidence)
+                with self.assertRaisesRegex(ValueError, "repair required"):
+                    i.launch(["/never"], False)
+        session.queue()  # VR stop with a restart queued, login still active.
+        session.dispatch()
+        self.assertEqual(session.attempts, 2)
+        self.assertEqual(partial.read_bytes(), evidence)
+        self.assertTrue(i.pending.exists() and not i.sentinel.exists())
+        # Mandatory preparation is independent of the optional login grant.
+        i.prepare()
+        self.assertFalse(i.needed())
+        self.assertNotEqual(partial.read_bytes(), evidence)
+        session.logout()
+
+    def test_healthy_skip_queued_stop_and_new_login(self) -> None:
+        i = self.install
+        i.prepare()
+        session = GraphicalLogin(i)
+        session.queue()
+        session.dispatch()
+        i.request()
+        session.queue()
+        session.dispatch()
+        self.assertEqual(session.attempts, 0)
+        self.assertTrue(i.pending.exists())
+        session.logout()
+        session.queue()
+        session.dispatch()
+        self.assertEqual(session.attempts, 1)
+        self.assertFalse(i.needed())
+        i.request()
+        session.queue()
+        session.dispatch()
+        self.assertTrue(i.pending.exists())
+        session.queue()  # Gamescope restart held before early dispatch.
+        session.logout()
+        session.dispatch()  # Even if the queued job survives the stop.
+        self.assertEqual(session.attempts, 1)
+        self.assertTrue(i.pending.exists() and i.sentinel.exists())
+        session.queue()
+        session.dispatch()
+        self.assertEqual(session.attempts, 2)
+        self.assertFalse(i.needed())
+        session.logout()
 
     def test_replay(self) -> None:
         i = self.install
@@ -236,11 +416,72 @@ class Controls(unittest.TestCase):
                 job.result(timeout=5)
             replay.assert_called_once()
 
+    def test_request_boundaries(self) -> None:
+        i = self.install
+        i.prepare()
+        i.request()
+        entered, release = Event(), Event()
+        run = subprocess.run
+
+        def blocked(argv: list[str], **kwargs: object) -> object:
+            if argv[0] == "/usr/bin/tar":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError
+            return DEFAULT
+
+        with (
+            patch.object(repair, "replay", wraps=repair.replay) as replay,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            # Hold the actual replay at tar, after sentinel invalidation.
+            with patch.object(repair.subprocess, "run", wraps=run, side_effect=blocked):
+                job = pool.submit(i.prepare)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertFalse(i.sentinel.exists())
+                    pool.submit(i.request).result(timeout=5)
+                    self.assertTrue(i.pending.exists())
+                finally:
+                    release.set()
+                job.result(timeout=5)
+            self.assertFalse(i.needed())
+            i.prepare()
+            replay.assert_called_once()
+            i.request()
+            for desktop in (False, True):
+                with self.assertRaisesRegex(ValueError, "repair required"):
+                    i.launch(["/never"], desktop)
+            i.prepare()
+            self.assertEqual(replay.call_count, 2)
+            self.assertFalse(i.needed())
+
     @unittest.skipUnless(BASE, "needs private stock root")
     def test_staging(self) -> None:
         assert BASE
         output = self.home / "overlay"
         stage.stage(BASE, output)
+        units = Path(stage.UNIT).parent
+        name = "frico-steam-pending.service"
+        self.assertFalse((output / units / name).exists())
+        login = "frico-steam-login.service"
+        self.assertFalse((output / units / login).exists())
+        ordered = self.home / "ordered"
+        stage.stage(BASE, ordered, early_pending=True)
+        self.assertEqual(
+            (ordered / units / login).read_bytes(),
+            Path(stage.__file__).with_name(login).read_bytes(),
+        )
+        link = ordered / units / "gamescope-session.target.wants" / name
+        self.assertEqual(link.readlink(), Path("..") / name)
+        self.assertEqual(
+            link.read_bytes(), Path(stage.__file__).with_name(name).read_bytes()
+        )
+        for item in output.glob("**/*"):
+            if item.is_file():
+                other = ordered / item.relative_to(output)
+                self.assertEqual(item.read_bytes(), other.read_bytes())
+                self.assertEqual(item.stat().st_mode, other.stat().st_mode)
         with self.assertRaises(ValueError):
             stage.stage(BASE, output)
         for name in (

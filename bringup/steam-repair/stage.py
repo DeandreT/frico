@@ -70,7 +70,7 @@ def adapt(path: str, text: str) -> str:
     raise ValueError(path)
 
 
-def stage(root: Path, output: Path) -> None:
+def stage(root: Path, output: Path, *, early_pending: bool = False) -> None:
     if (
         output.exists()
         or output.is_symlink()
@@ -111,6 +111,16 @@ def stage(root: Path, output: Path) -> None:
         helper.with_suffix(".dirs").write_text(
             "".join(line for line in names.splitlines(True) if line.endswith("/\n"))
         )
+        if early_pending:
+            units = (tree / UNIT).parent
+            for role in ("login", "pending"):
+                unit = units / f"frico-steam-{role}.service"
+                unit.write_bytes(Path(__file__).with_name(unit.name).read_bytes())
+                unit.chmod(0o644)
+            wants = units / "gamescope-session.target.wants"
+            wants.mkdir()
+            name = "frico-steam-pending.service"
+            (wants / name).symlink_to("../" + name)
         tree.rename(output)
 
 
@@ -118,5 +128,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--early-pending", action="store_true")
     args = parser.parse_args()
-    stage(args.base_root, args.output)
+    stage(args.base_root, args.output, early_pending=args.early_pending)
