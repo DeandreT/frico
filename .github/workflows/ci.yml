@@ -73,7 +73,10 @@ jobs:
           RUSTFLAGS: -Zthreads=4 -C link-arg=-fuse-ld=mold
           RUST_TARGET_DIR: ${{ runner.temp }}/frico-target
         run: |
-          make test-rust
+          # The OTA publication integration requires a live bubblewrap/debugfs sandbox.
+          cargo +nightly nextest run --workspace --locked --offline \
+            --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR" \
+            -E 'not (package(=firmware-image) and test(=ota::tests::component_inventory_and_publication_use_only_the_three_pins))'
           make test-bringup-rust
           cargo +nightly test --doc --workspace --locked --offline \
             --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR"

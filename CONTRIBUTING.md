@@ -51,7 +51,10 @@ cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
 make python-quality
 export RUSTFLAGS="-Zthreads=4 -C link-arg=-fuse-ld=mold"
 export RUST_TARGET_DIR="$(mktemp -d)"
-make test-rust test-bringup-rust
+cargo +nightly nextest run --workspace --locked --offline \
+  --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR" \
+  -E 'not (package(=firmware-image) and test(=ota::tests::component_inventory_and_publication_use_only_the_three_pins))'
+make test-bringup-rust
 cargo +nightly test --doc --workspace --locked --offline \
   --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR"
 FRICO_RS_BIN="$RUST_TARGET_DIR/x86_64-unknown-linux-gnu/debug/frico-rs" \
@@ -60,7 +63,9 @@ FRICO_RS_BIN="$RUST_TARGET_DIR/x86_64-unknown-linux-gnu/debug/frico-rs" \
 
 CI checks the whole Python registry, lock and all Ruff and ty groups
 independently of the host tests.
-The host tests use generated inputs and reuse the workspace CLI. Run the wider
+The host tests use generated inputs and reuse the workspace CLI. The full
+`make test-rust` also runs the OTA publication integration, which requires
+`mkfs.ext4` and a live bubblewrap sandbox with `debugfs`. Run the wider
 offline suites separately for changes involving pinned ARM64 helpers, emulation
 or sandboxes. CI needs no staged vendor files or hardware.
 
