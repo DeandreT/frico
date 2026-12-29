@@ -7,9 +7,11 @@ and the static little-endian AArch64 musl release profile. The exact
 The ordinary exporter remains the default. No default image includes this
 init. This source does not authorize a physical boot or capture.
 
-The only archive files are `/init`, `/usr/lib/frico/ufs-recipient.der`,
+The default archive files are `/init`, `/usr/lib/frico/ufs-recipient.der`,
 `/geometry.txt` and `/backup.plan`, plus required directories and an empty
-`/dev/console` character node (5:1, mode 0600). The recipient is public.
+`/dev/console` character node (5:1, mode 0600). The optional
+[paired Linux mode](BACKUP.md#preserve-installed-paired-linux-separately)
+adds only the host-checked `/paired.binding` digest. The recipient is public.
 Keep the private recipient on the host. The independent canonical geometry
 must describe exactly 222,432,912 userdata sectors (113,885,650,944 bytes).
 The plan holds a fresh nonzero 16-byte tag followed by four little-endian

@@ -40,7 +40,7 @@ def link(phase: str, plan: bytes, key: bytes) -> Generator[int, None, None]:
         assert os.read(0, 1) == b"+"
 
 
-def install(suffix: bool) -> Namespace:
+def install(suffix: bool, *, init: Path | None = None) -> Namespace:
     fixture.setup()
     stock = (p.IMAGES / "boot.img").read_bytes()
     image = p.MEDIA / "boot.img"
@@ -62,7 +62,8 @@ def install(suffix: bool) -> Namespace:
             fd, payload, plan, key, True, state_spec_sha256=installer.sha(spec).hex()
         )
     assert Path("paired").read_bytes() == padded
-    init = Path(os.environ["PAIRED_INIT"])
+    if init is None:
+        init = Path(os.environ["PAIRED_INIT"])
     args = Namespace(
         images=p.IMAGES,
         media=p.MEDIA,

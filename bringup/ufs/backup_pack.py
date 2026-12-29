@@ -55,11 +55,25 @@ def references(
 
 
 def archive(
-    root: Path, init: Path, init_pin: str, geometry: bytes, plan: bytes
+    root: Path,
+    init: Path,
+    init_pin: str,
+    geometry: bytes,
+    plan: bytes,
+    *,
+    paired: bytes | None = None,
 ) -> bytes:
     validate(geometry, plan)
     return _ram_archive(
-        root, init, init_pin, geometry, "backup.plan", plan, MARKER, START
+        root,
+        init,
+        init_pin,
+        geometry,
+        "backup.plan",
+        plan,
+        MARKER,
+        START,
+        paired=paired,
     )
 
 
@@ -72,6 +86,8 @@ def _ram_archive(
     plan: bytes,
     marker: bytes,
     greeting: bytes,
+    *,
+    paired: bytes | None = None,
 ) -> bytes:
     binary = bounded(init, 4 << 20)
     if (
@@ -101,11 +117,22 @@ def _ram_archive(
             CpioEntry(name, stat.S_IFREG | 0o400, plan),
         ]
     )
+    # Two different acknowledged installations can have identical live bytes.
+    # Bind the host's selection to the pinned image, without changing CAP1.
+    if paired is not None:
+        entries.append(CpioEntry("paired.binding", stat.S_IFREG | 0o400, paired))
     return bytes(encode_cpio_newc(entries))
 
 
 def prepare(
-    root: Path, board: Path, init: Path, init_pin: str, geometry: bytes, pins: bytes
+    root: Path,
+    board: Path,
+    init: Path,
+    init_pin: str,
+    geometry: bytes,
+    pins: bytes,
+    *,
+    paired: bytes | None = None,
 ) -> None:
     if os.path.lexists(root):
         raise FileExistsError("use a new backup directory")
@@ -115,7 +142,7 @@ def prepare(
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         stage = Path(tmp)
         receive.prepare(stage)
-        raw = archive(stage, init, init_pin, geometry, plan)
+        raw = archive(stage, init, init_pin, geometry, plan, paired=paired)
         ramdisk = gzip.compress(raw, compresslevel=6, mtime=0)
         (stage / "backup.plan").write_bytes(plan)
         (stage / "initramfs.gz").write_bytes(ramdisk)
@@ -124,14 +151,21 @@ def prepare(
 
 
 def verify(
-    root: Path, boot_pin: str, init: Path, init_pin: str, geometry: bytes, pins: bytes
+    root: Path,
+    boot_pin: str,
+    init: Path,
+    init_pin: str,
+    geometry: bytes,
+    pins: bytes,
+    *,
+    paired: bytes | None = None,
 ) -> bytes:
     """Rebind the approved image to this exact recipient, tag and reference set."""
     receive._private(root)
     plan = bounded(root / "backup.plan", 176)
     if plan[16:] != pins:
         raise ValueError("changed backup plan")
-    raw = archive(root, init, init_pin, geometry, plan)
+    raw = archive(root, init, init_pin, geometry, plan, paired=paired)
     _verify_image(root, boot_pin, raw)
     return plan
 

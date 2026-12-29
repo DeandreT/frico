@@ -27,7 +27,7 @@ from preservation_transport import send
 import preserve
 import receive
 from restore import restore_plan
-from state_spec import GUARD, parse
+from state_spec import GUARD, StateSpec, parse
 
 START = b"FRICO_MEASURE_V1\n"
 MARKER = b"FRICO_PHOENIX_MEASURE_INIT_V1\n"
@@ -63,7 +63,8 @@ def check(ok: bool) -> None:
 
 
 @quiet_tools()
-def reference(args: argparse.Namespace) -> tuple[bytes, bytes, bytes]:
+def paired_references(args: argparse.Namespace) -> tuple[bytes, bytes, StateSpec]:
+    """Reconstruct the full installed boot and original companion pins."""
     geometry, pins = backup_pack.references(
         args.images, args.geometry_sha256, args.installed_sha256
     )
@@ -72,10 +73,7 @@ def reference(args: argparse.Namespace) -> tuple[bytes, bytes, bytes]:
     prefix = state.prefix
     if prefix is None or sha256(spec).hexdigest() != args.spec_sha256:
         raise ValueError("expected pinned guarded state")
-    check(
-        0 < args.cut < prefix < preserve.CAPACITY
-        and args.cut % BLOCK == prefix % BLOCK == 0
-    )
+    check(0 < prefix < preserve.CAPACITY and prefix % BLOCK == 0)
     # Reconstruct the exact final installation plan and check its receipt.
     # Both modes require the same full boot context. Only the install plan differs.
     stock_suffix = getattr(args, "stock_suffix", False)
@@ -94,7 +92,14 @@ def reference(args: argparse.Namespace) -> tuple[bytes, bytes, bytes]:
         stock.startswith(b"FRICOR02") and stock.endswith(spec) and len(context) == 128
     )
     check(context[32:] == b"".join(pins[i + 8 : i + 40] for i in (40, 80, 120)))
-    expected = pins[:8] + context[:32] + pins[40:]
+    return geometry, pins[:8] + context[:32] + pins[40:], state
+
+
+def reference(args: argparse.Namespace) -> tuple[bytes, bytes, bytes]:
+    geometry, expected, state = paired_references(args)
+    prefix = state.prefix
+    if prefix is None or not 0 < args.cut < prefix or args.cut % BLOCK:
+        raise ValueError("measurement refused")
     binding = sha256()
     for pin in (
         args.geometry_sha256,

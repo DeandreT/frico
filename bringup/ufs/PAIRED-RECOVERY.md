@@ -2,7 +2,7 @@
 
 Use this path only for a completed, authenticated guarded installation
 on the original standard Phoenix. **The userdata operation overwrites
-the entire Linux volume, including saves.** Preserve Linux content separately
+the entire Linux volume, including saves.** [Preserve Linux content separately](BACKUP.md#preserve-installed-paired-linux-separately)
 first. If original boot is still installed over a trial, see
 [stock recovery](STOCK-RECOVERY.md) instead.
 

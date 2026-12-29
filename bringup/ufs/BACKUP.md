@@ -61,7 +61,66 @@ The archive contains `/init`, `/usr/lib/frico/ufs-recipient.der`,
 and the empty character device `/dev/console` (5:1, mode 0600).
 The plan holds a fresh 16-byte tag followed by four little-endian
 `<Q32s` length and SHA-256 pairs in the order above. Keep `owner.pem` and
-the reference files on the host.
+the reference files on the host. The default expects the complete original
+boot on the device. For installed Linux use the explicit mode below.
+
+## Preserve installed paired Linux separately
+
+Use a **new private Linux backup directory** and the same read-only
+`backup-init` before any future [paired return](PAIRED-RECOVERY.md).
+Keep the original Android `images/`, `preserved/`, manifests and pins
+intact and separate. Never use the later Linux copy or its manifest pin
+as the Android original. No Linux restoration is authorized or provided.
+
+Use the [paired measurement import roots](MEASURE.md#prepare-and-observe-a-paired-installation)
+including `bringup/install`. Keep the original `--images`, installed
+manifest pin and exact geometry pin. Do **not** replace them with a new
+live export. Supply the last installed canonical `boot.img`, `initramfs.gz`
+and `state.spec` in `MEDIA`, its measured Frame root, the independent
+specification pin and the result retained from the authenticated final
+boot installation and host ACK. A calculated plan digest cannot prove
+installation. Stop on missing or uncertain records.
+
+```bash
+linux=(--paired-linux --root "$LINUX_KIT" --images "$IMAGES"
+  --geometry-sha256 "$GEOMETRY" --installed-sha256 "$INSTALLED"
+  --init "$BACKUP_INIT" --init-sha256 "$INIT_PIN"
+  --media "$MEDIA" --frame "$FRAME" --spec-sha256 "$SPEC" --final-sha256 "$FINAL")
+# Only for a recorded full-partition guarded update: linux+=(--stock-suffix)
+python3 -B bringup/ufs/backup.py prepare "${linux[@]}" --board "$BOARD"
+```
+
+Both actions reconstruct the exact installation plan, then expect the
+canonical boot plus the original suffix and all three original companions.
+Ordinary and full-partition deliveries can leave identical live bytes.
+The pinned temporary image includes `/paired.binding`, a read-only digest
+of the mode byte and binary geometry, installed, spec and final pins.
+The host reconstructs it on receipt. The receiver still uses the same
+176-byte `backup.plan`, fresh recipient and protected CAP1 exchange.
+
+Retain the temporary image digest independently as `LINUX_BOOT_PIN`.
+Follow **One attempt** below, including the separate launch authority.
+The direct host command for this mode is:
+
+```bash
+python3 -B bringup/ufs/backup.py receive "${linux[@]}" \
+  --boot-sha256 "$LINUX_BOOT_PIN" --port "$PORT" --publish-observation
+```
+
+Keep the resulting `preserved/`, `observation/`, local manifest pin and
+kit records together under Linux custody. The capture includes the entire
+tail, even if it changed. CAP1 reports current placement and references.
+It cannot attest installation history, a healthy Linux filesystem, or
+eligibility for any return. A future return still needs its own protected
+measurement and original Android source. The split-volume supervisor
+below uses the default stock inputs.
+
+For generated checks, set `BACKUP_INIT` to the static release binary and
+use the paired import roots, host verifier and a private `TMPDIR`. Select
+`test(=paired::paired_backup)` in the UFS `measure_source` nextest target
+with `--features measure-target --run-ignored all`. It uses generated
+kernel and DT inputs, authenticated installations, closed ext4 edits,
+private sockets and the backup request with scaled file-backed storage.
 
 ## One attempt
 
