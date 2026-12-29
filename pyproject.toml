@@ -45,6 +45,7 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/install/**/*.py" = "py312"
 "bringup/image/**/*.py" = "py312"
 "bringup/kernel/**/*.py" = "py312"
+"bringup/root-status/test_persistence.py" = "py311"
 "bringup/steam-play/native-wsi/displayless.py" = "py311"
 "bringup/steam-play/native-wsi/seat.py" = "py311"
 "bringup/steam-play/proton/installed/placement.py" = "py311"
@@ -53,6 +54,10 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/steam-repair/check.py" = "py311"
 "bringup/steam-repair/stage.py" = "py311"
 "bringup/ufs/**/*.py" = "py311"
+"bringup/volume-route/test_login.py" = "py311"
+"bringup/volume-route/test_ready.py" = "py311"
+"bringup/volume-route/test_route.py" = "py311"
+"bringup/volume-route/test_scanout.py" = "py311"
 "native/**/*.py" = "py311"
 "src/frico/__init__.py" = "py310"
 "src/frico/__main__.py" = "py310"
@@ -143,7 +148,7 @@ roots = ["bringup/image", "src", "."]
 
 [tool.frico.python-quality.groups.bringup-install]
 include = ["bringup/install/**/*.py"]
-roots = ["bringup/install", "bringup/full", "vm", "native/src", "board", "system/src", "src"]
+roots = ["bringup/install", "bringup/ufs", "bringup/full", "vm", "native/src", "board", "system/src", "src"]
 
 [tool.frico.python-quality.groups.bringup-init]
 include = ["bringup/init/**/*.py"]
@@ -211,7 +216,7 @@ roots = ["src"]
 
 [tool.frico.python-quality.groups.bringup-ufs]
 include = ["bringup/ufs/**/*.py"]
-roots = ["bringup/ufs", "bringup/full", "bringup/root-status"]
+roots = ["bringup/ufs", "bringup/install", "bringup/full", "bringup/root-status", "vm"]
 
 [tool.frico.python-quality.groups.graphics]
 include = ["graphics/**/*.py"]
