@@ -2,9 +2,10 @@
 import ctypes as c
 import errno
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import login
 import supervisor
@@ -139,12 +140,58 @@ class Session(unittest.TestCase):
         self.api.sd_pid_get_session.assert_not_called()
 
     def test_missing_runtime(self) -> None:
-        self.node.lstat.side_effect = FileNotFoundError()
-        self.refuse()
+        self.node.lstat.side_effect = FileNotFoundError(errno.ENOENT, "private")
+        with self.assertRaises(login.Failure) as caught:
+            login.validate(self.sd, self.env)
+        self.assertEqual(
+            (caught.exception.operation, caught.exception.number),
+            ("local.runtime_lstat", errno.ENOENT),
+        )
+        self.assertFalse(self.env)
         self.api.sd_pid_get_session.assert_not_called()
+
+    def test_local_diagnostics(self) -> None:
+        for op, method, values in (
+            ("local.ttyname", login.os.ttyname, []),
+            ("local.foreground", self.node.read_text, []),
+            ("local.proc_status", self.node.read_text, ["tty1\n"]),
+            ("local.runtime_resolve", self.node.resolve, []),
+        ):
+            with self.subTest(op=op):
+                self.node.read_text.side_effect = [
+                    "tty1\n",
+                    "CapEff: 0\nCapPrm: 0\nCapAmb: 0\n",
+                ]
+                method.side_effect = [*values, PermissionError(errno.EACCES, "private")]
+                with self.assertRaises(login.Failure) as caught:
+                    login.validate(self.sd, self.env)
+                self.assertEqual(
+                    (caught.exception.operation, caught.exception.number),
+                    (op, errno.EACCES),
+                )
+                self.assertNotIn("private", str(caught.exception))
+                method.side_effect = None
+                self.assertFalse(self.env)
+
+    def test_session_errno(self) -> None:
+        for field, old in self.fields.items():
+            with self.subTest(field=field):
+                self.ids = [b"c3"]
+                self.fields[field] = -errno.ENOENT
+                with self.assertRaises(login.Failure) as caught:
+                    login.validate(self.sd, self.env)
+                self.assertEqual(
+                    (caught.exception.operation, caught.exception.number),
+                    ("sd_session_" + field, errno.ENOENT),
+                )
+                self.assertFalse(self.env)
+                self.fields[field] = old
 
     def test_worker_exports_only_verified_session(self) -> None:
         def access() -> None:
+            settle.assert_called_once_with(
+                ["/usr/bin/udevadm", "settle", "--timeout=10"], timeout=15, check=True
+            )
             self.assertEqual(supervisor.os.environ["XDG_SESSION_ID"], "c3")
             self.assertEqual(supervisor.os.environ["XDG_RUNTIME_DIR"], "/run/user/1000")
             raise PermissionError(errno.EACCES, "generated")
@@ -158,12 +205,82 @@ class Session(unittest.TestCase):
             patch.object(supervisor, "Path") as path,
             patch.object(supervisor, "log") as log,
             patch.object(supervisor, "preflight", side_effect=access),
+            patch.object(supervisor.sp, "run") as settle,
             patch.object(supervisor.sp, "Popen") as spawn,
         ):
             path.return_value.read_text.return_value = ""
             self.assertEqual(supervisor.main(), 1)
             log.assert_any_call("incomplete", "access", "PermissionError", errno.EACCES)
             spawn.assert_not_called()
+
+    def test_settlement_order_and_failures(self) -> None:
+        command = ["/usr/bin/udevadm", "settle", "--timeout=10"]
+        expected = call(command, timeout=15, check=True)
+        for results, stage, detail in (
+            ([subprocess.TimeoutExpired(command, 15)], "coldplug-settle", "-"),
+            ([subprocess.CalledProcessError(1, command)], "coldplug-settle", "exit=1"),
+            (
+                [FileNotFoundError(errno.ENOENT, "generated")],
+                "coldplug-settle",
+                errno.ENOENT,
+            ),
+            (
+                [None, subprocess.CalledProcessError(2, command)],
+                "producer-settle",
+                "exit=2",
+            ),
+            ([None, None], "producer", errno.EACCES),
+        ):
+            self.ids = [b"c3", b"c3"]
+            with (
+                self.subTest(stage=stage, detail=detail),
+                patch.object(supervisor.os, "environ", {}),
+                patch.object(supervisor.signal, "signal"),
+                patch.object(supervisor.signal, "alarm") as alarm,
+                patch.object(supervisor.time, "sleep"),
+                patch.object(supervisor, "processes", return_value={}),
+                patch.object(supervisor, "Path") as path,
+                patch.object(supervisor, "ROOT") as root,
+                patch.object(supervisor, "log") as log,
+                patch.object(supervisor, "preflight") as access,
+                patch.object(supervisor.sp, "run", side_effect=results) as settle,
+                patch.object(supervisor, "helper") as helper,
+                patch.object(supervisor, "stop", return_value=True),
+                patch.object(
+                    supervisor.route,
+                    "bind",
+                    side_effect=PermissionError(errno.EACCES, "generated"),
+                ) as bind,
+                patch.object(supervisor.sp, "Popen") as spawn,
+            ):
+                path.return_value.read_text.return_value = ""
+                root.__truediv__.return_value.read_text.return_value = "3855"
+                helper.return_value.stdout.readline.return_value = (
+                    b"NODES input0 input1\n"
+                )
+                events = Mock()
+                for name, child in (
+                    ("settle", settle),
+                    ("access", access),
+                    ("helper", helper),
+                    ("bind", bind),
+                ):
+                    events.attach_mock(child, name)
+                self.assertEqual(supervisor.main(), 1)
+                order = [c[0] for c in events.mock_calls if "." not in c[0]]
+                wanted = ["settle"]
+                if len(results) == 2:
+                    wanted.extend(["access", "helper", "settle"])
+                if stage == "producer":
+                    wanted.append("bind")
+                self.assertEqual(order, wanted)
+                self.assertEqual(settle.call_args_list, [expected] * len(results))
+                self.assertEqual(alarm.call_args_list, [call(540), call(0)])
+                (failure,) = [
+                    c.args for c in log.call_args_list if c.args[0] == "incomplete"
+                ]
+                self.assertEqual((failure[1], failure[3]), (stage, detail))
+                spawn.assert_not_called()
 
     def test_worker_stops_before_access(self) -> None:
         self.ids = [-errno.ENODATA]
@@ -175,6 +292,7 @@ class Session(unittest.TestCase):
             patch.object(supervisor, "Path") as path,
             patch.object(supervisor, "log") as log,
             patch.object(supervisor, "preflight") as access,
+            patch.object(supervisor.sp, "run") as settle,
             patch.object(supervisor.sp, "Popen") as spawn,
         ):
             path.return_value.read_text.return_value = ""
@@ -182,8 +300,9 @@ class Session(unittest.TestCase):
             log.assert_any_call(
                 "incomplete",
                 "session",
-                "OSError",
-                f"sd_pid_get_session:{errno.ENODATA}",
+                "operation=sd_pid_get_session",
+                f"errno={errno.ENODATA}",
             )
             access.assert_not_called()
+            settle.assert_not_called()
             spawn.assert_not_called()

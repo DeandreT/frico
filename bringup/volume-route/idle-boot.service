@@ -1,0 +1,21 @@
+[Unit]
+Description=Bound the disposable idle DRM login
+DefaultDependencies=no
+ConditionArchitecture=arm64
+ConditionKernelCommandLine=frico.drm-session=once
+ConditionKernelCommandLine=systemd.unit=idle-boot.service
+ConditionPathExists=/run/seat-keys-virt
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+StandardOutput=tty
+TTYPath=/dev/ttyAMA0
+ExecStart=/usr/bin/bash /opt/idle/boot run
+ExecStopPost=/usr/bin/bash /opt/idle/boot retire
+TimeoutStartSec=690
+TimeoutStartFailureMode=kill
+TimeoutStopSec=50
+TimeoutStopFailureMode=kill
+Restart=no

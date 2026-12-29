@@ -24,7 +24,7 @@ ROOT = Path("/opt/idle")
 
 
 def log(*fields: object) -> None:
-    print("DRM1121", *fields, flush=True)
+    print("DRM1136", *fields, flush=True)
 
 
 def preflight() -> None:
@@ -220,6 +220,10 @@ def timeout(*_: object) -> NoReturn:
     raise TimeoutError()
 
 
+def settle() -> None:
+    sp.run(["/usr/bin/udevadm", "settle", "--timeout=10"], timeout=15, check=True)
+
+
 def main() -> int:
     stage = "session"
     producer = game = surface = None
@@ -230,6 +234,9 @@ def main() -> int:
         sd = login.Login()
         sid = login.validate(sd, os.environ)
         log("session-ok", "census=incomplete")
+        stage = "coldplug-settle"
+        settle()
+        log("coldplug-settled")
         stage = "access"
         preflight()
         mask = int((ROOT / "challenge").read_text())
@@ -238,7 +245,9 @@ def main() -> int:
         producer = helper("producer")
         nodes = producer.stdout.readline(160).decode().split()
         require(len(nodes) == 3 and nodes[0] == "NODES")
-        sp.run(["/usr/bin/udevadm", "settle", "--timeout=10"], timeout=15, check=True)
+        stage = "producer-settle"
+        settle()
+        stage = "producer"
         binding = route.bind(producer, *nodes[1:])
         tags(binding)
         log("producer-ready", "uinput=created", "udmabuf-use=unmeasured")
@@ -313,12 +322,17 @@ def main() -> int:
                 scanout.Sample.parse(ack, state)
                 log(state)
         complete = True
+    except login.Failure as exc:
+        log(
+            "incomplete",
+            stage,
+            f"operation={exc.operation}",
+            f"errno={exc.number or '-'}",
+        )
     except (OSError, ValueError, sp.SubprocessError, IndexError, AttributeError) as exc:
         detail = exc.errno if isinstance(exc, OSError) else "-"
-        if isinstance(exc, OSError) and exc.strerror and exc.strerror.startswith("sd_"):
-            detail = f"{exc.strerror}:{exc.errno}"
-        elif isinstance(exc, ValueError) and re.fullmatch(r"[\w.-]+", str(exc)):
-            detail = str(exc)
+        if isinstance(exc, sp.CalledProcessError):
+            detail = f"exit={exc.returncode}"
         log("incomplete", stage, type(exc).__name__, detail)
     finally:
         signal.alarm(0)

@@ -3,9 +3,9 @@ Description=Observe idle DRM in the calling Frame login
 ConditionArchitecture=arm64
 ConditionKernelCommandLine=frico.drm-session=once
 ConditionPathExists=/run/seat-keys-virt
-Requires=systemd-user-sessions.service
+Requires=dbus.socket dbus.service systemd-udevd.service systemd-udev-trigger.service systemd-logind.service systemd-user-sessions.service
 Conflicts=getty@tty1.service
-After=systemd-user-sessions.service getty@tty1.service
+After=dbus.socket dbus.service systemd-udevd.service systemd-udev-trigger.service systemd-logind.service systemd-user-sessions.service getty@tty1.service
 
 [Service]
 Type=oneshot
