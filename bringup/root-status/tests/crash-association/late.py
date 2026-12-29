@@ -32,6 +32,10 @@ def start(case: str) -> str:
     return c.identity(ctl("show", unit, "-p", "InvocationID", "--value"))
 
 
+def pre_start(data: bytes, window: Window, early: int) -> tuple[str, int] | None:
+    return classify(data, window._replace(lower=early, upper=window.lower))
+
+
 def run() -> None:
     assert os.getuid() == 0 and Path("/fixture/test-only").is_file()
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
@@ -74,7 +78,7 @@ def run() -> None:
         result = classify(data, window)
         if name == "pre":
             assert result is None
-            result = classify(data, window._replace(lower=early))
+            result = pre_start(data, window, early)
         if name == "clean":
             old = window._replace(invocation=stale)
             assert classify(data, old._replace(lower=1, upper=early)) == ("stop", 255)

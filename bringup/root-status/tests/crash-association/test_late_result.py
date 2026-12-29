@@ -5,6 +5,7 @@ import json
 import unittest
 
 import association as c
+from late import pre_start
 from late_result import FAILURE, Window, classify
 
 W = Window("a" * 32, 42, "late@stop.service", "b" * 32, 100, 200)
@@ -35,6 +36,24 @@ def encode(*rows: dict[str, str]) -> bytes:
 
 
 class Late(unittest.TestCase):
+    def test_pre_start_straddling_shutdown(self) -> None:
+        window = W._replace(unit="late@pre.service")
+        command = dict(
+            EXIT,
+            USER_UNIT=window.unit,
+            COMMAND="ExecStartPre",
+            EXIT_STATUS="23",
+            __MONOTONIC_TIMESTAMP="90",
+        )
+        terminal = dict(END, USER_UNIT=window.unit)
+        split = encode(command, terminal)
+        self.assertEqual(classify(split, window._replace(lower=80)), ("pre", 23))
+        self.assertIsNone(classify(split, window))
+        self.assertIsNone(pre_start(split, window, 80))
+        at_boundary = encode(command, dict(terminal, __MONOTONIC_TIMESTAMP="100"))
+        self.assertEqual(pre_start(at_boundary, window, 80), ("pre", 23))
+        self.assertIsNone(pre_start(at_boundary, window, 90))
+
     def test_phases(self) -> None:
         for phase, key, status in (
             ("pre", "ExecStartPre", 23),
