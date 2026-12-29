@@ -1,0 +1,28 @@
+#!/busybox sh
+# SPDX-License-Identifier: MIT
+set -eu
+export PATH=/
+busybox mount -t devtmpfs devtmpfs /dev
+exec >/dev/console 2>&1 </dev/null
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+for name in virtio_blk crc16 crc32c_generic mbcache jbd2 ext4 overlay; do busybox insmod "/$name.ko"; done
+busybox mkdir /ram /lower
+busybox mount -t tmpfs tmpfs /lower
+busybox cp -a /tree/. /lower/
+busybox mount -t ext4 /dev/vda /ram
+echo VOLUME storage
+busybox mkdir -p /ram/upper /ram/work
+busybox mount -t overlay -o lowerdir=/lower,upperdir=/ram/upper,workdir=/ram/work,index=off,metacopy=off overlay /root
+busybox mkdir -p /root/dev /root/proc /root/sys /root/run /root/tmp /root/var/tmp /root/home/test /root/root
+busybox mount -t tmpfs -o mode=0755 tmpfs /root/run
+busybox cp /spec /root/run/frico-state.spec
+busybox chmod 400 /root/run/frico-state.spec
+busybox chmod 1777 /root/tmp /root/var/tmp
+busybox chown 1000:1000 /root/home/test
+busybox umount -l /ram
+busybox umount -l /lower
+for m in dev proc sys; do busybox mount --move /$m /root/$m; done
+export PATH=/usr/bin
+echo VOLUME manager
+exec /busybox switch_root /root /usr/lib/systemd/systemd

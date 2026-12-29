@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """One diskless boot. Accept only fixed labels and bounded counters."""
 
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -19,7 +20,12 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def pack(d: Path, late: bool = False, reboot: bool = False) -> None:
+def pack(
+    d: Path,
+    late: bool = False,
+    reboot: bool = False,
+    extend: Callable[[Path], None] | None = None,
+) -> None:
     assert (
         digest(Path("Image"))
         == "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65"
@@ -128,6 +134,8 @@ def pack(d: Path, late: bool = False, reboot: bool = False) -> None:
     for path, text in files.items():
         (root / path).write_text(text)
         (root / path).chmod(0o644)
+    if extend:
+        extend(d)
     names = "".join(f"{p.relative_to(d)}\n" for p in sorted(d.rglob("*")))
     with (d / "boot.cpio").open("xb") as out:
         sp.run(
@@ -195,8 +203,8 @@ def verify_reboot(seen: list[str], events: list[dict[str, object]], rc: int) -> 
     assert reset and delivered and logging == ["RETURN logging auto info"]
 
 
-def boot(d: Path, late: bool = False, reboot: bool = False) -> None:
-    cmd = [
+def command(d: Path) -> list[str]:
+    return [
         "timeout",
         "-k",
         "5",
@@ -230,6 +238,10 @@ def boot(d: Path, late: bool = False, reboot: bool = False) -> None:
         "-append",
         "console=ttyAMA0 panic=-1 quiet systemd.unit=check.service systemd.show_status=no",
     ]
+
+
+def boot(d: Path, late: bool = False, reboot: bool = False) -> None:
+    cmd = command(d)
     if reboot:
         cmd[-1] = cmd[-1].replace("panic=-1", "panic=0")
         Path("launch-once").mkdir()

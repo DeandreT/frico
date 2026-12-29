@@ -17,6 +17,8 @@ mod probes;
 mod progress;
 #[cfg(all(feature = "psi", not(feature = "display-test")))]
 mod psi;
+#[cfg(all(feature = "return-diagnostic", not(feature = "display-test")))]
+mod return_diagnostic;
 mod startup;
 mod steamvr;
 #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
@@ -244,6 +246,12 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(all(feature = "return-diagnostic", not(feature = "display-test")))]
+                    "FRICO_OS_LATE" if allow_bootloader => {
+                        pending = None;
+                        let result = return_diagnostic::snapshot();
+                        writeln!(tty, "FRICO_LATE_V1 {id} {result}")?;
+                    }
                     #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
                     "FRICO_OS_PRESENT" if allow_bootloader => {
                         pending = None;
@@ -492,6 +500,10 @@ fn main() -> io::Result<()> {
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::snapshot,
     )?;
+    #[cfg(all(feature = "return-diagnostic", not(feature = "display-test")))]
+    if mode == Reboot::Bootloader {
+        return_diagnostic::accepted();
+    }
     let mut cmd = Command::new("/usr/bin/systemctl");
     cmd.arg("--no-block");
     if mode == Reboot::Bootloader {
