@@ -120,6 +120,15 @@ fn channels_and_controlled_vocabulary() {
         tail(record(false, &stall, 30).as_bytes(), true, 30, 40).unwrap(),
         "ok/1 cs/30"
     );
+    for bad in [
+        stall.trim_end_matches('0').to_owned(),
+        format!("{stall} extra"),
+    ] {
+        assert_eq!(
+            tail(record(false, &bad, 30).as_bytes(), true, 30, 40).unwrap(),
+            "ok/0"
+        );
+    }
 }
 
 #[test]
