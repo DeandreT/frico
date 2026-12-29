@@ -26,7 +26,9 @@ class Readiness(unittest.TestCase):
         self.enterContext(
             patch.object(supervisor.time, "sleep", side_effect=self.advance)
         )
-        self.run = self.enterContext(patch.object(sp, "run", side_effect=self.attempt))
+        self.run_mock = self.enterContext(
+            patch.object(sp, "run", side_effect=self.attempt)
+        )
         self.displays = [Mock(root=1), Mock(root=2)]
         self.enterContext(
             patch.object(ready, "Display", side_effect=self.displays.__getitem__)
@@ -94,7 +96,7 @@ class Readiness(unittest.TestCase):
         self.displays[0].children.side_effect = children
         self.wait()
         self.assertEqual(self.clock, 2)
-        self.assertEqual(self.run.call_count, 6)
+        self.assertEqual(self.run_mock.call_count, 6)
 
     def test_bounded_failure(self) -> None:
         self.redirect = False
@@ -109,7 +111,7 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(sp.CalledProcessError):
             self.wait(once=True)
         self.assertEqual(self.clock, 4)
-        self.run.side_effect = sp.TimeoutExpired("generated", 2)
+        self.run_mock.side_effect = sp.TimeoutExpired("generated", 2)
         with self.assertRaises(sp.TimeoutExpired):
             self.wait()
 
