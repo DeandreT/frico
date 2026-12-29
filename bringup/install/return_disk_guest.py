@@ -173,6 +173,8 @@ def boot(
     ids: set[uuid.UUID],
     exchange: Callable[[socket.socket], None] | None = None,
     public: bytes = b"",
+    *,
+    full: bool = False,
 ) -> str:
     disk.stable()
     before = [file_hash(p) for p in DRIVES]
@@ -219,7 +221,13 @@ def boot(
             ) as guest,
         ):
             uart.close()
-            timer = threading.Timer(7350, guest.kill)
+            windows = (
+                {"stage": 2, "data": 6, "cold": 2, "final": 2}.get(phase, 1)
+                if full
+                else 1
+            )
+            limit = windows * 7200 + 150
+            timer = threading.Timer(limit, guest.kill)
             timer.start()
             try:
                 cooling = pool.submit(
@@ -237,7 +245,8 @@ def boot(
                             exchange(peer)
                         except (BrokenPipeError, ConnectionResetError, EOFError):
                             disconnected = True
-                    require(guest.wait(timeout=180) == 0, "guest exit")
+                    exit_limit = limit if full and phase == "cold" else 180
+                    require(guest.wait(timeout=exit_limit) == 0, "guest exit")
                 frames = cooling.result()
                 require(
                     [v[:2] for v in frames[:2]] == [(14, 30), (16, 0)], "fan frames"
