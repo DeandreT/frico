@@ -122,12 +122,20 @@ static void observe(int shadow, struct id initial) {
 }
 
 static void trial(int shadow) {
+    int dynamic = access("/probe", X_OK) == 0;
     CHECK(mkdir("/ram/upper", 0755) == 0 && mkdir("/ram/work", 0755) == 0);
     CHECK(mkdir("/ram/upper/usr", 0755) == 0 && mkdir("/ram/upper/usr/lib", 0755) == 0);
     if (shadow) {
         int fd = open(UPPER, O_CREAT | O_EXCL | O_WRONLY, 0644);
         CHECK(fd >= 0 && write(fd, "A", 1) == 1);
         close(fd);
+    }
+    if (dynamic) {
+        CHECK(chown("/ram/upper/usr/lib", 1000, 1000) == 0);
+        if (shadow)
+            CHECK(rename("/ram/shadow", "/ram/upper/usr/lib/demo.so.1") == 0);
+        else
+            CHECK(rename("/ram/next", "/ram/upper/usr/lib/next") == 0);
     }
     CHECK(mount("overlay", "/sysroot", "overlay", 0, options) == 0);
     FILE *mounts = fopen("/proc/self/mounts", "r");
@@ -152,6 +160,11 @@ static void trial(int shadow) {
     pid_t child = fork();
     CHECK(child >= 0);
     if (!child) {
+        if (dynamic) {
+            CHECK(setgroups(0, NULL) == 0 && setgid(1000) == 0 && setuid(1000) == 0);
+            execl("/probe", "probe", shadow ? "shadow" : "lower", (char *)NULL);
+            CHECK(0);
+        }
         observe(shadow, merged);
         _exit(0);
     }
