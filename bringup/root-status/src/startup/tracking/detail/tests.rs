@@ -88,7 +88,7 @@ fn separate_daemon_consumption_and_loss_events() {
         "25/baseline/219/9000/0/7/93/1/1"
     );
     assert!(
-        history
+        History::default()
             .sample(Some(data.as_bytes()), 0, 100, false)
             .contains("tracked/on")
     );
