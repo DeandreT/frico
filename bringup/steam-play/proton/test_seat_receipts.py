@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Generated exchange files and synthetic frames only. No Wine, X11 or guest."""
+
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
@@ -32,7 +33,10 @@ class Receipts(unittest.TestCase):
                 begin_exchange(drive)
 
     def test_exact_bytes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()) as log:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            redirect_stderr(io.StringIO()) as log,
+        ):
             drive = Path(tmp)
             run = begin_exchange(drive)
             first, second = drive / "first.present", drive / "second.present"
@@ -44,13 +48,21 @@ class Receipts(unittest.TestCase):
             second.write_bytes(good)
             self.assertEqual(check_present(drive, 1, run, adapter, "seat"), b"llvmpipe")
             self.assertNotIn(run.decode(), log.getvalue())
-            for bad in (b"", good[:-1], good + good, good + b"\0", b"x" * 129,
-                        receipt(run, 1), receipt(b"a" * 31, 2), receipt(run.upper() + b"0", 2),
-                        receipt(b"0" * 32 if run != b"0" * 32 else b"1" * 32, 2),
-                        good.replace(b"wrong=0", b"wrong=1"),
-                        good.replace(b"llvmpipe", b"unresolved"),
-                        good.replace(b"llvmpipe", b"other"),
-                        good.replace(b"llvmpipe", b"lavapipe")):
+            for bad in (
+                b"",
+                good[:-1],
+                good + good,
+                good + b"\0",
+                b"x" * 129,
+                receipt(run, 1),
+                receipt(b"a" * 31, 2),
+                receipt(run.upper() + b"0", 2),
+                receipt(b"0" * 32 if run != b"0" * 32 else b"1" * 32, 2),
+                good.replace(b"wrong=0", b"wrong=1"),
+                good.replace(b"llvmpipe", b"unresolved"),
+                good.replace(b"llvmpipe", b"other"),
+                good.replace(b"llvmpipe", b"lavapipe"),
+            ):
                 second.write_bytes(bad)
                 with self.assertRaises(ValueError):
                     check_present(drive, 1, run, adapter, "seat")
@@ -98,10 +110,24 @@ with patch.object(s, 'sample', sample), patch.object(s.Composition, 'capture', s
                     (home / (phase + ".present")).write_bytes(data)
                     (home / (phase + ".xid")).write_bytes(b"42")
                     (home / phase).touch()
-                with redirect_stderr(io.StringIO()) as log, redirect_stdout(io.StringIO()):
-                    rc = launch(["true"], ["touch", "../.app-start", "../.inner-ok"],
-                                ["timeout", "10", sys.executable, "-IB", "-c", observer,
-                                 str(Path(__file__).resolve().parent)], home)
+                with (
+                    redirect_stderr(io.StringIO()) as log,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    rc = launch(
+                        ["true"],
+                        ["touch", "../.app-start", "../.inner-ok"],
+                        [
+                            "timeout",
+                            "10",
+                            sys.executable,
+                            "-IB",
+                            "-c",
+                            observer,
+                            str(Path(__file__).resolve().parent),
+                        ],
+                        home,
+                    )
                     self.assertIn("ENTRY-RETURN 0", log.getvalue())
                     self.assertIn(f"SEAT-RETURN {int(bad)}", log.getvalue())
                     self.assertEqual(observation_status(rc, 0), int(bad))

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Single installed comparison. Only aggregate milestones leave private scratch."""
+
+from collections.abc import Callable
 import os
 from pathlib import Path
 import re
@@ -13,40 +15,53 @@ import threading
 from time import monotonic, sleep
 from uuid import UUID
 
-import installed_client as client
 import early
+from evidence import receipts
+
+# sources.export generates this diagnostic module only in the fixture's deps.
+import installed_client as client  # ty: ignore[import-not-found]
 import installed_release as release
 import installed_witness as witness
-import seat_serial
-from evidence import receipts
 from placement import require
+import seat_serial
 
 
-def graphical_command(fd):
+def graphical_command(fd: int) -> list[str]:
     # Explicit #1142 proposal: inherit its paused, single-thread, offline machine.
     args = release.command(fd)
     ix = args.index("-append") + 1
     tokens = args[ix].split()
-    for item in ("systemd.mask=sddm.service", "systemd.mask=user@1000.service",
-                 "systemd.unit=installed-release.service", "frico.fixture=seed"):
+    for item in (
+        "systemd.mask=sddm.service",
+        "systemd.mask=user@1000.service",
+        "systemd.unit=installed-release.service",
+        "frico.fixture=seed",
+    ):
         tokens.remove(item)
-    args[ix] = " ".join(tokens + ["systemd.wants=seat-journal.service", "frico.swap=once"])
-    args[ix+1:ix+1] = ["-serial", "pty"]
+    args[ix] = " ".join(
+        tokens + ["systemd.wants=seat-journal.service", "frico.swap=once"]
+    )
+    args[ix + 1 : ix + 1] = ["-serial", "pty"]
     args = seat_serial.reserve_console(args)
     # Earlier seat_serial versions reserve the console without adding the gate.
-    if ("-no-reboot" in args and "-no-shutdown" not in args and "-action" not in args
-            and "rdinit=/guest-start" in tokens and "frico.seat_gate=once" not in args[ix].split()):
+    if (
+        "-no-reboot" in args
+        and "-no-shutdown" not in args
+        and "-action" not in args
+        and "rdinit=/guest-start" in tokens
+        and "frico.seat_gate=once" not in args[ix].split()
+    ):
         args[ix] += " frico.seat_gate=once"
     return args
 
 
 class Exchange:
-    def __init__(self, marks):
+    def __init__(self, marks: list[str]) -> None:
         self.marks = marks
         self.received = "no-data"
         self.failure = "-"
 
-    def write(self, fd, data):
+    def write(self, fd: int, data: bytes) -> int:
         if "gate-failed" in self.marks:
             raise RuntimeError("login gate rejected")
         try:
@@ -56,7 +71,7 @@ class Exchange:
             raise
 
 
-def handshake(fd, phase, query, marks):
+def handshake(fd: int, phase: str, query: Callable[..., str], marks: list[str]) -> str:
     evidence = Exchange(marks)
     try:
         return query(fd, timeout=30, evidence=evidence)
@@ -67,8 +82,17 @@ def handshake(fd, phase, query, marks):
         print("handshake", phase, evidence.received, evidence.failure, flush=True)
 
 
-def serial(vm, path, observe, finish, reserve, marks):
-    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), "r+b", buffering=0) as port:
+def serial(
+    vm: sp.Popen[bytes],
+    path: str,
+    observe: threading.Event,
+    finish: threading.Event,
+    reserve: float,
+    marks: list[str],
+) -> None:
+    with os.fdopen(
+        os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), "r+b", buffering=0
+    ) as port:
         fd = port.fileno()
         phase = "gate"
         failed = False
@@ -93,6 +117,7 @@ def serial(vm, path, observe, finish, reserve, marks):
             client.login(fd, timeout=40, evidence=Exchange(marks))
             phase = "console"
             if not finish.is_set() and monotonic() < reserve:
+                assert vm.stdin is not None
                 vm.stdin.write(b"SEAT_LOGIN_OK\n")
                 vm.stdin.flush()
                 marks.append("login")
@@ -121,27 +146,51 @@ def serial(vm, path, observe, finish, reserve, marks):
 
 class Outcome:
     """Consume the observer summary, seat_identity receipt and shell exit in order."""
-    def __init__(self):
-        self.pair = self.combined = self.shell = None
+
+    def __init__(self) -> None:
+        self.pair: tuple[bytes, ...] | None = None
+        self.combined: int | None = None
+        self.shell: int | None = None
         self.invalid = False
 
-    def read(self, line):
+    def read(self, line: bytes) -> None:
         row = line.rstrip(b"\r\n")
-        if not any(tag in row for tag in (b"application-status", b"observer-status",
-                                          b"APP_EXIT", b"OBSERVER_EXIT", b"OBSERVE_RC", b"SWAP_RESULT")):
+        if not any(
+            tag in row
+            for tag in (
+                b"application-status",
+                b"observer-status",
+                b"APP_EXIT",
+                b"OBSERVER_EXIT",
+                b"OBSERVE_RC",
+                b"SWAP_RESULT",
+            )
+        ):
             return
         code = rb"(?:0|-?[1-9]\d{0,2})"
-        summary = re.fullmatch(rb"OBS \d+\.\d{3} application-status (None|" + code +
-                               rb") observer-status ([01])", row)
-        receipt = re.fullmatch(rb"\d+\.\d{1,3} APP_EXIT (None|" + code +
-                               rb") OBSERVER_EXIT ([01]) OBSERVE_RC (" + code + rb")", row)
+        summary = re.fullmatch(
+            rb"OBS \d+\.\d{3} application-status (None|"
+            + code
+            + rb") observer-status ([01])",
+            row,
+        )
+        receipt = re.fullmatch(
+            rb"\d+\.\d{1,3} APP_EXIT (None|"
+            + code
+            + rb") OBSERVER_EXIT ([01]) OBSERVE_RC ("
+            + code
+            + rb")",
+            row,
+        )
         shell = re.fullmatch(rb"SWAP_RESULT (0|[1-9]\d{0,2})", row)
         if summary and self.pair is None:
             self.pair = summary.groups()
         elif receipt and self.pair == receipt.groups()[:2] and self.combined is None:
             app, observer = self.pair
             self.combined = int(receipt[3])
-            self.invalid |= self.combined != ((1 if app == b"None" else int(app)) or int(observer))
+            self.invalid |= self.combined != (
+                (1 if app == b"None" else int(app)) or int(observer)
+            )
             print(row.decode("ascii"), flush=True)
         elif shell and self.combined is not None and self.shell is None:
             self.shell = int(shell[1])
@@ -149,16 +198,23 @@ class Outcome:
         else:
             self.invalid = True
 
-    def passed(self):
-        return (not self.invalid and self.pair == (b"0", b"0")
-                and self.combined == self.shell == 0)
+    def passed(self) -> bool:
+        return (
+            not self.invalid
+            and self.pair == (b"0", b"0")
+            and self.combined == self.shell == 0
+        )
 
 
-def boot(identity):
+def boot(identity: UUID) -> tuple[list[str], list[str]]:
     cpu = os.sched_getaffinity(0)
     executable = shutil.which("qemu-system-aarch64")
+    if executable is None:
+        raise FileNotFoundError("qemu-system-aarch64")
     image = os.stat(executable)
-    marks, events, adapters = [], [], []
+    marks: list[str] = []
+    events: list[dict[str, object]] = []
+    adapters: list[str] = []
     outcome = Outcome()
     trace = early.Trace()
     observe, finish = threading.Event(), threading.Event()
@@ -166,28 +222,41 @@ def boot(identity):
     start = monotonic()
     control, peer = socket.socketpair()
     argv = graphical_command(peer.fileno())
-    with (control, peer, sp.Popen(argv, executable=executable, pass_fds=(peer.fileno(),),
-                                 stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as vm):
+    with (
+        control,
+        peer,
+        sp.Popen(
+            argv,
+            executable=executable,
+            pass_fds=(peer.fileno(),),
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            stderr=sp.STDOUT,
+        ) as vm,
+    ):
         peer.close()
 
-        def verify():
+        def verify() -> bool:
             nonlocal first
             first = witness.observe(vm.pid, argv, cpu, image)
             print("paused", first, flush=True)
             return first.valid()
 
-        def manage(path):
+        def manage(path: str) -> None:
             try:
                 serial(vm, path, observe, finish, start + 13500, marks)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - retain worker failure for handback
                 early.failure("serial", exc)
                 marks.append("serial-failed")
 
-        def console():
+        def console() -> None:
             nonlocal ready
             path = worker = None
+            assert vm.stdout is not None
             for line in vm.stdout:
-                port = re.search(rb"char device redirected to (/dev/pts/\d+) \(label serial1\)", line)
+                port = re.search(
+                    rb"char device redirected to (/dev/pts/\d+) \(label serial1\)", line
+                )
                 if port and worker is None:
                     path = os.fsdecode(port[1])
                     worker = threading.Thread(target=manage, args=(path,), daemon=True)
@@ -198,8 +267,8 @@ def boot(identity):
                     if tag == "tree" and ready is None:
                         ready = witness.observe(vm.pid, argv, cpu, image)
                         print("verity", ready, flush=True)
-                    print(tag, round(monotonic()-start, 3), flush=True)
-                trace.read(line, tag, monotonic()-start)
+                    print(tag, round(monotonic() - start, 3), flush=True)
+                trace.read(line, tag, monotonic() - start)
                 if b"SEAT_OBSERVE" in line:
                     observe.set()
                 if b"LOGIN_GATE_PASSED" in line:
@@ -218,7 +287,7 @@ def boot(identity):
             if worker:
                 worker.join(5)
 
-        def expire():
+        def expire() -> None:
             marks.append("reserve")
             vm.kill()
 
@@ -239,7 +308,9 @@ def boot(identity):
             status = vm.wait()
             timer.cancel()
             reader.join()
-    errors = witness.boundary_errors(first, ready) + witness.handback_errors(marks, events, status)
+    errors = witness.boundary_errors(first, ready) + witness.handback_errors(
+        marks, events, status
+    )
     if "gate-failed" in marks:
         errors.append("gate-failed")
     if not trace.report():
@@ -248,46 +319,73 @@ def boot(identity):
         errors.append("qmp")
     if not outcome.passed() or len(adapters) != 1 or "serial-failed" in marks:
         errors.append("observer")
-    for key in ("tree", "measure", "login", "gate", "finish", "final-login", "requested"):
+    for key in (
+        "tree",
+        "measure",
+        "login",
+        "gate",
+        "finish",
+        "final-login",
+        "requested",
+    ):
         if marks.count(key) != 1:
             errors.append(key)
     if marks.count("binds") != 2 or marks.count("loop") != 2:
         errors.append("state-references")
-    print("guest", outcome.pair, outcome.combined, outcome.shell, status, errors, flush=True)
+    print(
+        "guest",
+        outcome.pair,
+        outcome.combined,
+        outcome.shell,
+        status,
+        errors,
+        flush=True,
+    )
     return errors, adapters
 
 
-def detached_receipts(part, adapter):
+def detached_receipts(part: Path, adapter: str) -> None:
     prefix = "/home/steamos/compat/pfx/drive_c/"
     with tempfile.TemporaryDirectory(dir=".") as temp:
         dest = Path(temp)
         inodes = set()
         for name in ("seat.run", "first.present", "second.present", "seen", "checked"):
             path = prefix + name
-            data = sp.check_output(["debugfs", "-R", "stat " + path, part],
-                                   stderr=sp.DEVNULL, text=True)
+            data = sp.check_output(
+                ["debugfs", "-R", "stat " + path, part], stderr=sp.DEVNULL, text=True
+            )
             match = re.search(r"Inode:\s+(\d+)\s+Type:\s+regular\b", data)
-            require(match and re.search(r"Links:\s+1\b", data), "detached receipt type")
+            if not match or not re.search(r"Links:\s+1\b", data):
+                raise ValueError("detached receipt type")
             inodes.add(match[1])
-            sp.run(["debugfs", "-R", f"dump {path} {dest/name}", part],
-                   stderr=sp.DEVNULL, check=True)
+            sp.run(
+                ["debugfs", "-R", f"dump {path} {dest / name}", part],
+                stderr=sp.DEVNULL,
+                check=True,
+            )
         require(len(inodes) == 5, "detached receipt alias")
         receipts(dest, adapter)
 
 
-def prepare_disk():
+def prepare_disk() -> None:
     identity = UUID(Path("state.spec").read_text().splitlines()[0])
     seed, raw = map(Path, ("state.ext4", "one.raw"))
     require(seed.stat().st_size == release.SIZE, "state size")
     with raw.open("xb") as disk:
         disk.truncate(release.SIZE + (8 << 20))
-    sp.run(["sgdisk", "-n", "1:2048:+16G", "-c", "1:frico-state", raw],
-           check=True, stdout=sp.DEVNULL)
+    sp.run(
+        ["sgdisk", "-n", "1:2048:+16G", "-c", "1:frico-state", raw],
+        check=True,
+        stdout=sp.DEVNULL,
+    )
     release.copy_range(seed, raw, 0, release.OFFSET)
-    require(not witness.detached_errors(raw, seed, identity, release.SIZE), "preboot integrity")
+    require(
+        not witness.detached_errors(raw, seed, identity, release.SIZE),
+        "preboot integrity",
+    )
 
 
-def main():
+def main() -> int:
     os.umask(0o077)
     if sys.argv[1:] == ["prepare-disk"]:
         prepare_disk()
@@ -295,8 +393,12 @@ def main():
     require(sys.argv[1:] == ["compare"], "explicit phase required")
     identity = UUID(Path("state.spec").read_text().splitlines()[0])
     raw, copy = Path("one.raw"), Path("detached.ext4")
-    require(raw.is_file() and not raw.is_symlink() and raw.stat().st_size == release.SIZE + (8 << 20),
-            "prepared disk")
+    require(
+        raw.is_file()
+        and not raw.is_symlink()
+        and raw.stat().st_size == release.SIZE + (8 << 20),
+        "prepared disk",
+    )
     Path("attempted").touch(exist_ok=False)
     errors, adapters = boot(identity)
     signal.alarm(900)
@@ -312,5 +414,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - suppress private exception details
         sys.exit("comparison failed: " + type(exc).__name__)

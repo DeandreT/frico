@@ -88,7 +88,7 @@ def supervise(fd: int) -> bool:
         print("CONTROL_JOB", "success" if request.returncode == 0 else "failed")
         for unit in UNITS:
             print("CONTROL_UNIT", unit, state(unit))
-        return request.returncode == 0 and state(JOB) == "active"
+        return bool(request.returncode == 0) and state(JOB) == "active"
 
 
 def main(mode: str) -> bool:

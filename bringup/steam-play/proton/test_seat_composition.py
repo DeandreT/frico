@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Generated phase exchange, native typed peer and in-memory decoder only."""
+
+from collections.abc import Callable
 from contextlib import redirect_stderr
 import io
 import os
@@ -12,22 +14,33 @@ import time
 import unittest
 from unittest.mock import patch
 
-import seat_swap as swap
 from seat_pixels import expected, score
+import seat_swap as swap
 from test_seat_pixels import png
 from test_seat_receipts import receipt
 
 
 class Transfer(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.log = self.enterContext(redirect_stderr(io.StringIO()))
         self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR="/generated"))
         self.helper = self.enterContext(patch.object(swap, "load_capture")).return_value
-        self.info = dict(request=1, first=None, completion=2, exit=3, cleanup=4,
-                         outcome="ok", returncode=0, forced=False, bytes=123)
+        self.info: dict[str, object] = {
+            "request": 1,
+            "first": None,
+            "completion": 2,
+            "exit": 3,
+            "cleanup": 4,
+            "outcome": "ok",
+            "returncode": 0,
+            "forced": False,
+            "bytes": 123,
+        }
 
-    def test_budget_and_failure(self):
-        def failed(runtime, timeout, report):
+    def test_budget_and_failure(self) -> None:
+        def failed(
+            runtime: Path, timeout: float, report: Callable[[dict[str, object]], None]
+        ) -> None:
             self.assertEqual(runtime, Path("/generated"))
             self.assertEqual(timeout, 7)
             report(self.info)
@@ -45,10 +58,20 @@ class Transfer(unittest.TestCase):
         self.helper.capture.assert_called_once()
         self.assertIn("first None completion 2 exit 3 cleanup 4", self.log.getvalue())
 
-    def test_unresolved_across_phases(self):
-        def expired(runtime, timeout, report):
+    def test_unresolved_across_phases(self) -> None:
+        def expired(
+            runtime: Path, timeout: float, report: Callable[[dict[str, object]], None]
+        ) -> None:
             self.assertEqual(timeout, 30)
-            report(dict(self.info, outcome="timeout", completion=None, forced=True, returncode=-9))
+            report(
+                dict(
+                    self.info,
+                    outcome="timeout",
+                    completion=None,
+                    forced=True,
+                    returncode=-9,
+                )
+            )
             raise TimeoutError("private path")
 
         self.helper.capture.side_effect = expired
@@ -59,12 +82,16 @@ class Transfer(unittest.TestCase):
             (home / (ready + ".xid")).write_bytes(b"42")
             (home / ready).touch()
 
-        def drawable(mode, timeout):
+        def drawable(mode: str, timeout: float) -> bytes:
             return b"42 1\n" + expected(int((home / "seen").exists()))
 
-        with (patch.object(swap, "DRIVE", home), patch.object(swap, "HOME", home),
-              patch.object(swap, "sample", side_effect=drawable) as samples,
-              patch.object(swap.time, "sleep"), self.assertRaises(SystemExit)):
+        with (
+            patch.object(swap, "DRIVE", home),
+            patch.object(swap, "HOME", home),
+            patch.object(swap, "sample", side_effect=drawable) as samples,
+            patch.object(swap.time, "sleep"),
+            self.assertRaises(SystemExit),
+        ):
             swap.seat()
         self.helper.capture.assert_called_once()
         self.assertEqual(samples.call_count, 12)
@@ -76,9 +103,11 @@ class Transfer(unittest.TestCase):
         self.assertNotIn("SEAT-PIXELS-PASS", text)
 
 
-@unittest.skipUnless(os.getenv("SEAT_CAPTURE_CLIENT"), "supply the reviewed typed client")
+@unittest.skipUnless(
+    os.getenv("SEAT_CAPTURE_CLIENT"), "supply the reviewed typed client"
+)
 class Typed(unittest.TestCase):
-    def test_native_peer(self):
+    def test_native_peer(self) -> None:
         import seat_capture
         import test_seat_capture as shared
 
@@ -88,23 +117,40 @@ class Typed(unittest.TestCase):
         with patch.object(swap, "CAPTURE_MODULE", Path(seat_capture.__file__)):
             helper = swap.load_capture()
         self.assertEqual(helper.CLIENT, ("/usr/libexec/seat-capture",))
-        helper.CLIENT = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
+        self.enterContext(
+            patch.object(
+                helper, "CLIENT", shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
+            )
+        )
         self.enterContext(patch.object(swap, "load_capture", return_value=helper))
-        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=str(peer.runtime),
-                                     GAMESCOPE_WAYLAND_DISPLAY=peer.server.getsockname()))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                XDG_RUNTIME_DIR=str(peer.runtime),
+                GAMESCOPE_WAYLAND_DISPLAY=peer.server.getsockname(),
+            )
+        )
         log = self.enterContext(redirect_stderr(io.StringIO()))
         check_output = subprocess.check_output
 
-        def decoder(args, **kwargs):
+        def decoder(args: list[str], *, input: bytes, timeout: float) -> bytes:
             self.assertEqual(args, [sys.executable, "seat_pixels.py", "full"])
-            return check_output([sys.executable, "-B", "-c",
-                                 "from seat_pixels import worker; worker('full')"],
-                                cwd=Path(__file__).parent, **kwargs)
+            return check_output(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "from seat_pixels import worker; worker('full')",
+                ],
+                cwd=Path(__file__).parent,
+                input=input,
+                timeout=timeout,
+            )
 
         self.enterContext(patch.object(swap.sp, "check_output", decoder))
         observer = swap.Composition()
 
-        def take(case, left, seconds=5):
+        def take(case: str, left: int, seconds: float = 5) -> bytes:
             with patch.object(shared, "PNG", bytes(png(left))):
                 worker = peer.pool.submit(peer.serve, case)
                 try:
