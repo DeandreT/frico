@@ -10,6 +10,8 @@ use std::time::Duration;
 use stock_return::{Approval, StockTarget};
 use whole_return::Target;
 
+mod trial;
+
 const LINKS: [u8; 6] = [2, 5, 3, 0, 1, 4];
 const END: u64 = PREFIX - 4096;
 
@@ -103,6 +105,10 @@ impl Write for Link<'_> {
 }
 
 fn exercise(case: &str, end: u64) -> io::Result<()> {
+    peer_case(case, end, false)
+}
+
+fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
     let tmp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
@@ -111,22 +117,35 @@ fn exercise(case: &str, end: u64) -> io::Result<()> {
     let mut key = [0; 32];
     getrandom::getrandom(&mut key).unwrap();
     fs::write(dir.join("key"), key)?;
-    let (local, remote) = UnixStream::pair()?;
+    let (mut local, remote) = UnixStream::pair()?;
+    let script = if used {
+        "used_stock_peer.py"
+    } else {
+        "stock_peer.py"
+    };
     let mut child = Command::new("python3")
         .current_dir(dir)
-        .args([
-            "-B",
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../install/tests/stock_peer.py"
-            ),
-            case,
-        ])
+        .arg("-B")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../install/tests")
+                .join(script),
+        )
+        .arg(case)
         .stdin(Stdio::from(OwnedFd::from(remote)))
         .stdout(Stdio::piped())
         .spawn()?;
     let mut signal = [0; 5];
     let output = child.stdout.as_mut().unwrap();
+    let trial = if used {
+        output.read_exact(&mut signal)?;
+        assert_eq!(&signal, b"SEAL!");
+        let seal = trial::Checkpoints::retain(dir, case)?;
+        local.write_all(b"+")?;
+        Some(seal)
+    } else {
+        None
+    };
     output.read_exact(&mut signal)?;
     assert_eq!(&signal, b"SCAN!");
     let initial = inventory_at(dir);
@@ -154,11 +173,20 @@ fn exercise(case: &str, end: u64) -> io::Result<()> {
     .map_err(|(_, e)| e)?;
     drop(port);
     output.read_exact(&mut signal)?;
-    if matches!(case, "sector" | "unknown" | "ambiguous") {
+    if matches!(
+        case,
+        "sector" | "unknown" | "ambiguous" | "expired" | "foreign" | "tail"
+    ) {
         assert_eq!(&signal, b"STOP!");
         assert!(child.wait()?.success());
         assert_eq!(stamp(&File::open(&current)?)?, before);
         assert_eq!(stamp(&File::open(&boot)?)?, untouched);
+        if let Some(seal) = trial {
+            seal.verify(dir, &request, &original)?;
+            assert!(!seal.matches(&start, &original));
+            assert!(!dir.join("receipt").exists());
+            assert!(fs::read(current)? == start);
+        }
         return Ok(());
     }
     assert_eq!(&signal, b"READY");
@@ -175,9 +203,18 @@ fn exercise(case: &str, end: u64) -> io::Result<()> {
     assert_eq!(evidence[306..338], hash(&start));
     // Independent local approval: known generated sources, exact endpoint
     // and table. None of these are supplied via the return socket.
-    let stage = fs::read(dir.join("media/state.ext4"))?;
     let k = end as usize;
-    assert!(start[..k] == stage[..k] && start[k..] == original[k..]);
+    if let Some(seal) = &trial {
+        seal.verify(dir, &request, &original)?;
+        if end == 0 {
+            assert!(start == original);
+        } else {
+            assert!(seal.matches(&start, &original));
+        }
+    } else {
+        let stage = fs::read(dir.join("media/state.ext4"))?;
+        assert!(start[..k] == stage[..k] && start[k..] == original[k..]);
+    }
     let mut table = b"FRICOS01\0".to_vec();
     table.extend(end.to_le_bytes());
     table.extend(hash(&geometry));
@@ -215,19 +252,40 @@ fn exercise(case: &str, end: u64) -> io::Result<()> {
             .open(&current)?
             .write_all_at(b"?", TOTAL - 1)?;
     }
+    if case == "revert" {
+        let at = BLOCK as usize;
+        assert!(start[at..at + 512] != original[at..at + 512]);
+        File::options()
+            .write(true)
+            .open(&current)?
+            .write_all_at(&original[at..at + 512], BLOCK)?;
+    }
     let result = approved.session(&files, &mut link, &key, &table, &evidence);
     drop(link);
+    if used && matches!(case, "boot" | "revert") {
+        let reason = if case == "boot" {
+            "stock reference"
+        } else {
+            "used measurement changed"
+        };
+        assert_eq!(result.as_ref().unwrap_err().to_string(), reason);
+    }
+    if used && matches!(case, "interrupt" | "reply") {
+        output.read_exact(&mut signal)?;
+        assert_eq!(&signal, b"READY");
+        trial::rescan(dir, &request, geometry)?;
+    }
     assert!(child.wait()?.success(), "host failed: {case}");
     let ok = matches!(
         case,
-        "original" | "first" | "pre" | "full" | "zero" | "zero-short"
+        "original" | "first" | "pre" | "full" | "zero" | "zero-short" | "used-one" | "used-two"
     );
     assert_eq!(result.is_ok(), ok, "{case}: {result:?}");
     let receipt = dir.join("receipt").exists();
     assert_eq!(receipt, (ok && end != 0) || case == "ack-lost");
     let claimed = !matches!(
         case,
-        "original" | "purpose" | "endpoint" | "links" | "stale" | "boot" | "mismatch"
+        "original" | "purpose" | "endpoint" | "links" | "stale" | "boot" | "mismatch" | "revert"
     );
     assert_eq!(files.opens.get(), usize::from(claimed));
     let written = if !claimed || matches!(case, "claim" | "drop" | "contact") {
@@ -242,12 +300,26 @@ fn exercise(case: &str, end: u64) -> io::Result<()> {
         .map(|at| (at, (written - at).min(BLOCK) as usize))
         .collect();
     assert_eq!(*files.writes.borrow(), expected);
-    let mut detached = start;
+    let mut detached = start.clone();
     detached[..written as usize].copy_from_slice(&original[..written as usize]);
     if matches!(case, "late" | "claim" | "stale" | "contact") {
         *detached.last_mut().unwrap() = b'?';
     }
-    assert_eq!(hash(&fs::read(current)?), hash(&detached));
+    if case == "revert" {
+        let at = BLOCK as usize;
+        detached[at..at + 512].copy_from_slice(&original[at..at + 512]);
+    }
+    let reopened = fs::read(current)?;
+    assert!(reopened == detached);
+    if let Some(seal) = trial {
+        seal.verify(dir, &request, &original)?;
+        if ok || case == "reply" {
+            assert!(reopened == original);
+        }
+        if case == "interrupt" {
+            assert!(reopened != original && reopened != start);
+        }
+    }
     assert_eq!(stamp(&File::open(boot)?)?, untouched);
     Ok(())
 }
