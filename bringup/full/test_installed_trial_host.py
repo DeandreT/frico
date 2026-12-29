@@ -10,6 +10,7 @@ import select
 import termios
 from threading import Event
 import time
+from unittest import skipUnless
 from unittest.mock import patch
 
 import root_acm
@@ -94,7 +95,46 @@ class InstalledTrialTests(RootAcmFixture):
         self.assertEqual(self.attach(self.status), 0)
         self.assertIn("systemd state=running", self.output.getvalue())
 
-    def test_graphical_schedule_late_hands_then_challenged_return(self) -> None:
+    def test_no_persistence_without_matching_client(self) -> None:
+        with (
+            patch.object(transfer.client, "persistence", None, create=True),
+            self.assertRaises(SystemExit) as error,
+        ):
+            transfer.main([*self.args, "--persistence"])
+        self.assertEqual(error.exception.code, 2)
+
+    @skipUnless(hasattr(transfer.client, "persistence"), "requires paired trial client")
+    def test_failed_persistence_still_allows_challenged_return(self) -> None:
+        def peer(status: bytes) -> None:
+            self.status(status)
+            token = self.token(b"PERSISTENCE")
+            self.reply(b"FRICO_PERSISTENCE_V1 " + token + b" failed")
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.assertNotEqual(challenge, token)
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
+            )
+            command = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+            self.assertEqual(self.read(len(command)), command)
+            self.link.unlink()
+
+        self.assertEqual(self.attach(peer, "--persistence", "--reboot-bootloader"), 1)
+        self.assertIn("persistence failed", self.output.getvalue())
+        self.assertIn("root USB detached", self.output.getvalue())
+
+    @skipUnless(hasattr(transfer.client, "persistence"), "requires paired trial client")
+    def test_malformed_persistence_blocks_return(self) -> None:
+        def peer(status: bytes) -> None:
+            self.status(status)
+            self.reply(
+                b"FRICO_PERSISTENCE_V1 " + self.token(b"PERSISTENCE") + b" unknown"
+            )
+
+        self.assertEqual(self.attach(peer, "--persistence", "--reboot-bootloader"), 1)
+        self.assertIn("invalid persistence", self.errors.getvalue())
+
+    def test_recommended_schedule_unavailable_late_hands_then_return(self) -> None:
+        self.args = ["1-3", "--installed-trial"]
         now = 0.0
 
         def pause(seconds: float) -> None:
@@ -123,10 +163,8 @@ class InstalledTrialTests(RootAcmFixture):
                 for slot in range(6 if sample == 0 else 1):
                     token = self.token(b"STARTUP")
                     self.assertEqual(now, sample * 30 + slot * 5)
-                    self.reply(
-                        b"FRICO_STARTUP_V1 " + token + b" unavailable unavailable"
-                    )
-            self.reply(b"FRICO_HANDS_V1 " + self.token(b"HANDS") + b" connected away")
+                    self.reply(b"FRICO_STARTUP_V1 " + token + b" ????" + b" ?" * 20)
+            self.reply(b"FRICO_HANDS_V1 " + self.token(b"HANDS") + b" unavailable")
             challenge = self.token(b"STATUS_BOOTLOADER")
             self.assertNotEqual(status, challenge)
             self.reply(
@@ -148,7 +186,8 @@ class InstalledTrialTests(RootAcmFixture):
                 "--reboot-bootloader",
             )
         self.assertEqual(result, 1)
-        self.assertIn("Incomplete observations", self.errors.getvalue())
+        self.assertIn("Incomplete observations: hands\n", self.errors.getvalue())
+        self.assertIn("hands: incomplete:", self.errors.getvalue())
         self.assertIn("root USB detached", self.output.getvalue())
 
     def test_normal_reply_cannot_authorize_return(self) -> None:

@@ -312,6 +312,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="attach on fresh enumeration without a stream or pin (default wait 7200s)",
     )
+    persistence = getattr(client, "persistence", None)
+    if callable(persistence):
+        parser.add_argument(
+            "--persistence",
+            action="store_true",
+            help="read one installed trial persistence result before any return",
+        )
+    parser.set_defaults(persistence=False)
     start = parser.add_mutually_exclusive_group()
     start.add_argument(
         "--wait", action="store_true", help="wait for Enter before opening"
@@ -463,6 +471,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.tracking and (not args.startup or not hasattr(client, "tracking")):
         parser.error("--tracking requires --display --startup and the matching client")
+    if args.persistence and not args.installed_trial:
+        parser.error("--persistence requires --installed-trial")
     if args.installed_trial:
         if (
             args.stream is not None
@@ -852,6 +862,21 @@ def main(argv: list[str] | None = None) -> int:
                     stage = "installed trial endpoint"
                     assert check is not None
                     check()
+                    if args.persistence:
+                        stage = "persistence"
+                        assert callable(persistence)
+                        result = persistence(fd)
+                        check()
+                        if result not in (
+                            "written",
+                            "verified",
+                            "failed",
+                            "unavailable",
+                        ):
+                            raise ValueError("invalid persistence result")
+                        print(stage, result, flush=True)
+                        if result in ("failed", "unavailable"):
+                            incomplete.append(stage)
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None
