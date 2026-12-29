@@ -616,7 +616,8 @@ uses device monotonic journal times in `[start_ms, sample_ms)`. The first
 interval starts at boot. The responder cuts each interval before searching
 and advances even if a helper fails. A clock failure returns `unavailable`
 instead of an interval. A changed boundary (including a responder restart)
-flags a gap. Repeated start markers may span launches; no process identity
+flags a gap. `ties` and `start_marker` describe only retained events.
+Repeated start markers may span launches; no process identity
 or continuous wear is inferred.
 
 Each search returns `unavailable` or `coverage/observed` followed by up to
@@ -635,11 +636,13 @@ counter mismatch, adopted offset, timeout, scene stall and capture restart
 reason. Basalt's throttled IMU and frame replacement notices indicate
 queue pressure; their frequency cannot quantify losses.
 
-In the pinned `pico4_slam.c`, `push_group` reports scene mailbox submission
+In the pinned `pico4_slam.c`, `push_group` reports Basalt scene mailbox submission
 1 and every 250 thereafter. The client compares the driver's current scene
 settings to the default exposure limit (400 lines of 19,069 ns) and analog
-gain limit (248, or 15.5×). With stock auto-exposure the fields reflect
-camera zero's setting. They cannot verify applied settings or runtime limits.
+gain limit (248, or 15.5×). These fields cannot verify applied settings or
+runtime limits. The stock tracker returns after `stock_publish` before this
+summary. Its separate `to pico4-slamd` message is excluded, so stock settings
+and submission age are unknown through this observation.
 `submission_age` compares the rounded `latency` in ms (monotonic time minus
 the first scene frame's grouping key, SOF less half exposure) to one nominal
 25 Hz scene period (40 ms); negative values are unknown. This excludes the

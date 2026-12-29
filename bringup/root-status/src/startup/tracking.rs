@@ -89,7 +89,11 @@ const DRIVER: &[(&str, &str, &str)] = &[
 ];
 
 fn matches_body(text: &str, level: Option<&str>, pattern: &str) -> bool {
-    let emitter = match pattern {
+    emitted(text, level, driver_emitter(pattern), pattern)
+}
+
+fn driver_emitter(pattern: &str) -> &'static str {
+    match pattern {
         p if p.starts_with("IMU streaming") => "pico4_hmd_create",
         p if p.starts_with("IMU stream") => "recover_imu",
         p if p.starts_with("Wear") => "handle_sample",
@@ -97,8 +101,7 @@ fn matches_body(text: &str, level: Option<&str>, pattern: &str) -> bool {
         p if p.starts_with("frame set 1:") => "push_group",
         p if p.starts_with("frame set dropped") => "handle_frame",
         _ => "track_slam_pose",
-    };
-    emitted(text, level, emitter, pattern)
+    }
 }
 
 fn emitted(text: &str, level: Option<&str>, emitter: &str, pattern: &str) -> bool {

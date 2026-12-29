@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Independent lifecycle and camera tails. Journal receipt times only.
-use super::{LIMIT, MAX_MS, clock_ms, emitted, marker, query, steamvr};
+use super::{LIMIT, MAX_MS, clock_ms, marker, query, steamvr};
 use serde_json::Value;
 
 #[cfg(test)]
@@ -9,6 +9,20 @@ mod tests;
 const LIFE: &str = "--grep=IMU stream|Wear sensor:|SLAM tracking|6DoF:|HMD pose update thread|Headset worn|Headset taken off|Failed to reset VIT tracker";
 const CAMERA: &str = "--grep=frame set dropped:|frame counter moved from offset|No camera frames for 200 ms|no complete scene set for|Restarting the camera capture|Basalt: dropped|Basalt: replaced|frame set [0-9]+:";
 const KEEP: usize = 24;
+
+// Match the whole line. V1 tolerates arbitrary leading log context.
+fn emitted(text: &str, level: &str, emitter: &str, pattern: &str) -> bool {
+    let text = text.trim_start();
+    let body = text
+        .strip_prefix(level)
+        .and_then(|s| s.strip_prefix(" ["))
+        .and_then(|s| s.strip_prefix(emitter))
+        .and_then(|s| s.strip_prefix("] "))
+        .or_else(|| text.strip_prefix("driver: "))
+        .unwrap_or(text);
+    body.starts_with(pattern.split("{}").next().unwrap())
+        && super::emitted(body, None, emitter, pattern)
+}
 
 // push_group, not the LED stream or pico4-slamd. These are commanded
 // settings, sampled on submission 1 and every 250 thereafter. The exposure
@@ -23,7 +37,7 @@ fn scene(text: &str) -> Option<String> {
     let pattern = super::DRIVER.iter().find(|entry| entry.2 == "first-set")?.1;
     if !emitted(
         text,
-        Some("INFO"),
+        "INFO",
         "push_group",
         &pattern.replacen("set 1:", "set {}:", 1),
     ) {
@@ -66,7 +80,24 @@ fn classify(row: &Value, text: &str, camera: bool) -> Option<&'static str> {
         return None;
     }
     let text = text.trim_end();
-    if let Some(event) = marker(row, text) {
+    let known = if row["_SYSTEMD_USER_UNIT"] == "steamvr-logs.service" {
+        let body = text.trim_start();
+        let body = body.strip_prefix("- ").unwrap_or(body);
+        let body = body.strip_prefix("monado: ").unwrap_or(body);
+        match body {
+            "Starting HMD pose update thread" | "Headset worn" | "Headset taken off" => {
+                marker(row, body)
+            }
+            _ => None,
+        }
+    } else if row["_SYSTEMD_USER_UNIT"] == "steamvr.service" && row["_TRANSPORT"] == "stdout" {
+        super::DRIVER.iter().find_map(|&(level, pattern, event)| {
+            emitted(text, level, super::driver_emitter(pattern), pattern).then_some(event)
+        })
+    } else {
+        None
+    };
+    if let Some(event) = known {
         return match (camera, event) {
             (true, "set-rejected") if text.contains(" exposed ") => Some("ex"),
             (true, "set-rejected") => Some("co"),
@@ -90,7 +121,7 @@ fn classify(row: &Value, text: &str, camera: bool) -> Option<&'static str> {
     if row["_SYSTEMD_USER_UNIT"] != "steamvr.service" || row["_TRANSPORT"] != "stdout" {
         return None;
     }
-    let matches = |level, emitter, pattern| emitted(text, Some(level), emitter, pattern);
+    let matches = emitted;
     if !camera {
         if matches(
             "INFO",

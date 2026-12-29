@@ -3,6 +3,44 @@ use super::super::tests::{SET, record};
 use super::*;
 
 #[test]
+fn only_one_complete_emission() {
+    let reset = "Failed to reset VIT tracker";
+    for text in [reset, " WARN [t_slam_reset] Failed to reset VIT tracker"] {
+        assert_eq!(
+            tail(record(false, text, 3).as_bytes(), false, 0, 4).unwrap(),
+            "ok/1 rf/3"
+        );
+    }
+    for text in [
+        "WARN [other] Failed to reset VIT tracker",
+        "WARN [t_slam_reset] [t_slam_reset] Failed to reset VIT tracker",
+        "WARN [t_slam_reset] WARN [t_slam_reset] Failed to reset VIT tracker",
+        "6DoF: resetting the SLAM tracker Failed to reset VIT tracker",
+        "Failed to reset VIT tracker 6DoF: resetting the SLAM tracker",
+        "INFO [other] Wear sensor: worn (raw 1)",
+        "INFO [handle_sample] [handle_sample] Wear sensor: worn (raw 1)",
+    ] {
+        assert_eq!(
+            tail(record(false, text, 3).as_bytes(), false, 0, 4).unwrap(),
+            "ok/0"
+        );
+    }
+    for prefix in ["INFO [other]", "INFO [push_group] [push_group]", reset] {
+        assert!(scene(&format!("{prefix} {SET}")).is_none());
+    }
+    for (text, expected) in [
+        ("- monado: Headset worn", "ok/1 aw/3"),
+        ("Headset taken off Headset worn", "ok/0"),
+        ("monado: monado: Headset worn", "ok/0"),
+    ] {
+        assert_eq!(
+            tail(record(true, text, 3).as_bytes(), false, 0, 4).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn channels_and_controlled_vocabulary() {
     let cameras = [
         (
