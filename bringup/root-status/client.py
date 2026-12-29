@@ -12,7 +12,7 @@ import select
 import termios
 import time
 import tty
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 
 @contextmanager
@@ -74,7 +74,12 @@ def _query(
                         token = secrets.token_hex(8).encode("ascii")
                     pending.append(token)
                 # Finish any stale partial line on a re-opened transport.
-                _send(fd, b"\nFRICO_OS_" + kind + b" " + token + b"\n", deadline)
+                request = b"\nFRICO_OS_" + kind + b" " + token + b"\n"
+                if kind == b"PANEL":
+                    # Legacy responders silently ignore this line. One send,
+                    # one journal query and one reply under the same deadline.
+                    request = b"\nFRICO_OS_PANEL_REASON " + token + request
+                _send(fd, request, deadline)
                 retry = now + (1 if kind in (b"STATUS", b"STATUS_BOOTLOADER") else 12)
                 # Keep initial status discovery while the service starts.
                 # In strict mode every subsequent query is single-shot.
@@ -879,6 +884,7 @@ class PanelSample(TypedDict):
     after_us: int | None
     dsi_enabled: bool | None
     journal: str
+    journal_reason: NotRequired[str]
     latest: dict[str, PanelEvent | None]
 
 
@@ -886,7 +892,7 @@ def panel(fd: int) -> PanelSample:
     """One independent sample. Never infer an absent event from a missing slot."""
     data = _query(fd, 4.5, False, b"PANEL", strict=True)
     fields = data.split(" ")
-    if len(fields) != 8:
+    if len(fields) not in (8, 9):
         raise ValueError("invalid panel response")
     start, end, enabled, coverage = fields[:4]
 
@@ -909,7 +915,7 @@ def panel(fd: int) -> PanelSample:
         raise ValueError("invalid panel state")
     latest: dict[str, PanelEvent | None] = {}
     for name, token in zip(
-        ("prepare0", "prepare1", "wake0", "wake1"), fields[4:], strict=True
+        ("prepare0", "prepare1", "wake0", "wake1"), fields[4:8], strict=True
     ):
         latest[name] = None
         if token == "?":
@@ -926,13 +932,39 @@ def panel(fd: int) -> PanelSample:
         latest[name] = PanelEvent(
             source_us=source, received_us=received, result=parts[2]
         )
-    return PanelSample(
+    sample = PanelSample(
         before_us=before,
         after_us=after,
         dsi_enabled=None if enabled == "?" else enabled == "1",
         journal=coverage,
         latest=latest,
     )
+    if len(fields) == 9:
+        reason = fields[8]
+        if (
+            coverage != "unavailable"
+            or (reason == "clock") != (before is None)
+            or reason
+            not in (
+                "boot",
+                "clock",
+                "spawn",
+                "io",
+                "exit124",
+                "query",
+                "size",
+                "export",
+                "duplicate",
+                "identity",
+                "message",
+                "stamp",
+                "boottime",
+                "order",
+            )
+        ):
+            raise ValueError("invalid panel journal reason")
+        sample["journal_reason"] = reason
+    return sample
 
 
 def intervening_prepare(

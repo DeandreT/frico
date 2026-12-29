@@ -173,7 +173,13 @@ fn session(trial: bool) {
         || {
             "450 completed running running running initialized same advancing advancing advancing fresh positive recent".into()
         },
-        || "200 203 0 tail 120/130/read 125/135/error ? ?".into(),
+        |detail| {
+            if detail {
+                "200 203 0 tail 120/130/read 125/135/error ? ?".into()
+            } else {
+                "200 203 0 unavailable ? ? ? ?".into()
+            }
+        },
         || {
             "phoenix/sm8250 pico4 unavailable unavailable tail 3 0 1 empty 88/empty/vrserver 88/empty/vrserver".into()
         },

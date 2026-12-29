@@ -443,6 +443,26 @@ leaves that bit unknown; journal failure preserves the DSI sample. Events
 can arrive late, fall outside the tail or be lost. Silence cannot exclude
 preparation.
 
+The paired client prefixes `FRICO_OS_PANEL <id>` in the same write with
+`FRICO_OS_PANEL_REASON <id>`. This line cancels any return challenge and
+produces no reply. Only an immediately following PANEL with the same ID
+can append one reason to `unavailable ? ? ? ?`. Older responders ignore
+the prefix; older clients receive the original eight fields. The query
+count, deadline and failure status stay the same.
+
+When present, `journal_reason` in the host JSON distinguishes:
+
+- `boot` (boot ID unavailable) or `clock` (invalid DSI time bounds);
+- `spawn`, `io`, `exit124` (timeout wrapper status 124), `query` (other
+  unsuccessful exit) or `size` (byte or record limit exceeded);
+- `export` (invalid framing or encoding), `duplicate` (repeated field),
+  `identity` (missing or mismatched attribution), `message` (unrecognized
+  driver record), `stamp` (missing or invalid time), `boottime` (conflicting
+  source clocks) or `order` (invalid timestamp ordering).
+
+The reason describes the failed check only. All four history slots stay
+unknown. No journal text, subprocess diagnostics or device IDs are returned.
+
 [Journald](https://github.com/systemd/systemd/blob/v258/src/journal/journald-kmsg.c#L196-L285)
 preserves the printk stamp in `_SOURCE_MONOTONIC_TIMESTAMP` and may also
 label it `_SOURCE_BOOTTIME_TIMESTAMP`. `__MONOTONIC_TIMESTAMP` measures
