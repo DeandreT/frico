@@ -85,8 +85,8 @@ def storage_fields(line: bytes) -> tuple[str, str]:
         for value in match.groups()
         if value
     }
-    op = ops.pop().decode("ascii") if len(ops) == 1 else "unknown"
-    return op, stamp[1].decode("ascii") if stamp else "unknown"
+    op = str(ops.pop(), "ascii") if len(ops) == 1 else "unknown"
+    return op, str(stamp[1], "ascii") if stamp else "unknown"
 
 
 class Trace:
