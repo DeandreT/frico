@@ -54,8 +54,25 @@ To separate Steam startup from connection setup, start with the
 profile, an empty home, the Phoenix radio layer and no external NIC.
 Keep the following changes in the disposable guest only.
 
-1. Add `ccm`, `cmac`, `gcm` and `mac80211_hwsim` with their dependencies to
-   the early module list. Append `wifi.phase=seat` to the guest command
+1. For the graphical Wi-Fi guest (including automatic B), set `REPO` to
+   the absolute checkout path. Replace the virtual seat's `for m ...; do`
+   header with the following. Keep its dependency expansion, deduplication
+   and `/guest-start` loading loop.
+
+   ```bash
+   mapfile -t wifi <"$REPO/bringup/radios/fixture/wifi-drivers"
+   for m in virtio_gpu virtio_input uinput uhid evdev xhci_pci usb_storage sd_mod \
+            hid_generic usbhid btrfs ext4 overlay zram lz4 ipv6 loop dm_mod \
+            ccm cmac gcm "${wifi[@]}"; do
+   ```
+
+   Python assemblers should replace the single `mac80211_hwsim` entry
+   with `*(repo / "bringup/radios/fixture/wifi-drivers").read_text().split()`
+   in the module list. This shares the console guest's Wi-Fi selection.
+   On Debian `6.12.117+deb13-arm64`, check that `/early/af_alg.ko` loads
+   once before both `algif_hash.ko` and `algif_skcipher.ko`, and that
+   `mac80211_hwsim.ko` loads before `/init`. All must come from the same
+   guest kernel tree. Append `wifi.phase=seat` to the guest command
    line. Keep the normal graphical login. Omit the console station and
    probe units, their scripts and the Wi-Fi fixture's `/init`.
 2. In the guest copy of `frico-pico4-persist.service`, clear the UFS
