@@ -87,7 +87,7 @@ def ramdisk(
     else:
         fixture = FIXTURE
         scripts = ("ap", "station", "probe")
-        drivers = ("mac80211_hwsim",)
+        drivers = tuple((FIXTURE / "wifi-drivers").read_text().split())
     if proton:
         src = BRINGUP / "steam-play/proton"
         files.extend(
