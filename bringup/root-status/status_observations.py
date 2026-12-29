@@ -627,19 +627,20 @@ def tracking_detail(text: str, previous_ms: int | None, stock: bool) -> dict[str
         return {"sample_ms": None, "incomplete": True, "gap": True}
     if stock:
         head, start, controller, daemon = text.rsplit(" ", 3)
+        details = {"controllers": controller, "slamd": daemon}
         result = stock_report(head, previous_ms)
         result["start_ms"] = _counter(start, 9_999_999_999_999)
         result["gap"] |= result["start_ms"] != (previous_ms or 0)
     else:
         head, controller = text.rsplit(" ", 1)
+        details = {"controllers": controller}
         result = interval(head, previous_ms, 16)
     if result["sample_ms"] is None or result["start_ms"] >= result["sample_ms"]:
         raise ValueError("invalid tracking detail window")
     window = result["sample_ms"] - result["start_ms"]
-    result["controllers"] = _detail(controller, window, False)
-    if stock:
-        result["slamd"] = _detail(daemon, window, True)
-    for key in ("controllers", "slamd") if stock else ("controllers",):
-        if result[key].get("epoch") == "reset" or result[key]["coverage"] != "observed":
+    for key, payload in details.items():
+        report = _detail(payload, window, key == "slamd")
+        result[key] = report
+        if report.get("epoch") == "reset" or report["coverage"] != "observed":
             result["gap"] = True
     return result
