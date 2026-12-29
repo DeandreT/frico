@@ -26,7 +26,7 @@ python3 -B "$P/sources.py" "$W/deps"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$W/deps:$R/bringup/full:$R/xr/session:$R/vm:$R/native/src:$R/system/src:$R/board:$R/target/src:$R/steamframe/src:$R/src:$R"
 cd "$P"
-timeout -k 2 45 python3 -B -m unittest -v test_comparison test_handback test_early.Transport
+timeout -k 2 45 python3 -B -m unittest -v test_comparison test_diagnostics test_handback test_early.Transport
 ```
 
 These controls use generated files, including inert capture and responder
