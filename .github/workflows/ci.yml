@@ -65,6 +65,7 @@ jobs:
           EOF
           for tool in mkbootimg unpack_bootimg; do
             install -m 755 "$tool.py" "$tool"
+            "./$tool" --help > /dev/null
           done
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Test host workspace and diagnostic init

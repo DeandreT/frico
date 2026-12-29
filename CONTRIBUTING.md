@@ -30,13 +30,22 @@ Public GitHub issues and focused pull requests are the normal workflow for chang
 [Portable CI](.github/workflows/ci.yml) runs on pull requests and pushes to
 `main`. To reproduce it on x86-64 Linux with GNU Make, mold, libbz2-dev,
 `bzip2`, `brotli`, Rust nightly, cargo-nextest and the `uv` version in
-`pyproject.toml`, put AOSP `mkbootimg` and `unpack_bootimg` on `PATH`.
-Use the workflow's pinned Android 15 r1 scripts with their `gki` module
-for the independent boot image comparison. Then run:
+`pyproject.toml`, start with the pinned Python environment:
 
 ```bash
 uv sync --locked --only-group quality  # Python from .python-version
 source .venv/bin/activate
+```
+
+For the independent boot image comparison, run the workflow's **Prepare AOSP
+boot image reference tools** shell block in an empty directory outside the
+checkout with `set -eo pipefail`. Replace the final `echo` with
+`export PATH="$PWD:$PATH"` in the same shell. The block verifies all three
+Android 15 r1 files, then runs `./mkbootimg --help` and
+`./unpack_bootimg --help` under the active Python before exposing the tools.
+Return to the checkout and run:
+
+```bash
 cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
 cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
 make python-quality
