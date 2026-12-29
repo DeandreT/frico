@@ -1,17 +1,27 @@
 # SPDX-License-Identifier: MIT
 """Local Phoenix dashboard. Only the existing helpers talk to the hardware."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from concurrent.futures import Executor, Future
 import re
 import subprocess
+from threading import Event
 import time
+from typing import cast
 
 STATION = "/usr/libexec/frico/controls/pico-station"
 LENS = "/usr/bin/pico4-lens"
 HANDS = ("left", "right")
 STATES = ("unknown", "away", "connected")
+Hands = tuple[str, str] | None
+HandResult = tuple[str, Hands]
+MoveResult = tuple[str, int | None]
+Result = HandResult | MoveResult | int | None
 
 
-def call(tool, *args, timeout):
+def call(tool: str, *args: str, timeout: int) -> str | None:
     try:
         result = subprocess.run(
             [tool, *args],
@@ -26,17 +36,19 @@ def call(tool, *args, timeout):
         return None
 
 
-def hands():
+def hands() -> Hands:
     fields = (call(STATION, "status", timeout=8) or "").split(" ")
     if len(fields) == 2 and all(s in STATES for s in fields):
-        return tuple(fields)
+        return fields[0], fields[1]
     return None
 
 
-def pair(hand):
+def pair(hand: str, stopping: Event) -> HandResult:
     states = hands()
     if hand not in HANDS or not states or states[HANDS.index(hand)] != "unknown":
         return "HAND KNOWN OR STATUS UNAVAILABLE", states
+    if stopping.is_set():
+        return "CANCELLED", states
     # pico-station rechecks the same socket and hand after 20 seconds.
     result = call(STATION, hand, timeout=110)
     messages = {
@@ -52,7 +64,7 @@ def pair(hand):
     return hand.upper() + ": " + messages.get(result, "OUTCOME UNKNOWN"), hands()
 
 
-def position(text):
+def position(text: str | None) -> int | None:
     if text and re.fullmatch(r"[0-9]{2}\.[0-9]{2}", text):
         value = int(text.replace(".", ""))
         if 5700 <= value <= 7300:
@@ -60,24 +72,24 @@ def position(text):
     return None
 
 
-def measure():
+def measure() -> int | None:
     return position(call(LENS, timeout=4))
 
 
-def mm(value):
+def mm(value: int | None) -> str:
     return "UNAVAILABLE" if value is None else f"{value / 100:.2f} MM"
 
 
-def move(before, target, warned):
+def move(before: int, target: int, warned: bool, stopping: Event) -> MoveResult:
     if (
-        before is None
+        not 5700 <= before <= 7300
         or not 5800 <= target <= 7200
         or target == before
         or (target < 6200 and not warned)
     ):
         return "INVALID REQUEST", None
     current = measure()
-    if current != before:
+    if current != before or stopping.is_set():
         return "READING CHANGED OR UNAVAILABLE - NO MOVE", current
     reported = position(call(LENS, "set", f"{target / 100:.2f}", timeout=25))
     actual = measure()
@@ -91,15 +103,19 @@ def move(before, target, warned):
 class Panel:
     """Only actions present on the displayed page can dispatch a job."""
 
-    def __init__(self, pool):
+    def __init__(self, pool: Executor) -> None:
         self.pool = pool
-        self.job = None
+        self.stopping = Event()
+        self.job: Future[Result] | None = None
+        self.hand = ""
+        self.before = self.target = 0
+        self.warned = False
         self.home()
 
-    def show(self, title, lines, *buttons):
+    def show(self, title: str, lines: list[str], *buttons: str) -> None:
         self.title, self.lines, self.buttons = title, lines, buttons
 
-    def home(self):
+    def home(self) -> None:
         self.show(
             "PICO CONTROLS",
             [
@@ -111,16 +127,16 @@ class Panel:
             "LENS IPD",
         )
 
-    def hide(self):
+    def hide(self) -> None:
         if self.job is None:
             self.home()
 
-    def start(self, title, lines, work, *args):
+    def start(self, title: str, lines: list[str], work: Callable[[], Result]) -> None:
         self.show(title, lines)
         self.started = time.monotonic()
-        self.job = self.pool.submit(work, *args)
+        self.job = self.pool.submit(work)
 
-    def tick(self):
+    def tick(self) -> bool:
         if not self.job:
             return False
         if not self.job.done():
@@ -139,29 +155,29 @@ class Panel:
         result = self.job.result()
         self.job = None
         if title in ("CHECKING HANDS", "RECONNECT THEN PAIR"):
-            message, self.states = result
+            message, states = cast(HandResult, result)
             lines = [message]
             buttons = ["BACK"]
-            if self.states:
+            if states:
                 lines += [
-                    f"LEFT: {self.states[0]}     RIGHT: {self.states[1]}",
+                    f"LEFT: {states[0]}     RIGHT: {states[1]}",
                     "AWAY: WAKE IT. UNKNOWN MAY STILL BE BONDED.",
                 ]
-                for hand, state in zip(HANDS, self.states, strict=True):
+                for hand, state in zip(HANDS, states, strict=True):
                     if state == "unknown":
                         buttons.append("PAIR " + hand.upper())
             else:
                 lines.append("STATION UNAVAILABLE. CHECK STEAMVR.")
             self.show("CONTROLLERS", lines, *buttons)
         elif title == "READING IPD":
-            self.before = result
-            if result is None:
+            if not isinstance(result, int):
                 self.show("IPD UNAVAILABLE", ["CHECK LENS TOOL AND UART LOCK."], "BACK")
             else:
+                self.before = result
                 self.target = max(5800, min(7200, round(result / 50) * 50))
                 self.adjust()
         else:
-            message, actual = result
+            message, actual = cast(MoveResult, result)
             self.show(
                 "LENS RESULT",
                 [message, "REQUESTED: " + mm(self.target), "READBACK: " + mm(actual)],
@@ -169,7 +185,7 @@ class Panel:
             )
         return True
 
-    def adjust(self):
+    def adjust(self) -> None:
         self.show(
             "LENS SPACING",
             [
@@ -183,8 +199,8 @@ class Panel:
             "REVIEW",
         )
 
-    def click(self, label):
-        if self.job or label not in self.buttons:
+    def click(self, label: str) -> None:
+        if self.stopping.is_set() or self.job or label not in self.buttons:
             return
         if label == "BACK":
             self.home()
@@ -214,8 +230,7 @@ class Panel:
                     "USE ONLY THE SELECTED HAND WHEN PROMPTED.",
                     "LISTENING LASTS UP TO 60 SECONDS. WAIT FOR RESULT.",
                 ],
-                pair,
-                self.hand,
+                lambda: pair(self.hand, self.stopping),
             )
         elif label == "LENS IPD":
             self.start("READING IPD", ["WAIT FOR THE LENS MEASUREMENT."], measure)
@@ -249,13 +264,10 @@ class Panel:
             self.start(
                 "MOVING LENSES",
                 ["WAIT FOR READBACK. DO NOT TOUCH LENSES."],
-                move,
-                self.before,
-                self.target,
-                self.warned,
+                lambda: move(self.before, self.target, self.warned, self.stopping),
             )
 
-    def confirm_move(self):
+    def confirm_move(self) -> None:
         self.show(
             "CONFIRM LENS MOVE",
             [

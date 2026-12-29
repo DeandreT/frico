@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: MIT
 """SteamVR dashboard tab for the logged-in Phoenix seat."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
 import fcntl
 import os
@@ -8,21 +12,19 @@ from pathlib import Path
 import signal
 import struct
 import sys
+from threading import Event
 import time
-from concurrent.futures import ThreadPoolExecutor
+from types import FrameType
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from panel import Panel
 
 WIDTH, HEIGHT = 1120, 600
+MouseEvent = tuple[int, int, float, float, float, int, int]
 
 # Five columns, low bit at the top. No font files or window system needed.
-FONT = dict(
-    zip(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:?+-",
-        map(
-            bytes.fromhex,
-            """
+GLYPHS = """
     7e0909097e 7f49494936 3e41414122 7f4141221c 7f49494941 7f09090901
     3e4141497a 7f0808087f 00417f4100 2040413f01 7f08142241 7f40404040
     7f020c027f 7f0408107f 3e4141413e 7f09090906 3e4151215e 7f09192946
@@ -30,30 +32,33 @@ FONT = dict(
     0304780403 6151494543 3e4549513e 00427f4000 6251494946 2241494936
     1814127f10 2745454539 3e49494932 0161190503 3649494936 264949493e
     0000000000 0060600000 0040300000 0036360000 0201590906 08083e0808 0808080808
-    """.split(),
-        ),
+    """
+FONT = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:?+-",
+        map(bytes.fromhex, GLYPHS.split()),
         strict=True,
     )
 )
 
 
-def boxes(buttons):
+def boxes(buttons: tuple[str, ...]) -> Iterator[tuple[str, int, int, int, int]]:
     for i, label in enumerate(buttons):
         x = 32 + i * 264
         yield label, x, 420, 248, 128
 
 
-def frame(panel=None):
+def frame(panel: Panel | None = None) -> tuple[int, int, bytearray]:
     w, h = (WIDTH, HEIGHT) if panel else (256, 256)
     image = bytearray(b"\x10\x1b\x29\xff" * (w * h))
 
-    def rect(x, y, width, height, rgba):
+    def rect(x: int, y: int, width: int, height: int, rgba: bytes) -> None:
         row = rgba * width
         for j in range(y, y + height):
             at = (j * w + x) * 4
             image[at : at + len(row)] = row
 
-    def text(x, y, label, scale):
+    def text(x: int, y: int, label: str, scale: int) -> None:
         assert x + len(label) * 6 * scale <= w and y + 7 * scale <= h
         for char in label.upper():
             for i, column in enumerate(FONT[char]):
@@ -78,7 +83,7 @@ def frame(panel=None):
 class Overlay:
     """Linux FnTable:IVROverlay_028 only. Slots from the pinned openvr_capi.h."""
 
-    def __init__(self, api):
+    def __init__(self, api: c.CDLL) -> None:
         self.api = api
         error = c.c_int()
         api.VR_GetGenericInterface.restype = c.POINTER(c.c_void_p)
@@ -86,7 +91,17 @@ class Overlay:
         if error.value or not table:
             raise RuntimeError("SteamVR overlay unavailable")
 
-        def bind(index, result, *types):
+        system = api.VR_GetGenericInterface(b"FnTable:IVRSystem_023", c.byref(error))
+        if error.value or not system or not system[29] or not system[44]:
+            raise RuntimeError("SteamVR system events unavailable")
+        self.poll_system = c.CFUNCTYPE(c.c_bool, c.c_void_p, c.c_uint32)(system[29])
+        self.acknowledge = c.CFUNCTYPE(None)(system[44])
+
+        def bind(
+            index: int,
+            result: type[c.c_bool | c.c_uint32],
+            *types: type[c.c_uint64 | c.c_uint32 | c.c_void_p | c.c_float | c.c_char_p],
+        ) -> Callable[..., int]:
             return c.CFUNCTYPE(result, *types)(table[index])
 
         handle, integer, ptr = c.c_uint64, c.c_uint32, c.c_void_p
@@ -130,7 +145,7 @@ class Overlay:
         if not self.context:
             raise RuntimeError("Vulkan initialization failed")
 
-    def paint(self, panel=None):
+    def paint(self, panel: Panel | None = None) -> None:
         _, _, pixels = frame(panel)
         if not self.gpu.panel_show(
             self.context,
@@ -141,14 +156,18 @@ class Overlay:
         ):
             raise RuntimeError("cannot submit dashboard image")
 
-    def events(self):
+    def events(self) -> Iterator[MouseEvent]:
         # Linux packs VREvent_t to four bytes: 12 byte header + 48 byte union.
         event = c.create_string_buffer(60)
+        while self.poll_system(event, len(event)):
+            if struct.unpack_from("<I", event)[0] == 700:
+                yield (700, 0, 0, 0, 0, 0, 0)
+                return
         while self.poll(self.main, event, len(event)):
-            yield struct.unpack_from("<IIfffII", event)
+            yield cast(MouseEvent, struct.unpack_from("<IIfffII", event))
 
 
-def interact(vr, panel, stopped):
+def interact(vr: Overlay, panel: Panel, stopped: Callable[[], bool]) -> None:
     vr.paint()
     vr.paint(panel)
     pressed = None
@@ -166,6 +185,8 @@ def interact(vr, panel, stopped):
         shown = active
         for kind, device, age, x, y, button, cursor in vr.events():
             if kind == 700:  # Quit
+                panel.stopping.set()
+                vr.acknowledge()
                 return
             if kind in (501, 503):  # OverlayHidden, DashboardDeactivated
                 panel.hide()
@@ -208,36 +229,48 @@ def interact(vr, panel, stopped):
         time.sleep(0.04 if active else 0.25)
 
 
-def main():
+def session(api: c.CDLL, panel: Panel) -> None:
+    error = c.c_int()
+    # Background clients attach to the existing server without starting one.
+    if not api.VR_InitInternal2(c.byref(error), 3, None) or error.value:
+        raise RuntimeError("SteamVR unavailable")
+    vr = None
+    try:
+        vr = Overlay(api)
+        try:
+            interact(vr, panel, panel.stopping.is_set)
+        finally:
+            panel.stopping.set()
+            vr.destroy(vr.main)
+            vr.destroy(vr.icon)
+    finally:
+        api.VR_ShutdownInternal()
+        if vr is not None:
+            vr.gpu.panel_close(vr.context)
+
+
+def run(api: c.CDLL, stopping: Event) -> None:
+    # A confirmed tool may still be waiting for a final hardware reply.
+    # Release both graphics APIs before joining it, keeping the panel lock.
+    with ThreadPoolExecutor(1) as pool:
+        panel = Panel(pool)
+        panel.stopping = stopping
+        session(api, panel)
+
+
+def main() -> None:
     if os.getuid() != 1000 or os.geteuid() != 1000:
         raise SystemExit("requires steamos")
-    stop = False
+    stop = Event()
 
-    def terminate(*_):
-        nonlocal stop
-        stop = True
+    def terminate(_signal: int, _frame: FrameType | None) -> None:
+        stop.set()
 
     signal.signal(signal.SIGTERM, terminate)
     with open("/run/user/1000/frico-controls.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         api = c.CDLL("/opt/steamvr/bin/linuxarm64/libopenvr_api.so")
-        error = c.c_int()
-        # Background clients attach to the existing server without starting one.
-        if not api.VR_InitInternal2(c.byref(error), 3, None) or error.value:
-            raise RuntimeError("SteamVR unavailable")
-        vr = None
-        try:
-            vr = Overlay(api)
-            with ThreadPoolExecutor(1) as pool:
-                try:
-                    interact(vr, Panel(pool), lambda: stop)
-                finally:
-                    vr.destroy(vr.main)
-                    vr.destroy(vr.icon)
-        finally:
-            api.VR_ShutdownInternal()
-            if vr is not None:
-                vr.gpu.panel_close(vr.context)
+        run(api, stop)
 
 
 if __name__ == "__main__":
