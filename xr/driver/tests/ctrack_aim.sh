@@ -4,7 +4,8 @@ set -euo pipefail
 umask 077
 ulimit -c 0
 case "$#:${4-}" in
-    3:|4:--candidate|4:freshness) ;;
+    3:|4:--candidate|4:freshness) args=() ;;
+    4:--conditional-bound) args=("$4") ;;
     *) exit 2 ;;
 esac
 here=$(dirname "$(realpath "$0")")
@@ -65,4 +66,4 @@ for part in model solve init blob imu engine calib runner; do
     c++ "${flags[@]}" "${observe[@]}" -c "pico4_ctrack_$part.cpp"
 done
 c++ "${flags[@]}" -Wall -Wextra -Werror "$here/$fixture" ./*.o -Wl,--gc-sections -lcjson -o aim
-./aim "$models"
+./aim "$models" "${args[@]}"

@@ -120,6 +120,7 @@ struct Result {
     Error conversion, motion, peak, fallback, unpredicted, lookup_delta, optical;
 };
 
+#include "ctrack_bound.hpp"
 #include "ctrack_shadow.hpp"
 
 struct Session {
@@ -263,6 +264,8 @@ struct Session {
                 s.conversion.add(actual, aim_truth(runner.pose_at(h, t).T_WM, xyz[h]));
                 if (score) {
                     auto target = aim_truth(poses[h], xyz[h]);
+                    if (bound::enabled && h == kLeft && restore && i >= 8 && i <= 16)
+                        bound::capture(i, t, o, actual, target, flagged && st.accepted && st.tracked_after);
 #ifdef CTRACK_CANDIDATE
                     if ((h == kRight && std::string(name) == "right" && i < 5) ||
                         (actual.t - target.t).norm() >= .005 || angle(actual.q, target.q) >= 2)
@@ -318,6 +321,8 @@ struct Session {
                             "misses=%d first=%d last=%d\n",
                             s.optical.mm, s.optical.deg, s.unpredicted.mm, s.unpredicted.deg,
                             s.lookup_delta.mm, s.lookup_delta.deg, s.misses, s.first_miss, s.last_miss);
+            if (bound::enabled)
+                bound::record(s, pass, restore && h == kLeft);
             shadow::baseline(s, pass, restore && h == kLeft);
             ok &= pass;
         }
@@ -326,8 +331,13 @@ struct Session {
 
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    if (argc != 2)
+#ifndef CTRACK_CANDIDATE
+    bound::enabled = argc == 3 && std::string_view(argv[2]) == "--conditional-bound";
+#endif
+    if (argc != 2 && !bound::enabled)
         return 2;
+    if (bound::enabled)
+        bound::controls();
     shadow::controls();
     fs::path path(argv[1]);
     Models models;
@@ -355,5 +365,7 @@ int main(int argc, char **argv) {
     for (Session *session : {&left, &right, &both})
         session->wrapper.runner->stop();
     shadow::report(*left.trace, *right.trace, *both.trace, xyz[kLeft]);
+    if (bound::enabled)
+        return bound::report(xyz[kLeft], left.count == 50 && right.count == 50 && both.count == 350);
     return left.ok && right.ok && both.ok ? 0 : 1;
 }
