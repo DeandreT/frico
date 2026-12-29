@@ -75,6 +75,7 @@ def storage_fields(line: bytes) -> tuple[str, str]:
             b"buffer i/o error",
             b"ext4-fs",
             b"jbd2:",
+            b"aborting journal on device ",
             b"loop",
         )
     ):

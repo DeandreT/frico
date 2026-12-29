@@ -9,6 +9,24 @@ import early
 
 
 class Chronology(unittest.TestCase):
+    def test_journal_abort_without_jbd2_prefix(self) -> None:
+        trace = early.Trace()
+        line = b"[  123.456789] Aborting journal on device nvme0n1p1-8.\n"
+        with redirect_stdout(io.StringIO()) as output:
+            trace.read(line, None, 7.5)
+            self.assertFalse(trace.report())
+        self.assertEqual(trace.events, {"journal-abort": 1})
+        point = "host=7.500 kernel=123.456789 after=unknown"
+        self.assertIn(
+            f"storage journal-abort unknown first {point} last {point}\n",
+            output.getvalue(),
+        )
+        self.assertNotIn("nvme0n1p1-8", output.getvalue())
+        self.assertEqual(
+            early.storage_fields(line.replace(b"on device ", b"on path ")),
+            ("unknown", "unknown"),
+        )
+
     def test_original_counts_and_endpoints(self) -> None:
         trace = early.Trace()
         output = io.StringIO()
