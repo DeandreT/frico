@@ -83,8 +83,12 @@ def _query(
                     or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
-            if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
+                now = time.monotonic()
+            left = min(deadline, retry) - now
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
                 continue
+            if kind == b"XCPU" and time.monotonic() >= deadline:
+                break
             data = os.read(fd, 512)
             if not data:
                 raise OSError("Phoenix disconnected")
@@ -124,6 +128,8 @@ def _query(
                             if before_return is not None:
                                 before_return()
                             _send(fd, command + token + b"\n", deadline)
+                        if kind == b"XCPU" and time.monotonic() >= deadline:
+                            raise TimeoutError("late XCPU reply")
                         return str(value, "ascii")
                 elif len(line) < 1024:
                     line.append(byte)

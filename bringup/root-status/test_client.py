@@ -407,6 +407,46 @@ class ClientTests(unittest.TestCase):
                     guest.recv(512), b"\nFRICO_OS_ABORTS aaaaaaaaaaaaaaaa\n"
                 )
 
+    def test_xcpu_absolute_deadline(self) -> None:
+        for send, ready, read in (
+            (3, 4, 7),
+            (8, 8, 8),
+            (9, 9, 9),
+            (3, 8, 8),
+            (3, 7, 9),
+        ):
+            # Deadline origin, loop entry, send completion, readiness, acceptance.
+            with (
+                self.subTest(send=send, ready=ready, read=read),
+                socket.socket(socket.AF_UNIX) as host,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+                patch.object(
+                    client.time, "monotonic", side_effect=[0, 0, send, ready, read]
+                ),
+                patch.object(client, "_send") as sent,
+                patch.object(
+                    client.select, "select", return_value=([host.fileno()], [], [])
+                ) as waited,
+                patch.object(
+                    client.os,
+                    "read",
+                    return_value=b"FRICO_XCPU_V1 aaaaaaaaaaaaaaaa 0 0\n",
+                ) as received,
+            ):
+                if read < 8:
+                    self.assertEqual(client.xcpu(host.fileno())["selection"], "none")
+                else:
+                    with self.assertRaises(TimeoutError):
+                        client.xcpu(host.fileno())
+                sent.assert_called_once_with(
+                    host.fileno(), b"\nFRICO_OS_XCPU aaaaaaaaaaaaaaaa\n", 8
+                )
+                if send < 8:
+                    waited.assert_called_once_with([host.fileno()], [], [], 8 - send)
+                else:
+                    waited.assert_not_called()
+                self.assertEqual(received.call_count, int(ready < 8))
+
     def test_xcpu(self) -> None:
         def read(payload: str) -> dict | None:
             with patch.object(client, "_query", return_value=payload) as query:
