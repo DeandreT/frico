@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+// Native test doubles only. @...@ excerpts come from the pinned local tree.
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+using namespace std;
+constexpr int64_t U_TIME_1S_IN_NS = 1000000000, PICO4_SLEEP_DETECT_NS = 10000000;
+constexpr int64_t QTIMER_HZ = 19200000;
+constexpr int PICO4_TCAM_COUNT = 4;
+@constants@
+static bool debug_get_bool_option_pico4_slam_exposure_centre() { return true; }
+static int64_t counter_frequency() { return QTIMER_HZ; }
+#define P4_ERROR(...) abort()
+static int64_t supplied[96], sleep_value;
+static int cursor, limit, winner, generation;
+static int64_t take() { assert(cursor < limit); return supplied[cursor++]; }
+static int64_t os_monotonic_get_ns() { return take(); }
+static uint64_t read_counter() { return take(); }
+static int64_t pico4_slept_ns() { return sleep_value; }
+static void load(int n) {
+    assert(n >= 0 && n <= 96);
+    cursor = 0;
+    limit = n;
+    for (int i=0; i<n; ++i) assert(cin >> supplied[i]);
+}
+namespace radio {
+struct pico4_hmd { int64_t qtimer_offset_ns; } state;
+struct Sample { uint64_t ticks; };
+@radio@
+static int64_t clock_ns, slept_ns;
+void batch(int64_t now, int reset) {
+    auto *h = &state;
+    if (reset) {
+        if (reset == 1) {
+            generation = 0;
+            clock_ns = now;
+            slept_ns = sleep_value;
+        }
+        assert(calibrate_clock(h)); // synthetic initialization or successful recovery
+    } else {
+        @triggers@
+        }
+        slept_ns = slept;
+    }
+}
+int64_t packet(const Sample *s) {
+    auto *h = &state;
+    @packet@
+    return ts;
+}
+}
+namespace camera {
+struct pico4_slam {
+    int64_t qtimer_offset_ns, qtimer_measured_ns, slept_ns;
+    struct { int64_t taken[4]; } leds;
+} state;
+struct pico4_cam_frame { int64_t sof_qtimer_ns; };
+struct pico4_cam_meta { int exposure_lines; };
+@camera@
+int64_t mean() {
+    auto *s = &state;
+    @sum@
+    return @mean@;
+}
+}
+struct pico4_blemcu_imu { uint32_t offset_us; int device = 0; };
+struct pico4_blemcu_packet { pico4_blemcu_imu imu[2]; int imu_count; };
+struct pico4_blemcu_order { int64_t newest_ns, rejected; };
+@filters@
+int64_t hand(int64_t packet_ns, pico4_blemcu_imu m) {
+    struct { int64_t t_ns; } s;
+    @hand@
+    return s.t_ns;
+}
+struct Runner {
+    int64_t newest_imu_[2];
+    @stale@
+    bool imu_caught_up(int64_t t) const;
+};
+@crossing@
+int main() {
+    char op;
+    int64_t tick, now, prev, t;
+    int mode, n, k, lines;
+    while (cin >> op) {
+        if (op == 'R') {
+            cin >> mode >> now >> sleep_value >> tick >> n;
+            load(n);
+            radio::batch(now,mode);
+            radio::Sample sample{uint64_t(tick)};
+            auto p = radio::packet(&sample);
+            cout << generation << ' ' << winner << ' ' << radio::state.qtimer_offset_ns
+                 << ' ' << p << ' ' << hand(p,{1000}) << ' ' << hand(p,{750});
+        } else if (op == 'C') {
+            cin >> mode >> now >> sleep_value >> tick >> k >> lines >> n;
+            load(n);
+            auto &s = camera::state;
+            if (mode) {
+                generation = 0;
+                s.qtimer_offset_ns = camera::qtimer_offset();
+                s.qtimer_measured_ns = now;
+                s.slept_ns = sleep_value;
+            }
+            camera::pico4_cam_frame f{int64_t(camera::qtimer_to_ns(tick))};
+            camera::pico4_cam_meta m{lines};
+            auto sof = camera::frame_sof_ns(&s,&f);
+            s.leds.taken[k] = camera::exposure_middle(sof,&m);
+            cout << generation << ' ' << winner << ' ' << s.qtimer_offset_ns
+                 << ' ' << sof << ' ' << s.leds.taken[k] << ' ' << k << ' ' << camera::mean();
+        } else if (op == 'F') {
+            cin >> t >> now >> prev;
+            pico4_blemcu_packet p{{{1000,1},{750,2}},2};
+            pico4_blemcu_order o{prev,0};
+            cout << pico4_blemcu_drop_future(&p,t,now) << ' '
+                 << pico4_blemcu_order_accept(&o,hand(t,{1000})) << ' ' << p.imu_count;
+            assert(p.imu_count >= 0 && p.imu_count <= 2);
+            for (int i=0; i<p.imu_count; ++i)
+                cout << ' ' << p.imu[i].device << ' ' << p.imu[i].offset_us;
+        } else {
+            assert(op == 'T');
+            Runner r{};
+            cin >> r.newest_imu_[0] >> r.newest_imu_[1] >> t;
+            cout << r.imu_caught_up(t);
+        }
+        assert(cin && cursor == limit);
+        cout << '\n';
+    }
+}
