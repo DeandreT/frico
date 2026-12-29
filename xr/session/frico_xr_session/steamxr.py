@@ -11,12 +11,15 @@ the result of a successful no-clobber link in an initially empty config.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
+import time
 
 from ._paths import (
     MAX_INSPECT_ELF_BYTES,
@@ -38,18 +41,27 @@ HOOK_PINS = {
 }
 UNIT_PIN = "aafbd2844a4b2781505b1a2f76ec945618548b507e9ea5669b868e024c6e87b5"
 PASS = "static_steamxr_contract_satisfied"
+MAX_READELF_BYTES = 4 * 1024 * 1024
 
 
 class _FrameRoot(TwoLayerRoot):
     def resolve(self, vpath: str) -> VirtualLookup:
-        # Frame aliases this whole search directory. A missing unit beneath
-        # the existing directory is distinct from a dangling unit symlink.
-        alias = "etc/xdg/systemd/user"
-        if vpath.startswith(alias + "/"):
-            parent = super().resolve(alias)
-            if parent.status == "dir" and parent.resolved_vpath == "etc/systemd/user":
-                return super().resolve("etc/systemd/user" + vpath[len(alias) :])
-        return super().resolve(vpath)
+        lookup = super().resolve(vpath)
+        # The shared resolver labels any miss after a symlink unresolved.
+        # Only existing directory aliases may precede a genuinely absent leaf.
+        if lookup.status == "unresolved_symlink":
+            for link, _ in lookup.symlink_chain:
+                if super().resolve(link).status != "dir":
+                    return lookup
+            return replace(lookup, status="missing")
+        if lookup.status == "file":
+            for link, target in lookup.symlink_chain:
+                if (
+                    target.endswith(("/", "/."))
+                    and super().resolve(link).status != "dir"
+                ):
+                    return VirtualLookup(requested=vpath, status="non_directory_parent")
+        return lookup
 
 
 def _fresh_link(root: TwoLayerRoot) -> bool:
@@ -106,10 +118,54 @@ def _safe(path: str) -> bool:
     return bool(
         path
         and path == path.strip()
-        and not path.endswith("/")
+        and not path.endswith(("/", "/."))
         and ".." not in path.split("/")
         and not set("\\\0\r\n").intersection(path)
     )
+
+
+def _readelf(fd: int) -> bytes:
+    """Drain both pipes under a shared byte budget and wall-clock deadline."""
+    deadline = time.monotonic() + 10
+    output = bytearray()
+    remaining = MAX_READELF_BYTES
+    diagnostic = False
+    with (
+        subprocess.Popen(
+            ["/usr/bin/readelf", "-W", "-l", "-D", "-s", f"/proc/self/fd/{fd}"],
+            pass_fds=(fd,),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={"LC_ALL": "C"},
+        ) as proc,
+        selectors.DefaultSelector() as pipes,
+    ):
+        try:
+            assert proc.stdout and proc.stderr
+            pipes.register(proc.stdout, selectors.EVENT_READ)
+            pipes.register(proc.stderr, selectors.EVENT_READ)
+            while pipes.get_map():
+                timeout = deadline - time.monotonic()
+                if timeout <= 0 or not (events := pipes.select(timeout)):
+                    raise OSError("readelf timeout")
+                for key, _ in events:
+                    chunk = os.read(key.fd, min(65536, remaining + 1))
+                    if not chunk:
+                        pipes.unregister(key.fd)
+                        continue
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise OSError("readelf output limit")
+                    if key.fileobj is proc.stdout:
+                        output.extend(chunk)
+                    else:
+                        diagnostic = True
+            if proc.wait(timeout=deadline - time.monotonic()) or diagnostic:
+                return b""
+            return bytes(output)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def _export(data: bytes) -> str:
@@ -121,20 +177,11 @@ def _export(data: bytes) -> str:
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
         stream.flush()
-        proc = subprocess.run(
-            ["/usr/bin/readelf", "-W", "-l", "-D", "-s", f"/proc/self/fd/{fd}"],
-            pass_fds=(fd,),
-            check=False,
-            capture_output=True,
-            env={"LC_ALL": "C"},
-            timeout=10,
-        )
-    if proc.returncode or proc.stderr:
-        return "invalid_elf"
+        output = _readelf(fd)
     segments = []
     symbols = []
     dynamic = False
-    for line in proc.stdout.decode("ascii", "replace").splitlines():
+    for line in output.decode("ascii", "replace").splitlines():
         fields = line.split()
         if not fields:
             continue
@@ -202,39 +249,7 @@ def inspect(
             | {"run/user", "run/frico-home", "proc", "sys", "dev"},
             strict=True,
         )
-        # Khronos Linux loader: per-directory ABI-specific name before plain
-        # name. A broken or unreadable competing entry cannot prove SteamXR.
-        dirs = [d for d in (config_dirs or "/etc/xdg").split(":") if d]
-        candidates = []
-        for tier, directory in [
-            ("xdg_home", config_home),
-            *(("xdg_dirs", d) for d in dirs),
-            ("system", "/etc"),
-        ]:
-            if not directory:
-                continue
-            if not directory.startswith("/") or not _safe(directory):
-                return finish("unsupported_config_directory")
-            for suffix in (".aarch64", ""):
-                path = f"{directory}/openxr/1/active_runtime{suffix}.json"
-                lookup = root.resolve(path)
-                if lookup.status != "missing":
-                    candidates.append((tier + ("_abi" if suffix else ""), lookup))
-        result["candidates"] = [
-            {
-                "tier": tier,
-                "target": (
-                    "unresolved"
-                    if lookup.status != "file"
-                    else "steamxr"
-                    if lookup.resolved_vpath == MANIFEST
-                    else "monado"
-                    if lookup.resolved_vpath == "usr/share/openxr/1/openxr_monado.json"
-                    else "other"
-                ),
-            }
-            for tier, lookup in candidates
-        ]
+        # Khronos FindManifestFiles bypasses XDG entirely for an override.
         if runtime_json:
             if not runtime_json.startswith("/") or not _safe(runtime_json):
                 return finish("unsupported_override")
@@ -244,15 +259,39 @@ def inspect(
                 return finish("user_selection_unknown")
             tier, selected = "fresh_user_link", root.resolve(MANIFEST)
             result["user_selection"] = "projected_after_first_init"
-        elif candidates:
-            tier, selected = candidates[0]
         else:
-            return finish("no_selection")
+            dirs = (config_dirs or "/etc/xdg").split(":")
+            for tier, directory in [
+                ("xdg_home", config_home),
+                *(("xdg_dirs", d) for d in dirs if d),
+                ("system", "/etc"),
+            ]:
+                if not directory.startswith("/") or not _safe(directory):
+                    return finish("unsupported_config_directory")
+                for suffix in (".aarch64", ""):
+                    path = f"{directory}/openxr/1/active_runtime{suffix}.json"
+                    selected = root.resolve(path)
+                    # Do not infer absence from an unresolved or masked selector.
+                    if selected.status != "missing":
+                        if suffix:
+                            tier += "_abi"
+                        break
+                else:
+                    continue
+                break
+            else:
+                return finish("no_selection")
         result["selection"] = tier
         if selected.status != "file":
             return finish("selection_unresolved")
         if selected.resolved_vpath != MANIFEST:
+            result["target"] = (
+                "monado"
+                if selected.resolved_vpath == "usr/share/openxr/1/openxr_monado.json"
+                else "other"
+            )
             return finish("alternate_runtime_selected", "blocked")
+        result["target"] = "steamxr"
         result["manifest"] = "/" + MANIFEST
         data, _, _ = root.read_bytes(MANIFEST)
         if data is None:

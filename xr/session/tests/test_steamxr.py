@@ -8,6 +8,8 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -137,6 +139,57 @@ class SteamXR(unittest.TestCase):
         self.check("selection_unresolved", runtime_json="/root/secret")
         self.check("unsupported_override", runtime_json="../unconfined")
 
+    def test_first_match_ends_search(self) -> None:
+        override = xr.inspect(
+            self.base,
+            [self.upper],
+            runtime_json="/" + xr.MANIFEST,
+            config_home="relative",
+            config_dirs="invalid",
+        )
+        self.assertTrue(override["passed"], override)
+        self.assertEqual(override["selection"], "runtime_json")
+        self.check("none", config_dirs="/etc:relative")
+        home = self.upper / "empty/openxr/1/active_runtime.json"
+        home.parent.mkdir(parents=True)
+        home.symlink_to("/" + xr.MANIFEST)
+        self.check("none", config_dirs="relative")
+        home.unlink()
+        home.write_text("{}")
+        self.check("alternate_runtime_selected", config_dirs="relative")
+
+    def test_missing_leaf_under_directory_alias(self) -> None:
+        alias = self.upper / "empty/openxr/1"
+        alias.parent.mkdir(parents=True)
+        alias.symlink_to("/etc/openxr/1/")
+        report = xr.inspect(self.base, [self.upper], config_home="/empty")
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["selection"], "xdg_home")
+        decorated = self.link.with_name("active_runtime.aarch64.json")
+        decorated.symlink_to("/missing")
+        self.check("selection_unresolved")
+        decorated.unlink()
+        self.link.unlink()
+        self.link.symlink_to("/missing")
+        self.check("selection_unresolved")
+
+    def test_directory_only_file_paths(self) -> None:
+        for suffix in ("/", "/.", "/./."):
+            self.write_manifest("/" + xr.LIBRARY + suffix)
+            self.check("invalid_or_unsupported_manifest")
+            self.write_manifest("/" + xr.LIBRARY)
+            self.check("unsupported_override", runtime_json="/" + xr.MANIFEST + suffix)
+            self.link.unlink()
+            self.link.symlink_to("/" + xr.MANIFEST + suffix)
+            self.check("selection_unresolved")
+            self.link.unlink()
+            self.link.symlink_to("/" + xr.MANIFEST)
+            alias = self.lib.with_name("alias.so")
+            alias.symlink_to("vrclient.so" + suffix)
+            self.write_manifest("bin/linuxarm64/alias.so")
+            self.check("library_unresolved")
+            alias.unlink()
+
     def test_fresh_user_is_conditional(self) -> None:
         self.link.unlink()
         monado = self.upper / "usr/share/openxr/1/openxr_monado.json"
@@ -173,9 +226,10 @@ class SteamXR(unittest.TestCase):
             result = projected()
             self.assertTrue(result["passed"], result)
             self.assertEqual(result["user_selection"], "projected_after_first_init")
-            self.assertEqual(
-                result["candidates"], [{"tier": "system", "target": "monado"}]
-            )
+            self.assertEqual(result["selection"], "fresh_user_link")
+            fallback = xr.inspect(self.base, [self.upper], config_home="/empty")
+            self.assertEqual(fallback["target"], "monado")
+            self.assertEqual(fallback["selection"], "system")
             drop = unit.parent / "steamvr.service.d/override.conf"
             drop.parent.mkdir()
             drop.write_text("[Service]\nExecStartPre=\n")
@@ -225,8 +279,26 @@ class SteamXR(unittest.TestCase):
             self.check("incompatible_elf")
         self.lib.write_bytes(library(flags=4))
         self.check("invalid_elf")
-        with patch.object(xr.subprocess, "run", side_effect=FileNotFoundError):
+        with patch.object(xr.subprocess, "Popen", side_effect=FileNotFoundError):
             self.check("inspection_unavailable")
+
+    def test_readelf_output_budget(self) -> None:
+        with patch.object(xr, "MAX_READELF_BYTES", 64):
+            self.check("inspection_unavailable")
+            for fd in (1, 2):
+                child = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-IBS",
+                        "-c",
+                        f"import os; os.write({fd}, b'x'*1000000)",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                with patch.object(xr.subprocess, "Popen", return_value=child):
+                    self.check("inspection_unavailable")
+                self.assertIsNotNone(child.returncode)
 
     def test_overlay_and_missing(self) -> None:
         self.link.unlink()
