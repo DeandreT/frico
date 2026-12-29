@@ -4,9 +4,13 @@ static bool wake_link(int phase) {
     return phase < 36 && phase % 18 != 0 && phase % 18 != 16;
 }
 
-static void wake_records(uint8_t *p, int sample, void (*imu)(uint8_t *, int, int, int)) {
+static void wake_packet(uint8_t *p, int sample, int64_t event, void (*imu)(uint8_t *, int, int, int)) {
     int phase = sample / 125 % 18, target = sample / 2250 + 1;
     if (!wake_link(phase) || phase == 17) return;
+    p[0] = 0x5a;
+    p[1] = 1;
+    uint64_t us = event * 10 / 192;
+    memcpy(p + 4, &us, sizeof(us));
     for (int hand = 1; hand <= 2; hand++) {
         bool test = hand == target;
         if (phase >= 2 && !(test && (phase == 5 || phase == 6 || phase == 9 || phase == 11))) {

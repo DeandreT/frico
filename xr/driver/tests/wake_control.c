@@ -7,7 +7,8 @@
 #include <string.h>
 #include "wake_schedule.h"
 
-static int64_t now(void) { return 42; }
+static int64_t stamp = 42;
+static int64_t now(void) { return stamp; }
 #include "wake_input.h"
 
 static EVRInputError manifest(char *s) {
@@ -68,15 +69,17 @@ int main(void) {
     assert(wake_setup(get));
     wake_step(1, 0);
     pass = 1;
-    wake_step(9000000000L, 0);
+    stamp = 9000000001L;
+    wake_step(8999999999L, 0);
     pass = 2;
     wake_step(9000000001L, 0);
     assert(!fclose(wake_log) && calls == 4);
     for (int i = 0; i < 4500; i++) {
         uint8_t p[200] = {0};
-        wake_records(p, i, imu);
+        wake_packet(p, i, 192000000L + (4 * i + 1) * 19200L, imu);
         printf("%d:", wake_link(i / 125));
-        for (int j = 0; j < p[12]; j++) printf("%02x", p[13 + j]);
+        if (p[12])
+            for (int j = 0; j < 13 + p[12]; j++) printf("%02x", p[j]);
         puts("");
     }
     return 0;

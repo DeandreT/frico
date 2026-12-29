@@ -124,18 +124,18 @@ int pico4_ssc_read(struct pico4_ssc *s, int timeout, struct pico4_ssc_sample *ou
         struct pico4_ssc_sample *v = &out[n++];
         *v = (struct pico4_ssc_sample){.suid = {3, 0}, .ticks = event, .count = 3, .raw_len = 200};
         uint8_t *p = v->raw;
-        p[0] = 0x5a;
-        p[1] = 1;
-        uint64_t us = event * 10 / 192;
-        memcpy(p + 4, &us, sizeof(us));
 #ifdef FRICO_WAKE
-        wake_records(p, sample, record);
+        wake_packet(p, sample, event, record);
         if (!p[12]) {
             n--;
             sample++;
             continue;
         }
 #else
+        p[0] = 0x5a;
+        p[1] = 1;
+        uint64_t us = event * 10 / 192;
+        memcpy(p + 4, &us, sizeof(us));
         if (sample < 2000) {
             record(p + 13, 1, sample, sample / 500 == 1 ? -256 : sample / 500 == 3 ? 256 : 0);
             p[12] += 21;

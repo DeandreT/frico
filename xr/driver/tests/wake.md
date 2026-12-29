@@ -11,7 +11,8 @@ key, UI, host input, radio hardware or frame submission.
 Use the pinned `openvr_capi.h` from [OpenVR lifecycle](../OPENVR_LIFECYCLE.md),
 absolute paths and a new private `$work` directory. The native control uses
 an in-memory input table. Check both restricted reads, origin resolution,
-failed update and all outgoing record bodies against the Python decoder.
+failed update and complete outgoing packets (including the version-one
+header, clock and length) against the Python decoder.
 
 ```bash
 clang -O2 -Wall -Wextra -Werror -isystem "$SDK" "$tests/wake_control.c" -o "$work/control"
@@ -85,16 +86,25 @@ Coverage checks include the endpoints, 50 ms maximum observation and
 transport gaps, 25 ms pair and delivery limits and 2 ms clock checks.
 
 `WAKE` reports pass, phase and role (1 left, 2 right). Settled counts use
-`(connected, valid, result, active, down, changed, source)` at 300–470 ms,
+raw `(connected, valid, result)` and action `(active, down, changed, source)`
+separately at 300–470 ms,
 or 150–330 ms for the three shortened pulses. Source 0 means absent, 1
 matches path and connected role index, 2 mismatches, 3 lookup failure.
-Edges and transitions prefix the tuple with phase-relative milliseconds;
-counts cover the full phase and examples stop at four. A changed row
-reports the runtime flag. State transitions are sampled separately.
+Before the first assigned role, raw `(-1, -1, -1)` means unknown. Missing
+fixed, resolved or locked slots invalidate the observation. Edges and
+transitions show entry and completion in milliseconds from the common epoch.
+Bin raw calls by their own bracket and digital actions by update entry through
+read completion. Each bracket must fit its window. A bracket crossing a phase
+or short-pulse boundary is `unbinned` and cannot satisfy an expected edge.
+Phase edge counts include all binned changes with up to four examples.
+`unattributed` reports absent, mismatched and failed origins on changes,
+including releases. An attributed edge requires the matching path and index
+on that sample. State transitions span phase boundaries, including the
+action-set change at nine seconds; that change can itself affect state.
 An unavailable digital result uses −1 and fails paired coverage.
 
 Read `WAKE semantic gaps` (zero-based phase across both passes, zero-based
-hand, reason) separately. Check ordinary press/release controls, attribution
+hand, reason; phase −1 for unbinned changes) separately. Check ordinary press/release controls, attribution
 and raw status before interpreting the wake rows. Retention, extra changes,
 reconnect state and which isolated component drives an action are measured
 outcomes. Do not treat missing reports as releases or a held value as a

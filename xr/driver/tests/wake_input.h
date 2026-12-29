@@ -24,8 +24,8 @@ static bool wake_setup(intptr_t (*get)(const char *, EVRInitError *)) {
 }
 
 static void wake_step(int64_t raw, int64_t start) {
-    int pass = raw - start >= 9000000000L;
     int64_t before = now();
+    int pass = before - start >= 9000000000L;
     int update = input->UpdateActionState(&sets[pass], sizeof(*sets), 1);
     fprintf(wake_log, "%ld %ld %d %d", raw, before, pass, update);
     for (int i = 0; i < 2; i++) {
