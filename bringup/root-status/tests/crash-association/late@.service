@@ -1,0 +1,7 @@
+[Service]
+Type=exec
+TimeoutSec=20
+ExecStartPre=/usr/bin/sh /fixture/late.sh %i pre
+ExecStart=/usr/bin/sh /fixture/late.sh %i main
+ExecStop=/usr/bin/sh /fixture/late.sh %i stop
+ExecStopPost=/usr/bin/sh /fixture/late.sh %i post

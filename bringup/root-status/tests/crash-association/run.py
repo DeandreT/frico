@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess as sp
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -16,7 +17,7 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def pack(d: Path) -> None:
+def pack(d: Path, late: bool = False) -> None:
     assert (
         digest(Path("Image"))
         == "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65"
@@ -59,7 +60,7 @@ def pack(d: Path) -> None:
         "usr/bin/umount": "busybox",
     }.items():
         (root / name).symlink_to(target)
-    for path, text in {
+    files = {
         "etc/machine-id": "e93658aa4bd04366a8b30aa503376eb2\n",
         "etc/os-release": "ID=association\n",
         "etc/passwd": "root:x:0:0:root:/root:/bin/sh\ntest:x:1000:1000:test:/home/test:/bin/sh\n",
@@ -78,7 +79,15 @@ def pack(d: Path) -> None:
         "etc/systemd/user/association.service": (
             HERE / "association.service"
         ).read_text(),
-    }.items():
+    }
+    if late:
+        files["etc/systemd/system/check.service"] = files[
+            "etc/systemd/system/check.service"
+        ].replace("/fixture/guest.py", "/fixture/late.py")
+        files["etc/systemd/user/late@.service"] = (HERE / "late@.service").read_text()
+        for name in ("late.py", "late.sh", "late_result.py"):
+            files["fixture/" + name] = (HERE / name).read_text()
+    for path, text in files.items():
         (root / path).write_text(text)
         (root / path).chmod(0o644)
     names = "".join(f"{p.relative_to(d)}\n" for p in sorted(d.rglob("*")))
@@ -92,7 +101,7 @@ def pack(d: Path) -> None:
         )
 
 
-def boot(d: Path) -> None:
+def boot(d: Path, late: bool = False) -> None:
     cmd = [
         "timeout",
         "-k",
@@ -134,6 +143,13 @@ def boot(d: Path) -> None:
         r"query-ms \d{1,4}|association (?:compatible(?:-late)?|unknown)|"
         r"failed (?:setup|dispatch|child|main|properties|post|settle|storage|journal))"
     )
+    if late:
+        pattern = re.compile(
+            r"LATE (?:done|failure-line \d{1,3}|manager-stopped|"
+            r"(?:pre|main|stop|post|clean|stale) (?:"
+            r"post (?:success|exit-code|unknown) (?:exited|none|killed) (?:0|37|TERM|none)|"
+            r"pair (?:pre 23|main 37|stop 255|post 21|unknown)))"
+        )
     seen = []
     Path("launch-once").mkdir()
     with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm:
@@ -143,6 +159,13 @@ def boot(d: Path) -> None:
             if pattern.fullmatch(line):
                 print(line, flush=True)
                 seen.append(line)
+    if late:
+        assert vm.returncode == 0 and seen[-1:] == ["LATE done"]
+        assert "LATE manager-stopped" in seen
+        assert "LATE stop post exit-code exited 0" in seen
+        assert "LATE post post success exited 0" in seen
+        assert "LATE clean post success exited 0" in seen
+        return
     assert vm.returncode == 0 and seen[-1:] == ["ASSOC done"]
     assert "ASSOC storage empty" in seen and "ASSOC outcome ordinary" in seen
     assert "ASSOC outcome dumped" in seen and seen.count("ASSOC writer 1 1 1 1") == 2
@@ -150,9 +173,11 @@ def boot(d: Path) -> None:
 
 
 if __name__ == "__main__":
+    assert sys.argv[1:] in ([], ["--late"])
+    late = bool(sys.argv[1:])
     assert __debug__ and os.getuid() != 0 and not Path.cwd().stat().st_mode & 0o077
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
-        pack(Path(tmp))
+        pack(Path(tmp), late)
         if not os.getenv("PACK_ONLY"):
-            boot(Path(tmp))
+            boot(Path(tmp), late)

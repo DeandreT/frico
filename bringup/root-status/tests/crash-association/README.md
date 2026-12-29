@@ -1,5 +1,44 @@
 # Synthetic user journal attribution
 
+## Late service failures
+
+For a separate diskless control, use the [same private inputs](#private-inputs)
+in a fresh directory and run `python3 -IB /absolute/path/to/run.py --late`.
+The controller stops `user@1000.service` while the system manager and
+volatile journal remain available. It reads selected structured fields
+once after the manager becomes inactive, without flushing the journal.
+The fixture directs the user manager to the journal at its ordinary log
+level. It does not model system-wide reboot, storage handback or journal
+delivery on a headset.
+
+`late@.service` runs synthetic commands. The stop command lets the main
+exit first. The independent post hook records its incoming `SERVICE_RESULT`,
+`EXIT_CODE` and `EXIT_STATUS` in guest RAM. These describe the result so
+far and the main process. In particular, the post hook can see success
+and then fail itself. No client, compositor or health script runs here.
+
+`late_result.classify` takes a successful, untruncated query for both
+manager process exits and terminal failures plus a separately witnessed
+boot, UID 1000 manager PID, unit, invocation and monotonic interval.
+Keep the [journal reader](guest.py) limits: four seconds with one second
+of kill grace, at most 1 MiB, fewer than 512 rows. Discard failed queries.
+Require one `COMMAND` with `EXIT_CODE=exited` and a nonzero `EXIT_STATUS`,
+then one `UNIT_RESULT=exit-code` for the same `USER_INVOCATION_ID`.
+Reject tied times, conflicting generations in the interval, duplicate
+records and unsupported results. A phase identifies the command category,
+not a specific program among multiple commands in that category.
+
+The pre-start failure belongs only to the startup interval. A failed
+earlier stop on the same unit must be identifiable in its own interval
+and absent from the clean generation's verdict. The other positive cases
+exercise main, stop and post failures during manager teardown. `unknown`
+includes ordinary success. Journal times mark receipt, so the caller must
+verify live invocation identity and phase before the boundary. The pair
+alone cannot establish who requested a stop, the status of a child, or
+that a successful main preceded a failed control command.
+
+## Crash association
+
 This test exercises a stock Frame manager and journal in a diskless ARM64
 guest. Only the synthetic commands emit the fixed marker strings. No game,
 Steam session, graphical stack, device or production responder is involved.
