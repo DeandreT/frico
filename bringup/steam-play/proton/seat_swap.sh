@@ -77,7 +77,7 @@ else
     echo D3D12-DRAIN-FAILED
     if (( ! rc )); then rc=$drain; fi
 fi
-grep -Ei 'Loaded .*\\(steam|swap12)\.exe|exit_code .*process_exiting 1|PRESENT fence|desktop message loop' readback.log || :
+grep -Ei 'Loaded .*\\(steam|swap12)\.exe|exit_code .*process_exiting 1|desktop message loop' readback.log || :
 grep -Ei 'llvmpipe|vkd3d-proton - build|swapchain.*(format|color|present)|gamescope.wsi|err:|failed:' readback.log | tail -60 || :
 if (( ! rc )); then touch .inner-ok; fi
 exit "$rc"
