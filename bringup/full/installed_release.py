@@ -162,11 +162,127 @@ def prelaunch(stream: BufferedIOBase, events: list[dict[str, object]]) -> bool:
     )
 
 
+# Host delays after the profile check, then after each prior sample.
+_DELAYS = (30, 270, 900, 6000)
+_QUERIES = ("query-status", "query-replay", "query-blockstats")
+
+
+def _counter(value: object) -> bool:
+    return type(value) is int and 0 <= value < 1 << 64
+
+
+def _aggregate(command: str, value: object) -> str:
+    if command == "query-status" and isinstance(value, dict):
+        state = value.get("status")
+        if state in (
+            "running",
+            "paused",
+            "io-error",
+            "shutdown",
+            "internal-error",
+            "suspended",
+            "guest-panicked",
+            "watchdog",
+        ) and value.get("running") is (state == "running"):
+            return str(state)
+    elif command == "query-replay" and isinstance(value, dict):
+        count = value.get("icount")
+        if value.get("mode") == "none" and _counter(count):
+            return str(count)
+    elif command == "query-blockstats" and isinstance(value, list):
+        # Only top-level backends. Never sum parents or expose node names.
+        rows = [v for v in value if isinstance(v, dict) and v.get("device") == "state"]
+        if len(rows) == 1 and isinstance(stats := rows[0].get("stats"), dict):
+            counts = [
+                stats.get(k)
+                for k in (
+                    "rd_operations",
+                    "wr_operations",
+                    "failed_rd_operations",
+                    "failed_wr_operations",
+                )
+            ]
+            if all(_counter(n) for n in counts):
+                return "/".join(map(str, counts))
+    return "unknown"
+
+
+def _progress(
+    stream: BufferedIOBase,
+    events: list[dict[str, object]],
+    console: witness.Console,
+    control: socket.socket,
+) -> bool:
+    """Only this thread reads QMP. Never wait for an optional response."""
+    stop = threading.Event()
+    samples: list[tuple[float, tuple[int, int] | None]] = []
+    replies: dict[str, str] = {}
+    ids = {f"sample-{i}-{q}": (i, q) for i in range(len(_DELAYS)) for q in _QUERIES}
+
+    def send() -> None:
+        try:
+            # Don't change blocking mode on the reader's shared socket.
+            for i, delay in enumerate(_DELAYS):
+                if stop.wait(delay):
+                    break
+                batch = b"".join(
+                    json.dumps({"execute": q, "id": f"sample-{i}-{q}"}).encode() + b"\n"
+                    for q in _QUERIES
+                )
+                samples.append((console.elapsed(), console.ingress))
+                if control.send(batch, socket.MSG_DONTWAIT) != len(batch):
+                    break
+        except OSError:
+            return
+
+    writer = threading.Thread(target=send)
+    writer.start()
+    valid = True
+    try:
+        for line in stream:
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                # Preserve stream failure, but still collect later events.
+                valid = False
+                continue
+            if not isinstance(msg, dict):
+                valid = False
+                continue
+            if "event" in msg:
+                events.append(msg)
+                if msg["event"] == "SHUTDOWN":
+                    stop.set()
+                continue
+            key = msg.get("id")
+            if not isinstance(key, str) or key not in ids:
+                continue
+            index, command = ids[key]
+            result = "unknown"
+            if index < len(samples) and key not in replies and "error" not in msg:
+                result = _aggregate(command, msg.get("return"))
+            replies[key] = f"{result}@{console.elapsed():.6f}"
+    finally:
+        stop.set()
+        writer.join()
+        # Leave reporting until after the existing wait, timer cancellation and joins.
+        console.progress = tuple(
+            f"progress {stamp:.6f} bytes/lines {ingress or 'unknown'} "
+            + " ".join(
+                f"{q}={replies.get(f'sample-{i}-{q}', 'unknown')}" for q in _QUERIES
+            )
+            for i, (stamp, ingress) in enumerate(samples)
+        )
+    return valid
+
+
 def monitor(
     stream: BufferedIOBase,
     cpus: set[int],
     events: list[dict[str, object]],
     verify: Callable[[], bool],
+    *,
+    progress: tuple[witness.Console, socket.socket] | None = None,
 ) -> bool:
     """Resume only after a complete observation; retain events through EOF."""
     if not prelaunch(stream, events) or not verify():
@@ -192,6 +308,8 @@ def monitor(
         and memory["base-memory"] == 7680 << 20
         and memory.get("plugged-memory", 0) == 0
     )
+    if valid and progress is not None:
+        return _progress(stream, events, *progress)
     for line in stream:
         events.append(json.loads(line))
     return bool(valid)

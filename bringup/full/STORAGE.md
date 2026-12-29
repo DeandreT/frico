@@ -287,3 +287,49 @@ events through disconnect. The target ext4 message marks entry to teardown. The 
 offset, then checks the detached view with `dumpe2fs` and `e2fsck -fn`.
 Check both results even when console, reset or process observations fail.
 Never restart from the disk or replay its journal to qualify the result.
+
+### Optional host progress observations
+
+For an installed caller using the existing blocking socket pair and stdout
+pipe, opt in at both existing call sites. Keep the same reader thread,
+monotonic elapsed-seconds callback, reserve timer, joins and handback checks.
+
+```python
+console = witness.Console(elapsed, ingress=True)
+# Start the existing console.read(...) thread as usual.
+with control.makefile("rwb") as stream:
+    profile = release.monitor(stream, cpus, events, verify, progress=(console, control))
+# Keep console.report() after joining the reader.
+```
+
+After the normal profile check, one writer attempts three read-only queries
+at approximately 30, 300, 1200 and 7200 host seconds from that check.
+It borrows the same socket for nonblocking sends. A short or failed send
+ends sampling. The original buffered QMP reader consumes replies and events
+through EOF, without waiting for any particular reply. Shutdown or EOF
+cancels pending waits. The monitor joins the writer. `console.report()`
+prints one `progress` row per attempted batch after handback. Monitoring
+can affect scheduling.
+
+The leading time is the host sample time. `bytes/lines` counts bytes read
+from the merged output pipe and complete bounded console lines processed
+by then. This includes unclassified output; bytes can arrive ahead of line
+processing. `serial-end` gives final counters and reader end time. Neither
+silence nor partial input identifies where a guest is waiting.
+
+Each reply has its own `@` host receipt time. Missing, unsupported,
+duplicate or unusable values stay `unknown`. Compare like counters across
+observations; the queries are not an atomic snapshot.
+
+- `query-status` reports runstate only.
+- `query-replay` reports raw cumulative instructions only in mode `none`.
+  QEMU 11.1.4 uses [raw icount](https://github.com/qemu/qemu/blob/v11.1.4/replay/replay.c#L170-L173);
+  idle clock jumps change a separate bias. Instructions can include spins.
+- `query-blockstats` reports cumulative successful reads/writes and failed
+  reads/writes, in that order, for the unique top-level `state` backend.
+  Flat counts cannot exclude pending I/O, flushes or a blocked host.
+
+These observations earn no launch or reset credit. Keep malformed QMP
+streams, unexpected lifecycle events, missing guest reset and reserve
+termination as failures. From `bringup/full`, run the generated controls
+with `python3 -B -m unittest test_installed_progress test_installed_witness`.
