@@ -1,0 +1,75 @@
+# Raw controller orientation in the offline PICO guest
+
+Use a fresh [direct-server guest](../PICO_SERVER.md) with the approved
+driver, runtime, seed and resources. Use its stock `pico_server_init.sh`
+and `pico_server.sh` native dispatch. Omit the action client, camera
+inputs, Basalt, optional flags and other observers. Keep the pinned
+`openvr_capi.h`, SSC and station headers in the include path. With the
+same ARM64 `cc` array, export map and absolute paths as the native pose
+recipe, build in private storage:
+
+```bash
+"${cc[@]}" -Dpico4_ssc_read=unused_read -Dpico4_station_get_controller=unused_hand \
+    -Dpico4_station_close=hand_base_close -c "$tests/pico_sensors.c" -o base.o
+"${cc[@]}" -shared -DFRICO_HAND_CLOSE -Wl,--version-script=exports \
+    "$tests/hand_transport.c" base.o -o "$run/sensors.so"
+"${cc[@]}" "$tests/raw_hands.c" -ldl -o "$run/raw_hands"
+install -m644 "$tests/hand_guest.py" "$run/native_pose.py"
+install -m644 "$tests/native_pose.py" "$run/pose_support.py"
+install -m644 "$tests/hand_score.py" "$run/"
+```
+
+The motor callback ignores all arguments and returns `-ENODEV`. The
+optional close wrapper reports one count per process at station close
+(65535 means at least that many). Missing or ambiguous reports are unknown.
+This diagnostic never gates qualification. To check the combined library
+without a server, link `hand_motor_control.c` against `sensors.so` and
+`-ldl`. Run it in fresh isolated ARM64 processes with `zero` and `both`;
+require exit zero and close counts of 0 and 2 respectively.
+
+Verify the driver, stock server, loader, client library and these five
+guest files in `/run/driver.sha256`. Boot once with a 19.2 MHz counter.
+The client sets a common future tick after HMD acquisition. Each phase
+lasts two seconds: disconnected, connected without IMU, gravity warmup,
+left yaw, right yaw, opposing reversals, left silent, both silent and
+disconnected. The transport supplies 250 Hz per active hand. The scorer
+decodes outgoing records independently and checks signed yaw against
+their integral. It compares both hands and the HMD in the same raw
+zero-prediction query, using the connected indices across disconnect.
+
+Inspect `HANDS` distributions, missing roles, exclusions, timing,
+mapping and passive exits separately. Require `HANDS coverage and
+lifecycle complete`, `FINISH 0` and poweroff. Keep traces in guest RAM.
+The controller pose uses the driver's aim frame with inferred translation.
+This measures neither action binding nor optical or physical tracking.
+
+Treat every aggregate as diagnostic until the final verdict. A clock
+violation fails qualification even when signed motion matches. Read the
+QTimer bracket, absolute clock skew and delivery age separately. Expiry
+times bracket native query observations relative to the last input;
+they do not locate the driver's internal transition exactly.
+
+Attribute the selector child's wait status to the server only when both
+the mapped PID and executable match. The client has its own identity and
+wait status. Fault and teardown labels preserve order within each log,
+with at most two occurrences per label shown. A missing label cannot
+exclude an unlogged failure. Keep guest logs and sample data private.
+
+For a matched audio comparison, boot first without audio daemons. In a
+second fresh boot add only `$run/hand-pulse`. The native dispatch runs
+before the general `/run/audio` branch, so the hand guest starts its own
+PipeWire and pipewire-pulse processes. It checks their executable identities,
+the native socket and `pactl info` before starting the server. Require
+`AUDIO: Pulse context ready` while the matched server and client are live.
+Keep both daemons running through passive exit and check audio cleanup
+before releasing them. No WirePlumber or compositor is required. Compare
+the two exit statuses independently of whether input timing qualified.
+
+The background client polls for public Quit events during HMD acquisition,
+lead-in and observation. On Quit it acknowledges and shuts down immediately.
+An interrupted window fails even if its interior samples pass. Unterminated
+and malformed rows and complete rows missing required slots each fail
+independently and never enter timing coverage. The client writes lifecycle
+checkpoints in guest monotonic nanoseconds. Server log observation times
+are upper bounds; use each stream's own ordering. A wait signal does not
+identify its sender. A guest-wide OOM counter alone cannot identify a victim.
