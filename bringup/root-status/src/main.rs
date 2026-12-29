@@ -9,6 +9,8 @@ mod panel;
 mod platform;
 mod power;
 mod probes;
+#[cfg(all(feature = "psi", not(feature = "display-test")))]
+mod psi;
 mod startup;
 mod steamvr;
 mod turnip;
@@ -172,6 +174,7 @@ fn serve(
     services: fn() -> String,
     login: fn() -> String,
     power: fn() -> String,
+    #[cfg(all(feature = "psi", not(feature = "display-test")))] pressure: fn() -> String,
     export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
@@ -282,6 +285,11 @@ fn serve(
                         pending = None;
                         writeln!(tty, "FRICO_LOGIN_V1 {id} {}", login())?;
                     }
+                    #[cfg(all(feature = "psi", not(feature = "display-test")))]
+                    "FRICO_OS_PSI" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PSI_V1 {id} {}", pressure())?;
+                    }
                     "FRICO_OS_POWER" => {
                         pending = None;
                         writeln!(tty, "FRICO_POWER_V1 {id} {}", power())?;
@@ -366,6 +374,8 @@ fn main() -> io::Result<()> {
         probes::services,
         login::snapshot,
         power::snapshot,
+        #[cfg(all(feature = "psi", not(feature = "display-test")))]
+        psi::snapshot,
         export_ufs,
         station,
         turnip::snapshot,

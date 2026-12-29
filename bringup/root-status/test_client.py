@@ -67,7 +67,7 @@ def exercise_pty(trial: bool) -> None:
     assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
     assert display["station_socket"] is True and display["worn"] is False
     # Disabled requests must produce no reply ahead of the strict V1 reply.
-    for kind in ("STARTUP2", "VOLUME"):
+    for kind in ("STARTUP2", "VOLUME", "PSI"):
         if os.environ[f"FRICO_TEST_{kind}"] == "0":
             os.write(0, f"FRICO_OS_{kind} {client.secrets.token_hex(8)}\n".encode())
     early = client.startup(0)
@@ -202,6 +202,18 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_PSI") == "1":
+        arm(a)
+        assert client.psi(fd) == {
+            "start_us": 100,
+            "end_us": 110,
+            "cpu_some": 12,
+            "memory_some": 12,
+            "memory_full": 3,
+            "io_some": 17,
+            "io_full": 3,
+        }
+        os.write(fd, request)
     if os.environ.get("FRICO_TEST_VOLUME") == "1":
         arm(a)
         assert client.volume_metadata(fd) == {

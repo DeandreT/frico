@@ -30,6 +30,29 @@ _HANDS_SECONDS = 12.0
 _PLATFORM_SECONDS = 8.0
 
 
+def _psi_window(
+    slot: int, current: dict[str, int], previous: tuple[int, dict[str, int]] | None
+) -> dict[str, object]:
+    result: dict[str, object] = {"sample_us": current, "delta_us": None}
+    if previous is None:
+        return {**result, "interval": "baseline"}
+    index, old = previous
+    if slot != index + 1 or current["end_us"] - old["start_us"] > 10_000_000:
+        return {**result, "interval": "gap"}
+    if current["start_us"] <= old["end_us"]:
+        return {**result, "interval": "clock"}
+    delta = {key: current[key] - old[key] for key in client.PSI_TOTALS}
+    if min(delta.values()) < 0:
+        return {**result, "interval": "reset"}
+    return {
+        **result,
+        "interval": "adjacent",
+        "elapsed_min_us": current["start_us"] - old["end_us"],
+        "elapsed_max_us": current["end_us"] - old["start_us"],
+        "delta_us": delta,
+    }
+
+
 def _rejections(report: dict) -> set[int]:
     # Only SteamVR service stdout can also be in PLATFORM's selection.
     return {
@@ -303,6 +326,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--vkd3d", action="store_true", help="query VKD3D-Proton prerequisites"
     )
+    parser.add_argument(
+        "--psi",
+        action="store_true",
+        help="sample system pressure after --startup when time permits",
+    )
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
@@ -363,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
         help="with --reboot-bootloader, continue after explicit unavailable replies and exit nonzero",
     )
     args = parser.parse_args(argv)
+    if args.psi and (not args.startup or not callable(getattr(client, "psi", None))):
+        parser.error("--psi requires --startup and the matching client")
     if args.startup2 and (
         not args.startup or not callable(getattr(client, "startup2", None))
     ):
@@ -588,6 +618,7 @@ def main(argv: list[str] | None = None) -> int:
                     count = args.login_samples or 2
                     seen: set[int] = set()
                     pending: set[int] = set()
+                    previous_psi: tuple[int, dict[str, int]] | None = None
                     for sample in range(1, count + 1):
                         early_sent = False
                         if sample > 1:
@@ -711,6 +742,33 @@ def main(argv: list[str] | None = None) -> int:
                                                 stage,
                                                 "platform journal query unavailable",
                                             )
+                                    if args.psi:
+                                        stage = f"psi {sample}.{slot}"
+                                        # Never reserve time ahead of another probe or catch up.
+                                        deadline = started + (
+                                            30 if sample == count else (slot + 1) * 5
+                                        )
+                                        if (
+                                            time.monotonic() + client.PSI_SECONDS
+                                            >= deadline
+                                        ):
+                                            print(stage, "skipped_budget", flush=True)
+                                            previous_psi = None
+                                            continue
+                                        current = client.psi(fd)
+                                        if current is None:
+                                            print(stage, "unavailable", flush=True)
+                                            previous_psi = None
+                                            unavailable(
+                                                stage, "system pressure unavailable"
+                                            )
+                                            continue
+                                        index = (sample - 1) * 6 + slot
+                                        window_psi = _psi_window(
+                                            index, current, previous_psi
+                                        )
+                                        print(stage, json.dumps(window_psi), flush=True)
+                                        previous_psi = index, current
                             delay = max(0.0, 30 - (time.monotonic() - started))
                     if pending:
                         print(
