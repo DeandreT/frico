@@ -343,6 +343,14 @@ class RecoveryTest(unittest.TestCase):
             "opt/steamvr/bin/linuxarm64/libopenvr_api.so",
             "opt/steamvr/bin/linuxarm64/vrclient.so",
         ]
+        if mode.startswith("aim-"):
+            (self.run_dir / "hand-early-background").touch()
+            files += [
+                "run/aim_score.py",
+                "run/first_use.json",
+                "run/first_hmd.json",
+                "run/first_controller.json",
+            ]
         entries = []
         for name in files:
             path = self.home / name
@@ -350,7 +358,9 @@ class RecoveryTest(unittest.TestCase):
             path.write_text("#!/bin/sh\nexit 0\n")
             if name == "run/raw_clock":
                 path.chmod(0o700)
-            if mode == "subset" and name == "run/hand_recovery.py":
+            if (mode == "subset" and name == "run/hand_recovery.py") or (
+                mode == "aim-subset" and name == "run/first_controller.json"
+            ):
                 # sha256sum ignores this comment despite the aligned filename.
                 entries.append("#" + "0" * 63 + f"  ./{name}\n")
             else:
@@ -367,7 +377,17 @@ class RecoveryTest(unittest.TestCase):
             capture_output=True,
             check=False,
         )
-        self.assertEqual(result.returncode == 0, mode == "verified", result.stderr)
+        self.assertEqual(
+            result.returncode == 0, mode in ("verified", "aim-verified"), result.stderr
+        )
+
+    def test_action_manifest(self) -> None:
+        runtime = self.run_dir / "user/1000"
+        runtime.mkdir(parents=True)
+        self.check_manifest("aim-subset")
+        self.assertFalse((runtime / "hand-manifest-verified").exists())
+        self.check_manifest("aim-verified")
+        self.assertTrue((runtime / "hand-manifest-verified").is_dir())
 
     def test_stalled_and_abnormal_server(self) -> None:
         # Run the PID 1 wait/exit path with a short-lived stand-in for the
@@ -477,3 +497,235 @@ chroot() { "$python" -IB diagnose.py "$reader"; }
         data = transport.read_text().replace("1002000000", "1005000000", 1)
         transport.write_text(data)
         self.assertIn("clock skew", self.recover(1))
+
+    def test_public_aim(self) -> None:
+        check = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        path = self.home / "aim.txt"
+        rows = action_rows()
+        path.write_text("\n".join(rows) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(42, self.home, self.run_dir)
+        first = next(i for i, line in enumerate(rows) if line.startswith("request "))
+        for name, prefix, column, value in (
+            ("failed update", "updated ", 3, "1"),
+            ("caller", "setup ", 1, "99"),
+            ("wrong restriction", "request ", 3, "102"),
+            ("stale origin", "lookup ", 1, "999"),
+            ("wrong path", "origin ", 4, "102"),
+            ("wrong index", "origin ", 5, "2"),
+            ("expired", "pose ", 8, "201"),
+            ("inactive", "pose ", 4, "0"),
+            ("invalid", "pose ", 7, "0"),
+            ("not finite", "pose ", 9, "nan"),
+            ("stale dual", "raw ", 4, str(5001 * 19200)),
+            ("invalid post-check", "raw ", 34, "0"),
+            ("missing gate", "update 5 -5 ", 2, "-4"),
+        ):
+            changed = rows.copy()
+            i = next(
+                i
+                for i, line in enumerate(rows)
+                if line.startswith(prefix)
+                and (name != "invalid post-check" or i > first)
+            )
+            fields = changed[i].split()
+            fields[column] = value
+            changed[i] = " ".join(fields)
+            with (
+                self.subTest(name=name),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(ValueError),
+            ):
+                path.write_text("\n".join(changed) + "\n")
+                check(42, self.home, self.run_dir)
+        blocked = rows.copy()
+        fields = blocked[first + 1].split()
+        fields[2] = str(int(fields[1]) + 3914225000)
+        blocked[first + 1] = " ".join(fields)
+        for name, bad in (
+            ("first pose never returned", rows[: first + 1]),
+            ("blocked first pose", blocked),
+            ("frozen moving actions", action_rows(frozen=True)),
+            ("interrupted", rows[:-1]),
+        ):
+            with (
+                self.subTest(name=name),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(ValueError),
+            ):
+                path.write_text("\n".join(bad) + "\n")
+                check(42, self.home, self.run_dir)
+        path.write_text("\n".join(rows) + "\n")
+        lines = self.hands.read_text().splitlines(keepends=True)
+        self.hands.write_text("".join(lines[:300] + lines[310:]))
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "timeline gap"),
+        ):
+            check(42, self.home, self.run_dir)
+
+    def test_aim_limits(self) -> None:
+        check = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        rows = action_rows()
+        gate = next(i for i, r in enumerate(rows) if r.startswith("update 5 -5 "))
+        self.assertEqual(rows[gate], "update 5 -5 11020000000")
+        pair = next(i for i, r in enumerate(rows) if r.startswith("update 2 15 "))
+        origin = next(i for i, r in enumerate(rows) if r.startswith("update 3 0 ")) - 1
+        begin = int(rows[pair + 1].split()[1])
+        trace = runpy.run_path(str(self.src / "aim_score.py"))["Trace"](
+            "", 0, 0, {}, (1, 2)
+        )
+        for limit in (5800000000, 10800000000, 12000000000):
+            trace.limit = limit
+            trace.time(limit - 1)
+            with (
+                self.assertRaisesRegex(ValueError, "phase cutoff"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                trace.time(limit)
+        for index, column, stamp, failure in (
+            (gate, 3, 11019999999, "update cadence"),
+            (origin, 2, begin + 50000000, ""),
+            (origin, 2, begin + 50000001, "stale update"),
+        ):
+            with self.subTest(stamp=stamp), contextlib.redirect_stdout(io.StringIO()):
+                changed = rows.copy()
+                fields = changed[index].split()
+                fields[column] = str(stamp)
+                changed[index] = " ".join(fields)
+                (self.home / "aim.txt").write_text("\n".join(changed) + "\n")
+                with (
+                    self.assertRaisesRegex(ValueError, failure)
+                    if failure
+                    else contextlib.nullcontext()
+                ):
+                    check(42, self.home, self.run_dir)
+
+    def test_late_left_diagnostics(self) -> None:
+        check = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        rows = action_rows()
+        i = next(i for i, r in enumerate(rows) if r.startswith("pose "))
+        fields = rows[i].split()
+        fields[2] = str(int(fields[1]) + 60000000)
+        # Use the next generated post-check, with its own fresh dual packet.
+        post = next(
+            r
+            for r in rows
+            if r.startswith("raw ") and int(r.split()[1]) > int(fields[2])
+        )
+        (self.home / "aim.txt").write_text(
+            "\n".join([*rows[:i], " ".join(fields), post, "stopped\n"])
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(ValueError, "late pose or bracket"):
+                check(42, self.home, self.run_dir)
+            score["score"](self.run_dir, self.home)
+        for marker in (
+            "('request', 1)",
+            "('pose', 1)",
+            "('lookup', 0)",
+            "60.0",
+            "continuous raw",
+        ):
+            self.assertIn(marker, output.getvalue())
+
+    def test_bad_markers_keep_both_scores(self) -> None:
+        aim = runpy.run_path(str(self.src / "aim_score.py"))["score"]
+        (self.home / "aim.txt").write_text("\n".join(action_rows()) + "\n")
+
+        def load(path: str) -> dict[str, object]:
+            if path == "/run/aim_score.py":
+                return {"score": lambda pid: aim(pid, self.home, self.run_dir)}
+            if path == "/run/hand_score.py":
+                return {"score": lambda: score["score"](self.run_dir, self.home)}
+            return original(path)
+
+        original = runpy.run_path
+        closed = guest["score_closed"]
+        for missing, unexpected, extra in (
+            (["Graceful exit"], [], ""),
+            ([], ["IMU stream lost"], ""),
+            ([], [], "Forced termination"),
+        ):
+            output = io.StringIO()
+            with (
+                self.subTest(missing=missing, unexpected=unexpected, extra=extra),
+                patch.dict(closed.__globals__, adopted_compositor=lambda: False),
+                patch.object(runpy, "run_path", load),
+                contextlib.redirect_stdout(output),
+                self.assertRaises(SystemExit),
+            ):
+                closed(
+                    False,
+                    missing,
+                    unexpected,
+                    "Shutting down server after 20 seconds\n" + extra,
+                    42,
+                    True,
+                    self.home / "vrserver.txt",
+                )
+            self.assertIn("AIM action score True", output.getvalue())
+            self.assertIn("UNQUALIFIED scoring True lifecycle False", output.getvalue())
+
+    def test_public_lifetime(self) -> None:
+        idle = "Shutting down server after 20 seconds"
+        with contextlib.redirect_stdout(io.StringIO()):
+            lifecycle = guest["action_lifetime"]
+            self.assertTrue(lifecycle(idle, 42, False))
+            self.assertFalse(lifecycle(idle, 42, True))
+            for event in (
+                "VRMsg_StartVRCompositor from 42:",
+                "VRMsg_StartVRCompositor from 13:",
+                "Sending Quit event",
+                "Compositor exited unexpectedly",
+                "Args: -shutdown",
+                "Force-killing client",
+                "Forced termination",
+            ):
+                self.assertFalse(lifecycle(idle + "\n" + event, 42, False))
+            for clean, actions in ((False, True), (True, False)):
+                with self.assertRaises(SystemExit):
+                    guest["finish"](
+                        clean, lambda: score["score"](self.run_dir, self.home), actions
+                    )
+
+
+def action_rows(frozen: bool = False) -> list[str]:
+    """Generated closed records only; no replacement API or client."""
+    rows = ["setup 42 0 31 32 101 102"]
+    for phase in range(2, 6):
+        rates = {2: (0, 0), 3: (31.25, 0), 4: (0, -31.25), 5: (-31.25, 31.25)}[phase]
+        base = 1000 + phase * 2000
+        for pair in range(-5 if phase == 5 else 0, 16):
+            ms = base + (320 if phase == 5 else 504) + pair * 60
+            ns = ms * 1000000
+            rows.extend(
+                (f"update {phase} {pair} {ns}", f"updated {ns + 1} {ns + 200000} 0")
+            )
+            for step in range(1 if pair < 0 else 4):
+                hand = step // 2
+                t = ms + 1 + hand * 5 + (step % 2) * 2
+                stamp = t * 1000000
+                event = (t - 2) // 4 * 4 + 1
+                row = f"raw {stamp} {stamp + 100000} {t * 19200 + 3840} {event * 19200} {stamp + 200000}"
+                for role, rate in enumerate((0, *rates)):
+                    row += f" {role} {2 if role else 1} {role} 1 1 200 "
+                    row += " ".join(map(str, pose(rate * (t - base) / 1000, rate)))
+                rows.append(row)
+                if pair < 0:
+                    continue
+                if step % 2 == 0:
+                    rate = rates[hand]
+                    p = pose(0 if frozen else rate * (t + 1 - base) / 1000, rate)
+                    rows.append(f"request {hand} 32 {101 + hand} {stamp + 900000}")
+                    rows.append(
+                        f"pose {stamp + 1000000} {stamp + 1100000} 0 1 {201 + hand} 1 1 200 "
+                        + " ".join(map(str, p))
+                    )
+                else:
+                    rows.append(f"lookup {201 + hand} {stamp + 900000}")
+                    rows.append(
+                        f"origin {stamp + 1000000} {stamp + 1100000} 0 {101 + hand} {1 + hand}"
+                    )
+    return [*rows, "complete"]

@@ -33,6 +33,20 @@ static bool quitting(struct VR_IVRSystem_FnTable *vr) {
     return false;
 }
 
+static void write_pose(FILE *out, const TrackedDevicePose_t *p) {
+    for (int j = 0; j < 3; j++)
+        for (int k = 0; k < 4; k++)
+            fprintf(out, " %.9g", p->mDeviceToAbsoluteTracking.m[j][k]);
+    for (int j = 0; j < 3; j++)
+        fprintf(out, " %.9g", p->vVelocity.v[j]);
+    for (int j = 0; j < 3; j++)
+        fprintf(out, " %.9g", p->vAngularVelocity.v[j]);
+}
+
+#ifdef FRICO_PUBLIC_AIM
+#include "public_aim.h"
+#endif
+
 int main(void) {
     if (getuid() != 1000 || access("/run/pico-test", F_OK))
         return 2;
@@ -53,6 +67,10 @@ int main(void) {
     struct VR_IVRSystem_FnTable *vr = (void *)get("FnTable:IVRSystem_023", &error);
     if (!vr || error)
         goto shutdown;
+#ifdef FRICO_PUBLIC_AIM
+    if (!aim_setup(get))
+        goto shutdown;
+#endif
     result = 6; // Quit before the scheduled observation completed.
     TrackedDevicePose_t p[64];
     const ETrackingUniverseOrigin space =
@@ -108,25 +126,32 @@ int main(void) {
             fprintf(out, " | %u %d %d %d %d %d", i, cls,
                     vr->GetControllerRoleForTrackedDeviceIndex(i), p[i].bDeviceIsConnected,
                     p[i].bPoseIsValid, p[i].eTrackingResult);
-            for (int j = 0; j < 3; j++)
-                for (int k = 0; k < 4; k++)
-                    fprintf(out, " %.9g", p[i].mDeviceToAbsoluteTracking.m[j][k]);
-            for (int j = 0; j < 3; j++)
-                fprintf(out, " %.9g", p[i].vVelocity.v[j]);
-            for (int j = 0; j < 3; j++)
-                fprintf(out, " %.9g", p[i].vAngularVelocity.v[j]);
+            write_pose(out, &p[i]);
         }
         fputc('\n', out);
+#ifdef FRICO_PUBLIC_AIM
+        if (aim_step(vr, start, tick + 4800000))
+            goto shutdown;
+#endif
         usleep(10000);
     }
     result = 0;
     mark("sampling-complete");
+#ifdef FRICO_PUBLIC_AIM
+    if (quitting(vr))
+        result = 8;
+#else
     (void)quitting(vr);
+#endif
 shutdown:
     if (result == 6)
         mark("sampling-incomplete");
     if (out && hand_writer_failed(out))
         result = 7;
+#ifdef FRICO_PUBLIC_AIM
+    if (trace && hand_writer_failed(trace))
+        result = 7;
+#endif
     mark("shutdown-enter");
     stop();
     mark("shutdown-returned");

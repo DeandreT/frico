@@ -181,3 +181,6 @@ miss, retain the sleep even if the subsequent log scan observes the line.
 Without the flag the sleep always applies. The marker only controls when
 the client starts: public initialization and a connected, valid HMD/200
 must still precede the full 250 ms lead and 18 s observation.
+
+The separate [public aim arm](PUBLIC_AIM.md) adds source-restricted
+action calls to this same client and retains independent raw scoring.
