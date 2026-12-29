@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Resolve only the current PAM worker. Environment values are cross-checks."""
 
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping
 from contextlib import contextmanager
 import ctypes as c
 import os
@@ -70,7 +70,50 @@ class Login:
             self.free(out)
 
 
-def local() -> None:
+CAP_FIELDS = ("CapEff", "CapPrm", "CapAmb", "CapInh", "CapBnd")
+
+
+def capability_snapshot(phase: str, report: Callable[..., None]) -> dict[str, str]:
+    with operation("local.proc_status"):
+        lines = Path("/proc/self/status").read_bytes().splitlines()
+    fields = {}
+    for field in CAP_FIELDS:
+        key = field.encode("ascii")
+        rows = [row for row in lines if row.startswith(key + b":")]
+        value = "missing" if not rows else "malformed"
+        if len(rows) == 1:
+            match = re.fullmatch(key + rb":[ \t]+([0-9a-fA-F]{16})", rows[0])
+            if match:
+                value = match[1].decode("ascii").lower()
+        fields[field] = value
+    report("capabilities", phase, *(f"{key}={value}" for key, value in fields.items()))
+    for key, value in fields.items():
+        if value in ("missing", "malformed"):
+            raise Failure(f"local.{key}.{value}")
+    return fields
+
+
+def drop_worker_caps() -> None:
+    """Apply only an empty set to this single-threaded worker before any child."""
+    with operation("local.libcap"):
+        lib = c.CDLL("libcap.so.2", use_errno=True)
+        lib.cap_init.argtypes = []
+        lib.cap_init.restype = c.c_void_p
+        lib.cap_set_proc.argtypes = [c.c_void_p]
+        lib.cap_set_proc.restype = c.c_int
+        lib.cap_free.argtypes = [c.c_void_p]
+        lib.cap_free.restype = c.c_int
+    empty = lib.cap_init()
+    if not empty:
+        raise Failure("local.cap_init", c.get_errno())
+    try:
+        if lib.cap_set_proc(empty) != 0:
+            raise Failure("local.cap_set_proc", c.get_errno())
+    finally:
+        lib.cap_free(empty)
+
+
+def local(initial: bool, report: Callable[..., None]) -> None:
     with operation("local.uid"):
         check(os.getuid() == os.geteuid() == 1000, "local.uid")
     with operation("local.ttyname"):
@@ -80,10 +123,13 @@ def local() -> None:
             Path("/sys/class/tty/tty0/active").read_text() == "tty1\n",
             "local.foreground",
         )
-    with operation("local.proc_status"):
-        caps = Path("/proc/self/status").read_text()
-    for field in ("CapEff", "CapPrm", "CapAmb"):
-        check(re.search(rf"^{field}:\s+0+$", caps, re.MULTILINE), "local." + field)
+    caps = capability_snapshot("entry" if initial else "recheck", report)
+    # The bounding set is a ceiling, not an active grant. Never change it.
+    if initial and any(int(caps[key], 16) for key in CAP_FIELDS[:-1]):
+        drop_worker_caps()
+        caps = capability_snapshot("after-drop", report)
+    for field in CAP_FIELDS[:-1]:
+        check(int(caps[field], 16) == 0, f"local.{field}.nonzero")
     runtime = Path("/run/user/1000")
     with operation("local.runtime_lstat"):
         info = runtime.lstat()
@@ -97,9 +143,13 @@ def local() -> None:
 
 
 def validate(
-    login: Login, env: MutableMapping[str, str], original: str | None = None
+    login: Login,
+    env: MutableMapping[str, str],
+    original: str | None = None,
+    *,
+    report: Callable[..., None],
 ) -> str:
-    local()
+    local(original is None, report)
     sid = login.get("sd_pid_get_session")
     if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
         raise Failure("sd_pid_get_session")

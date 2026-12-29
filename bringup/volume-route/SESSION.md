@@ -27,7 +27,7 @@ process limit within the original observation deadline. A failure at
 Use `frico.drm-session=once` and the virtual-seat marker. Start with
 no input nodes, an empty temporary home and only loopback. Preserve
 the original seat isolation, stock device rules and service masks.
-Record `DRM1136` messages from this unit separately from compositor logs.
+Record `DRM1152` messages from this unit separately from compositor logs.
 `permission` records the account's access check only. `producer-ready`
 requires actual uinput creation, both bound identities and udev settlement.
 Keep udmabuf use unmeasured unless independently observed; neither access
@@ -61,6 +61,25 @@ unit allows 690 seconds plus 50 seconds for independent retirement. Verify
 the worker result, drained user slice and manager, empty session, input
 and X inventories, one guest-originated QMP shutdown, closed streams and
 QEMU exit zero within 900 host seconds. Stop on failure; no fallback.
+
+## Worker capabilities
+
+The stock `login` stack includes `pam_systemd.so` without an ambient
+override. On a successful registration, PAM uses the seat returned by
+logind. For a regular seated user, [systemd 257.7 defaults to
+CAP_WAKE_ALARM](https://github.com/systemd/systemd/blob/v257.7/src/login/pam_systemd.c#L813-L826).
+The user record, bounding set and [best-effort application](https://github.com/systemd/systemd/blob/v257.7/src/login/pam_systemd.c#L763-L780)
+can affect the result. Verify the process itself.
+
+After verifying UID 1000 and the foreground tty, record only the five
+16-digit capability masks from `/proc/self/status` or fixed `missing` and
+`malformed` markers. Stop on unreadable, missing, duplicate or malformed
+fields. On entry only, if effective, permitted, ambient or inheritable bits
+are set, apply an empty libcap set in the worker and record a fresh snapshot.
+[Linux clears ambient bits](https://github.com/gregkh/linux/blob/v6.12.117/security/commoncap.c#L271-L282)
+when their permitted or inheritable bits disappear. Require all four sets
+to be zero before continuing. Leave the bounding set untouched. Recheck
+without another drop before Gamescope and around each capture.
 
 ## Boot transaction
 
