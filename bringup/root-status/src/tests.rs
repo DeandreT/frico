@@ -39,6 +39,14 @@ fn session(trial: bool) {
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
         .env(
+            "FRICO_TEST_BTREADY",
+            cfg!(all(
+                feature = "bluetooth-probe",
+                not(feature = "display-test")
+            ))
+            .to_string(),
+        )
+        .env(
             "FRICO_TEST_PRESENT2",
             cfg!(all(feature = "present-poll", not(feature = "display-test"))).to_string(),
         )
@@ -237,6 +245,8 @@ fn session(trial: bool) {
         },
         aborts::tests::fixture,
         xcpu::tests::fixture,
+        #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))]
+        || "110?1".into(),
         #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
         pico_init::tests::paired,
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]

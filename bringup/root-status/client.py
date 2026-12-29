@@ -89,7 +89,7 @@ def _query(
     absolute_reply = (
         kind in (b"PSI", b"PSI2", b"XCPU")
         or (strict and kind in (b"VOLUME", b"POWER"))
-        or kind in (b"PRESENT", b"PRESENT2", b"PICOINIT")
+        or kind in (b"PRESENT", b"PRESENT2", b"PICOINIT", b"BTREADY")
         or kind in (b"TRACKING2", b"TRACKING3", b"STOCK", b"STOCK2")
     )
     deadline = time.monotonic() + timeout
@@ -370,6 +370,11 @@ def display(fd: int, timeout: float = 30) -> dict[str, object]:
 def _startup(data: str) -> dict[str, object]:
     _require_observations()
     return observations.startup(data)
+
+
+def bluetooth(fd: int) -> "observations.Bluetooth":
+    _require_observations()
+    return observations.bluetooth(_query(fd, 8, False, b"BTREADY", strict=True))
 
 
 def startup(fd: int, timeout: float = 4.5) -> dict[str, object]:
@@ -1100,21 +1105,15 @@ if __name__ == "__main__":
     reboot_mode = parser.add_mutually_exclusive_group()
     reboot_mode.add_argument("--reboot", action="store_true")
     reboot_mode.add_argument("--reboot-bootloader", action="store_true")
-    parser.add_argument("--login", action="store_true")
-    parser.add_argument("--display", action="store_true")
-    parser.add_argument("--sharp-panel", action="store_true")
-    parser.add_argument("--sharp-order", action="store_true")
+    for flag in ("login", "display", "sharp-panel", "sharp-order"):
+        parser.add_argument(f"--{flag}", action="store_true")
     parser.add_argument(
         "--startup",
         action="store_true",
         help="include early VR and Steam evidence with --display",
     )
-    parser.add_argument("--power", action="store_true")
-    parser.add_argument("--services", action="store_true")
-    parser.add_argument("--steamvr", action="store_true")
-    parser.add_argument("--platform", action="store_true")
-    parser.add_argument("--aborts", action="store_true")
-    parser.add_argument("--persistence", action="store_true")
+    for flag in ("power", "services", "steamvr", "platform", "aborts", "persistence"):
+        parser.add_argument(f"--{flag}", action="store_true")
     parser.add_argument(
         "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
     )
