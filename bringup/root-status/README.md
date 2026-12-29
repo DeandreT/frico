@@ -304,6 +304,35 @@ bootloader separately: Linux cannot guarantee PMIC persistence or how
 the bootloader will handle the restart. This request does not restore
 the boot partition.
 
+## Passive Bluetooth readiness
+
+Only a temporary diagnostic built with `--features bluetooth-probe` and
+running with bootloader return enabled accepts `FRICO_OS_BTREADY <id>`.
+The feature is off by default and excluded from `display-test`. On a
+matching connection, `client.bluetooth(fd)` sends one strict request
+(eight seconds, no retries). Like other trial observations this clears
+any pending return challenge. No transfer schedule requests it.
+
+`FRICO_BTREADY_V1 <id> <five bits>` uses `1`, `0`, `?` for true, false,
+unknown (Python `None`), in order:
+
+- `registered`: the fixed local HCI controller directory exists in sysfs.
+  A missing class or dangling link is unknown.
+- `bluez_owned`: the system bus reports an existing BlueZ name owner.
+- `powered`: `Adapter1.Powered` at the fixed local adapter path, queried
+  only after positive registration and ownership checks.
+- `soft_blocked`, `hard_blocked`: independent rfkill flags. Only a single
+  Bluetooth switch directly under that controller qualifies. Missing,
+  ambiguous or incomplete classification leaves both unknown.
+
+Both bus calls run as the ordinary Frame account with activation and
+interactive authorization disabled. There is no privileged fallback.
+Failure, denial or timeout gives unknown for the affected read. Success
+does not establish graphical session permissions or pairing capability.
+These sequential checks can race state changes. They do not establish
+firmware health, radio traffic or accessory operation. The probe never
+lists peers, reads pairing stores, scans, or changes adapter state.
+
 ## Battery and fan snapshot
 
 On a matching image, `client.power(fd, timeout=10)` sends one

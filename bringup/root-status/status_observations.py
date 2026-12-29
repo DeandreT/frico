@@ -9,6 +9,33 @@ if TYPE_CHECKING:
     from client import Tracking
 
 
+class Bluetooth(TypedDict):
+    registered: bool | None
+    bluez_owned: bool | None
+    powered: bool | None
+    soft_blocked: bool | None
+    hard_blocked: bool | None
+
+
+def bluetooth(data: str) -> Bluetooth:
+    if (
+        not re.fullmatch(r"[01?]{5}", data)
+        or (data[2] != "?" and data[:2] != "11")
+        or (data[0] != "1" and data[3:] != "??")
+    ):
+        raise ValueError("invalid BTREADY observation")
+    registered, owned, powered, soft, hard = (
+        {"1": True, "0": False, "?": None}[c] for c in data
+    )
+    return Bluetooth(
+        registered=registered,
+        bluez_owned=owned,
+        powered=powered,
+        soft_blocked=soft,
+        hard_blocked=hard,
+    )
+
+
 class ExtensionList(TypedDict):
     state: str
     bytes: int

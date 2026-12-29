@@ -29,6 +29,7 @@ def exercise_pty(trial: bool) -> None:
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
     if not trial:
+        os.write(0, b"FRICO_OS_BTREADY aaaaaaaaaaaaaaaa\n")
         os.write(0, b"FRICO_OS_PRESENT2 aaaaaaaaaaaaaaaa\n")
         os.write(0, b"FRICO_OS_PICOINIT aaaaaaaaaaaaaaaa\n")
         assert client.status_once(0) == "degraded"
@@ -270,6 +271,18 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_BTREADY") == "true":
+        arm(a)
+        assert client.bluetooth(fd) == {
+            "registered": True,
+            "bluez_owned": True,
+            "powered": False,
+            "soft_blocked": None,
+            "hard_blocked": True,
+        }
+        os.write(fd, request)
+    else:
+        os.write(fd, b"FRICO_OS_BTREADY aaaaaaaaaaaaaaaa\n")
     if os.environ.get("FRICO_TEST_PICOINIT") == "true":
         arm(a)
         init = client.pico_init(fd)
@@ -358,6 +371,16 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_bluetooth(self) -> None:
+        decode = client.observations.bluetooth
+        self.assertEqual(list(decode("?????").values()), [None] * 5)
+        self.assertEqual(
+            list(decode("10?1?").values()), [True, False, None, True, None]
+        )
+        for bad in ("", "00000", "10?00 ", "111000", "1110x", "?1?00", "1?100"):
+            with self.assertRaises(ValueError):
+                decode(bad)
+
     def test_volume_metadata(self) -> None:
         with patch.object(client, "_query", return_value="same missing 0") as query:
             self.assertEqual(

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Reuse the root loader's serial function after systemd execs.
 mod aborts;
+#[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))]
+mod bluetooth;
 #[cfg(feature = "display-test")]
 mod direct;
 mod display;
@@ -219,6 +221,8 @@ fn serve(
     platform: fn() -> String,
     aborts: fn() -> String,
     xcpu: fn() -> String,
+    #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))] bluetooth: fn()
+        -> String,
     #[cfg(all(feature = "pico-init", not(feature = "display-test")))] pico_init: fn() -> String,
     #[cfg(all(feature = "present-summary", not(feature = "display-test")))] present: fn() -> String,
     #[cfg(all(feature = "present-poll", not(feature = "display-test")))] present_poll: fn()
@@ -256,6 +260,11 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))]
+                    "FRICO_OS_BTREADY" if allow_bootloader => {
+                        pending = None;
+                        writeln!(tty, "FRICO_BTREADY_V1 {id} {}", bluetooth())?;
+                    }
                     #[cfg(all(feature = "return-diagnostic", not(feature = "display-test")))]
                     "FRICO_OS_LATE" if allow_bootloader => {
                         pending = None;
@@ -527,6 +536,8 @@ fn main() -> io::Result<()> {
         platform::snapshot,
         aborts::snapshot,
         xcpu::snapshot,
+        #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))]
+        bluetooth::snapshot,
         #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
         pico_init::snapshot,
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
