@@ -5,13 +5,15 @@ set -euo pipefail
 frame=$(realpath "${1:?Frame root}")
 board=$(realpath "${2:?board target overlay}")
 layer=$(realpath "${3:?staged power overlay}")
+here=$(dirname "$(realpath "$0")")
+python3 -IB "$here/test_powerkey.py" "$layer/usr/libexec/pico4/powerkey"
 box=$(mktemp -d)
 trap 'rm -rf -- "$box"' EXIT
 cd "$box"
 mkdir -p usr/{bin,libexec/pico4} sys/class/power_supply/battery sys/firmware/devicetree/base run
 cp -a "$layer/." .
 cp "$board/usr/bin/pico4-fan" usr/bin/
-cp "$board"/usr/libexec/pico4/{powerkey,status-led} usr/libexec/pico4/
+cp "$board"/usr/libexec/pico4/status-led usr/libexec/pico4/
 for name in fan battery-guard powerkey status-led; do
     svc=pico4-$name.service
     unit=usr/lib/systemd/system/$svc
