@@ -254,6 +254,11 @@ For [passive interface progress](../root-status/psi.md#optional-interface-progre
 on a matching temporary kit, `--interface-progress` replaces the existing
 `--psi` query without changing the startup schedule.
 
+For a separate guarded installed build, `--present-summary` with
+`--installed-trial --display` reads [presentation claims](../root-status/README.md#optional-presentation-summary)
+once after the observation window. It requires the matching responder
+and host kit and does not enable the producer or request persistence.
+
 For [per-hand optical evidence](../root-status/README.md#controller-tracking-detail),
 add `--tracking-detail` to either of the following modes with the matching
 `tracking-detail` build. This changes only the request in the tracking slot.

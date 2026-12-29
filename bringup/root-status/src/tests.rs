@@ -39,6 +39,14 @@ fn session(trial: bool) {
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
         .env(
+            "FRICO_TEST_PRESENT",
+            cfg!(all(
+                feature = "present-summary",
+                not(feature = "display-test")
+            ))
+            .to_string(),
+        )
+        .env(
             "FRICO_TEST_DETAIL",
             cfg!(all(
                 feature = "tracking-detail",
@@ -223,6 +231,8 @@ fn session(trial: bool) {
         },
         aborts::tests::fixture,
         xcpu::tests::fixture,
+        #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
+        present::tests::paired,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::controls::paired,
     );

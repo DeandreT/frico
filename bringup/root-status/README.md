@@ -599,6 +599,43 @@ caller-supplied unit, command, filename or user is accepted. Probes return
 only selected states, exit codes and flags. They omit logs, account and
 device identifiers, network addresses, profiles and raw audio listings.
 
+## Optional presentation summary
+
+Only for a separate temporary installed diagnostic, build the normal
+responder with `present-summary` and keep the existing guarded
+`--allow-bootloader` service. Stage the matching `client.py`,
+`status_observations.py` and `transfer.py`. Add `--present-summary` to
+`--installed-trial --display`. It makes one strict one-second request
+after the display window and other terminal probes. The existing tracking
+and PSI2 slots retain their deadlines. No persistence request is implied.
+This option does not install the layer or prepare its storage.
+
+`FRICO_OS_PRESENT <id>` cancels any pending challenge. The reply
+`FRICO_PRESENT_V1 <id> <first> <replacement>` describes the two claims
+in the [v1 producer contract](https://github.com/DeandreT/frico/blob/c931a59969d53d60d8a2ed6e29d50ce46cb791c8/xr/driver/tests/present/README.md).
+Claim order cannot identify a service invocation, process or restart.
+The reader checks the UID 1000 private tmpfs directory (0700) under
+`/run`, pins each single-link regular slot (0600, same owner, eight
+little-endian bytes), compares two bounded reads and rechecks identity
+and metadata. Read after the attempts stop. A stable pair cannot prove
+the producer finished or prevent a subsequent change.
+
+Missing, invalid, unstable and unknown results carry no phase evidence.
+`phase-race` suppresses both phases. `truncated` means the observation
+budget closed; otherwise completion is unknown. Each `observed` claim
+lists only classifications seen through the first unsuccessful wait
+inclusive and later, with the first failure's policy if available.
+Missing flags imply no conclusion. `rt` means FIFO/RR. `run8` and
+`run64` concern consecutive equal counter reads, `cpu` suffixes denote
+caller CPU milliseconds, and only `rt50` and `rt90` join those CPU
+thresholds with RT at a sample. `next` refers to the next same-chain
+read following a wait. A timeout can include a poll. Neither aggregate
+activity nor a long run proves a watchdog crossing or its cause.
+
+The user-owned hints never control a return or its verdict. Even two
+unavailable slots allow the independent fresh challenge. Transport or
+framing failures retain the existing strict failure handling.
+
 ## Controller tracking detail
 
 Stage `status_observations.py` beside `client.py` for display, startup and

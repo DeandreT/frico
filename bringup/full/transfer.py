@@ -513,7 +513,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
     )
+    parser.add_argument(
+        "--present-summary",
+        action="store_true",
+        help="read two optional claim-order hints after installed display observations",
+    )
     args = parser.parse_args(argv)
+    if args.present_summary and (
+        not args.installed_trial
+        or not args.display
+        or not callable(getattr(client, "present_summary", None))
+        or not callable(
+            getattr(getattr(client, "observations", None), "present_summary", None)
+        )
+    ):
+        parser.error(
+            "--present-summary requires --installed-trial --display and the matching kit"
+        )
     if args.psi and (not args.startup or not callable(getattr(client, "psi", None))):
         parser.error("--psi requires --startup and the matching client")
     if args.interface_progress and (
@@ -1075,6 +1091,11 @@ def main(argv: list[str] | None = None) -> int:
                     stage = "installed trial endpoint"
                     assert check is not None
                     check()
+                    if args.present_summary:
+                        stage = "present-summary"
+                        summary = client.present_summary(fd)
+                        check()
+                        print(stage, json.dumps(summary), flush=True)
                     if args.persistence:
                         stage = "persistence"
                         assert callable(persistence)

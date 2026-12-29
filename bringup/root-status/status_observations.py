@@ -3,10 +3,104 @@
 
 from collections.abc import Callable
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 if TYPE_CHECKING:
     from client import Tracking
+
+
+class PresentSlot(TypedDict):
+    state: str
+    budget: str
+    first_failure_policy: str
+    through_failure: list[str] | None
+    later: list[str] | None
+
+
+class PresentSummary(TypedDict):
+    order: Literal["claim-only"]
+    first: PresentSlot
+    replacement: PresentSlot
+
+
+_PRESENT = (
+    "ok",
+    "timeout",
+    "error",
+    "base",
+    "advanced",
+    "equal",
+    "unavailable",
+    "decreased",
+    "run8",
+    "run64",
+    "cpu1",
+    "cpu10",
+    "cpu50",
+    "cpu90",
+    "rt",
+    "other",
+    "policyunknown",
+    "cpuunknown",
+    "rt50",
+    "rt90",
+    "nextadvanced",
+    "nextequal",
+    "nextunknown",
+)
+
+
+def _phase(text: str) -> list[str] | None:
+    if text == "unknown":
+        return None
+    flags = text.split("-")
+    if flags != [name for name in _PRESENT if name in flags]:
+        raise ValueError("invalid presentation classifications")
+    return flags
+
+
+def _slot(text: str) -> PresentSlot:
+    state, *parts = text.split("/")
+    result: PresentSlot = {
+        "state": state,
+        "budget": "unknown",
+        "first_failure_policy": "unknown",
+        "through_failure": None,
+        "later": None,
+    }
+    if not parts and state in ("missing", "invalid", "unstable", "unknown"):
+        return result
+    budget, *fields = parts
+    if budget not in ("truncated", "unknown"):
+        raise ValueError("invalid presentation budget")
+    result["budget"] = budget
+    if not fields and state in ("phase-race", "unknown"):
+        return result
+    policy, before, after = fields
+    first, later = _phase(before), _phase(after)
+    if state != "observed" or not first:
+        raise ValueError("invalid presentation claim")
+    failures = {"timeout", "error"}.intersection(first)
+    if policy == "none":
+        if failures or later:
+            raise ValueError("unexpected presentation phase")
+    elif (
+        policy not in ("rt", "other", "unknown")
+        or len(failures) != 1
+        or ("policyunknown" if policy == "unknown" else policy) not in first
+    ):
+        raise ValueError("invalid first wait failure")
+    result.update(first_failure_policy=policy, through_failure=first, later=later)
+    return result
+
+
+def present_summary(text: str) -> PresentSummary:
+    first, replacement = text.split(" ")
+    return {
+        "order": "claim-only",
+        "first": _slot(first),
+        "replacement": _slot(replacement),
+    }
 
 
 INTERFACE_TOTALS = (

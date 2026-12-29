@@ -18,7 +18,7 @@ from test_root_acm import RootAcmFixture
 import transfer
 
 
-class InstalledTrialTests(RootAcmFixture):
+class InstalledTrialFixture(RootAcmFixture):
     def setUp(self) -> None:
         super().setUp()
         (self.device / "devnum").write_text("17\n")
@@ -27,31 +27,6 @@ class InstalledTrialTests(RootAcmFixture):
         self.errors = self.enterContext(redirect_stderr(io.StringIO()))
         for target, name in ((transfer, "_upload"), (transfer.feed, "feed")):
             self.enterContext(patch.object(target, name, side_effect=AssertionError))
-
-    def test_invalid_options_before_open(self) -> None:
-        with patch.object(transfer, "_installed") as attach:
-            for extra in (
-                ["stream"],
-                ["stream", "pin"],
-                ["--feed-only"],
-                ["--direct"],
-                ["--capture-ufs", "unused"],
-                ["--wait"],
-                ["--wait-root", "7201"],
-            ):
-                with self.subTest(extra=extra), self.assertRaises(SystemExit) as error:
-                    transfer.main(["1-3", "--installed-trial", *extra])
-                self.assertEqual(error.exception.code, 2)
-            attach.assert_not_called()
-
-    def test_stale_root_and_decoy_rejected(self) -> None:
-        with patch.object(root_acm, "open_root") as opened:
-            self.assertEqual(transfer.main(self.args), 1)
-            self.assertIn("arm before", self.errors.getvalue())
-            (self.device / "product").write_text("Frico Phoenix bootloader trial\n")
-            self.assertEqual(transfer.main(self.args), 1)
-            self.assertIn("single-function", self.errors.getvalue())
-            opened.assert_not_called()
 
     def attach(self, peer: Callable[[bytes], None], *options: str) -> int:
         self.link.unlink()
@@ -90,6 +65,33 @@ class InstalledTrialTests(RootAcmFixture):
 
     def status(self, token: bytes) -> None:
         self.reply(b"FRICO_OS_V1 " + token + b" pid1=systemd state=running")
+
+
+class InstalledTrialTests(InstalledTrialFixture):
+    def test_invalid_options_before_open(self) -> None:
+        with patch.object(transfer, "_installed") as attach:
+            for extra in (
+                ["stream"],
+                ["stream", "pin"],
+                ["--feed-only"],
+                ["--direct"],
+                ["--capture-ufs", "unused"],
+                ["--wait"],
+                ["--wait-root", "7201"],
+            ):
+                with self.subTest(extra=extra), self.assertRaises(SystemExit) as error:
+                    transfer.main(["1-3", "--installed-trial", *extra])
+                self.assertEqual(error.exception.code, 2)
+            attach.assert_not_called()
+
+    def test_stale_root_and_decoy_rejected(self) -> None:
+        with patch.object(root_acm, "open_root") as opened:
+            self.assertEqual(transfer.main(self.args), 1)
+            self.assertIn("arm before", self.errors.getvalue())
+            (self.device / "product").write_text("Frico Phoenix bootloader trial\n")
+            self.assertEqual(transfer.main(self.args), 1)
+            self.assertIn("single-function", self.errors.getvalue())
+            opened.assert_not_called()
 
     def test_status_only(self) -> None:
         self.assertEqual(self.attach(self.status), 0)

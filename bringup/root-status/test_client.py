@@ -252,6 +252,15 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_PRESENT") == "true":
+        arm(a)
+        claims = client.present_summary(fd)
+        assert claims["order"] == "claim-only"
+        assert claims["first"]["through_failure"] == ["timeout", "rt"]
+        assert claims["replacement"]["state"] == "missing"
+        os.write(fd, request)
+    else:
+        os.write(fd, b"FRICO_OS_PRESENT aaaaaaaaaaaaaaaa\n")
     if os.environ.get("FRICO_TEST_PSI2") == "1":
         arm(a)
         pressure, interface = client.psi2(fd)
