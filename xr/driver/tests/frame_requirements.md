@@ -19,7 +19,8 @@ echo "1ccad364c9dee0bcdb5d3a0bd5eb99858293880e07053abfbfc0181a587a0ce4  $sdk/ope
 ln -s /usr/include/vulkan /usr/include/vk_video "$sdk/"
 flags=(-std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -O2 -isystem "$sdk")
 clang++ "${flags[@]}" "$tests/frame_requirements_control.cpp" -o "$work/control"
-"$work/control"
+"$work/control" >"$work/generated"
+python3 -B "$tests/test_frame_requirements.py" "$work/generated"
 (cd "$tests" && python3 -B -m unittest test_frame_requirements)
 zig c++ -target aarch64-linux-gnu.2.39 -nostdlib++ "${flags[@]}" \
     "$tests/frame_requirements.cpp" -ldl -o "$work/vrreq"
@@ -43,9 +44,14 @@ Only startup exit 0 with a matching compositor startup log and live original
 pair permits dispatch. The guest checks the server's mapped driver and the
 client checks its executable, loader and `vrclient.so`. Require the original
 server and compositor again after client exit, one compositor launch and
-both connect successes in the matching fresh client log. A startup request
-alone does not prove another launch. Missing logs or identity evidence leave
-attribution unqualified. Sampling cannot exclude every intervening change.
+both connect successes in the matching fresh client log. `REQ-CLIENT
+connections` lists success messages in observed order. `none` means the
+matched log contains no such message; `unknown` means the log was unavailable
+or could not be attributed. Read the server's client-specific startup request
+count and `REQ-PAIR detached` independently, including after a timeout.
+A request alone cannot prove another launch. A logged connection can survive
+in the evidence after the compositor exits. Missing logs or identity evidence
+leave attribution unqualified. Sampling cannot exclude every intervening change.
 
 `REQ` carries guest monotonic nanoseconds, operation, value, device ordinal
 and sequence. Zero denotes the instance. For the interface return, value

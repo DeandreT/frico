@@ -17,15 +17,35 @@ def messages(logs: Path, name: str, pid: str) -> list[str]:
         raise ValueError("Incomplete log")
     rows = [line.partition(" - ")[2] for line in data.decode().splitlines()]
     headers = [i for i, row in enumerate(rows) if " startup with PID=" in row]
-    if len(headers) != 1 or f" startup with PID={pid}, " not in rows[headers[0]]:
+    if len(headers) != 1 or not re.fullmatch(
+        rf"\w+ [\d.]+ startup with PID={re.escape(pid)}, .+", rows[headers[0]]
+    ):
         raise ValueError("Unmatched process")
     return rows[headers[0] + 1 :]
 
 
-def connected(rows: list[str]) -> bool:
-    server = "Received success response from vrserver connect"
-    compositor = "Received success response from vrcompositor connect"
-    return [row for row in rows if row in (server, compositor)] == [server, compositor]
+def connection_evidence(logs: Path, pid: int, server: str) -> bool:
+    # The server may already be gone. Neither log depends on the other.
+    labels = {
+        "Received success response from vrserver connect": "vrserver",
+        "Received success response from vrcompositor connect": "vrcompositor",
+    }
+    try:
+        client = messages(logs, "vrclient_vrreq", str(pid))
+        order = [labels[row] for row in client if row in labels]
+        print("REQ-CLIENT connections", " ".join(order) or "none")
+    except (OSError, ValueError):
+        order = []
+        print("REQ-CLIENT connections unknown")
+    try:
+        rows = messages(logs, "vrserver", server)
+    except (OSError, ValueError):
+        print("REQ-CLIENT startup-requests unknown")
+        return False
+    requests = sum(f"VRMsg_StartVRCompositor from {pid}:" in row for row in rows)
+    print("REQ-CLIENT startup-requests", requests)
+    launches = sum(row.startswith("Starting vrcompositor process: ") for row in rows)
+    return order == ["vrserver", "vrcompositor"] and launches == 1
 
 
 def driver_mapped(server: str) -> bool:
@@ -62,30 +82,36 @@ def observe(
     child = subprocess.Popen(
         [executable], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
+    timed_out = False
     try:
         child.wait(timeout=max(0, 14 - (time.monotonic_ns() - begin) / 1e9))
     except subprocess.TimeoutExpired:
+        timed_out = True
         print("REQ-TIMEOUT", time.monotonic_ns())
         child.kill()
-        child.wait(timeout=max(0, 15 - (time.monotonic_ns() - begin) / 1e9))
-    print("REQ-EXIT", time.monotonic_ns(), child.returncode)
-    live = snapshot(original, "detached")
-    launches = messages(logs, "vrserver", server)
-    requests = sum(
-        f"VRMsg_StartVRCompositor from {child.pid}:" in row for row in launches
-    )
-    print("REQ-CLIENT startup-requests", requests)
-    client = messages(logs, "vrclient_vrreq", str(child.pid))
+        try:
+            child.wait(timeout=max(0, 15 - (time.monotonic_ns() - begin) / 1e9))
+        except subprocess.TimeoutExpired:
+            print("REQ-UNAVAILABLE reap")
+    live = False
+    if child.returncode is not None:
+        print("REQ-EXIT", time.monotonic_ns(), child.returncode)
+        try:
+            live = snapshot(original, "detached")
+            print("REQ-PAIR detached", "live" if live else "unmatched")
+        except OSError:
+            print("REQ-PAIR detached unknown")
+    else:
+        print("REQ-PAIR detached unknown")
+    connected = connection_evidence(logs, child.pid, server)
     if (
-        live
+        connected
+        and live
+        and not timed_out
+        and child.returncode == 0
         and driver_mapped(server)
-        and connected(client)
-        and sum(row.startswith("Starting vrcompositor process: ") for row in launches)
-        == 1
     ):
         print("REQ-MATCH original")
-    else:
-        print("REQ-UNAVAILABLE connection")
 
 
 def report(lines: list[bytes]) -> bool:
@@ -106,8 +132,28 @@ def report(lines: list[bytes]) -> bool:
         times = [int(s[1]) for s in events]
         (eligible,) = [int(s[3]) for s in events if s[2] == b"eligible"]
         lists = [int(s[4]) for s in events if s[2] == b"required"]
+        (count,) = [int(s[4]) for s in events if s[2] == b"count-return"]
+        devices = [(int(s[4]), int(s[3])) for s in events if s[2] == b"api"]
+        milestones = [
+            (b"init-return", 0, 0),
+            (b"IVRCompositor_028-return", 0, 1),
+            (b"create-return", 0, 0),
+            (b"count-return", 0, count),
+            (b"enumerate-return", 0, count),
+            (b"lavapipe-mapped", 1, 0),
+            (b"destroy-return", 0, 0),
+        ]
+        keys = {name for name, _, _ in milestones}
+        (requests,) = [s for s in rows if s.startswith(b"REQ-CLIENT startup-requests ")]
         matched = (
             window[2] == b"0"
+            and 0 < count <= 64
+            and [i for i, _ in devices] == list(range(1, count + 1))
+            and [i for i, api in devices if api >= 0x00401000] == lists[1:]
+            and [(s[2], int(s[3]), int(s[4])) for s in events if s[2] in keys]
+            == milestones
+            and [(int(s[3]), int(s[4])) for s in events if s[2] == b"advertised-return"]
+            == [(0, i) for i in lists[1:]]
             and eligible > 0
             and lists[0] == 0
             and len(lists) == eligible + 1
@@ -115,13 +161,16 @@ def report(lines: list[bytes]) -> bool:
             and [int(s[4]) for s in events if s[2] == b"unadvertised-count"]
             == lists[1:]
             and all(len(s) == 6 and int(s[5]) == n for n, s in enumerate(events, 1))
-            and [s[2:5] for s in events if s[2] == b"IVRCompositor_028-return"]
-            == [[b"IVRCompositor_028-return", b"0", b"1"]]
             and int(start[-1]) <= int(launch[1])
             and int(window[1]) <= int(launch[1]) <= times[0]
             and times == sorted(times)
             and times[-1] <= int(exit_[1]) <= int(window[1]) + 14_000_000_000
             and exit_[2] == b"0"
+            and requests.removeprefix(b"REQ-CLIENT startup-requests ").isdigit()
+            and [s for s in rows if s.startswith(b"REQ-CLIENT connections ")]
+            == [b"REQ-CLIENT connections vrserver vrcompositor"]
+            and [s for s in rows if s.startswith(b"REQ-PAIR ")]
+            == [b"REQ-PAIR detached live"]
             and rows.count(b"REQ-MATCH original") == 1
             and not any(
                 s.startswith((b"REQ-TIMEOUT", b"REQ-UNAVAILABLE")) for s in rows
