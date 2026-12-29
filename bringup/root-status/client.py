@@ -83,8 +83,13 @@ def _query(
                     or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
-            if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
+                if kind == b"PSI":
+                    now = time.monotonic()
+            left = min(deadline, retry) - now
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
                 continue
+            if kind == b"PSI" and time.monotonic() >= deadline:
+                break
             data = os.read(fd, 512)
             if not data:
                 raise OSError("Phoenix disconnected")
@@ -124,6 +129,8 @@ def _query(
                             if before_return is not None:
                                 before_return()
                             _send(fd, command + token + b"\n", deadline)
+                        if kind == b"PSI" and time.monotonic() >= deadline:
+                            raise TimeoutError("late PSI reply")
                         return str(value, "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
@@ -233,6 +240,26 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     for key, bit in zip(flags.split(), bits, strict=True):
         out[key] = {"0": False, "1": True, "?": None}[bit]
     return out
+
+
+PSI_SECONDS = 0.5
+PSI_TOTALS = ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")
+
+
+def psi(fd: int) -> dict[str, int] | None:
+    data = _query(fd, PSI_SECONDS, False, b"PSI", strict=True)
+    if data == "unavailable":
+        return None
+    words = data.split(" ")
+    if len(words) != 7 or not all(
+        re.fullmatch(r"0|[1-9][0-9]{0,19}", w) for w in words
+    ):
+        raise ValueError("invalid PSI fields")
+    values = list(map(int, words))
+    start, end, _, mem, mem_full, io, io_full = values
+    if max(values) >= 2**64 or end < start or mem_full > mem or io_full > io:
+        raise ValueError("inconsistent PSI snapshot")
+    return dict(zip(("start_us", "end_us", *PSI_TOTALS), values, strict=True))
 
 
 def power(

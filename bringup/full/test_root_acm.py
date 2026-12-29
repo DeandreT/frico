@@ -211,7 +211,13 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_startup2_and_final_volume_share_schedule(self) -> None:
         self.schedule(volume=True, paired=True)
 
-    def schedule(self, volume: bool, paired: bool = False) -> None:
+    def test_psi_uses_only_remaining_slot_time(self) -> None:
+        self.schedule(volume=True, paired=True, psi=True)
+
+    def test_psi_with_legacy_startup(self) -> None:
+        self.schedule(volume=False, psi=True)
+
+    def schedule(self, volume: bool, paired: bool = False, psi: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--display",
@@ -228,6 +234,7 @@ class EarlyPlatformTests(RootAcmFixture):
             "--sharp-panel",
             "--aborts",
             *(["--volume-metadata"] if volume else []),
+            *(["--psi"] if psi else []),
             "--return-on-unavailable",
             "--reboot-bootloader",
         )
@@ -299,6 +306,14 @@ class EarlyPlatformTests(RootAcmFixture):
                             b"virt virt virt virt unavailable ? ? ? ? ? ?",
                             7,
                         )
+                    if psi and (sample, slot) != (9, 2):
+                        stamp = int(now[0] * 1_000_000)
+                        payload = f"{stamp} {stamp + 30} {stamp // 2} 8 3 7 0".encode()
+                        answer(
+                            b"PSI",
+                            b"unavailable" if (sample, slot) == (10, 3) else payload,
+                            0.25,
+                        )
             answer(b"STEAMVR", b"boot-tail ???????")
             answer(b"PLATFORM", b"virt virt virt virt limited 512 0 0 ? ? ?")
             answer(b"PANEL", b"1 2 0 empty ? ? ? ?")
@@ -350,6 +365,19 @@ class EarlyPlatformTests(RootAcmFixture):
                 else:
                     self.assertNotIn("named_shm", report)
         self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
+        pressure = dict(s.split(" ", 2)[1:] for s in lines if s.startswith("psi "))
+        if psi:
+            self.assertEqual(len(pressure), 60)
+            self.assertEqual(pressure["9.2"], "skipped_budget")
+            self.assertNotIn("9.3", pressure)
+            self.assertIsNone(json.loads(pressure["9.4"])["delta_us"])
+            self.assertEqual(pressure["10.3"], "unavailable")
+            self.assertIsNone(json.loads(pressure["10.4"])["delta_us"])
+            self.assertEqual(
+                json.loads(pressure["1.2"])["delta_us"]["cpu_some"], 2_500_000
+            )
+        else:
+            self.assertFalse(pressure)
         self.assertEqual(
             sum(s.startswith("volume-metadata ") for s in lines), int(volume)
         )
