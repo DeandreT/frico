@@ -3,7 +3,7 @@
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -12,6 +12,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from unittest.mock import patch
@@ -110,6 +111,131 @@ class TransferCliTests(unittest.TestCase):
         for name in ("--steamvr", "--platform", "--vkd3d", "--audio", "--hands"):
             self.assertIn(name, result.stdout)
         self.assertNotIn("--pair", result.stdout)
+
+
+class ObservationDeadlines(RootAcmFixture):
+    def test_detach_observation(self) -> None:
+        for replaced in (False, True):
+            for wake, observed in ((0, 0), (29, 29.999), (29, 30), (29, 31), (31, 31)):
+                with self.subTest(replaced=replaced, wake=wake, observed=observed):
+                    self.detach(replaced, wake, observed)
+
+    def detach(self, replaced: bool, wake: float, observed: float) -> None:
+        original = termios.tcgetattr(self.slave)
+        initial = self.link.stat()
+        other = self.root.stat()
+        now = 0.0
+        calls = 0
+
+        def lookup() -> os.stat_result:
+            nonlocal calls, now
+            calls += 1
+            if calls == 1 or (wake and calls == 2):
+                return initial
+            now = observed
+            if replaced:
+                return other
+            raise FileNotFoundError
+
+        def pause(seconds: float) -> None:
+            nonlocal now
+            self.assertEqual(seconds, 0.05)
+            now = wake
+
+        with (
+            patch.object(Path, "stat", side_effect=lookup),
+            patch.object(transfer, "time") as clock,
+            patch.object(
+                client, "reboot_bootloader", return_value="running"
+            ) as request,
+        ):
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = pause
+            if observed < 30:
+                self.assertEqual(transfer._return(self.slave, "1-3"), "running")
+            else:
+                with self.assertRaisesRegex(
+                    TimeoutError,
+                    "request written; late observation; return unconfirmed",
+                ):
+                    transfer._return(self.slave, "1-3")
+            request.assert_called_once_with(self.slave)
+            self.assertEqual(clock.sleep.call_count, int(bool(wake)))
+        self.assertEqual(termios.tcgetattr(self.slave), original)
+
+    def test_pending_output_still_stops_after_two_seconds(self) -> None:
+        original = termios.tcgetattr(self.slave)
+        with (
+            patch.object(transfer, "time") as clock,
+            patch.object(transfer.fcntl, "ioctl") as drain,
+            patch.object(
+                client, "reboot_bootloader", return_value="running"
+            ) as request,
+        ):
+            clock.monotonic.side_effect = [0, 0, 2]
+            with self.assertRaisesRegex(TimeoutError, "output did not drain"):
+                transfer._return(self.slave, "1-3")
+            request.assert_called_once_with(self.slave)
+            self.assertEqual(drain.call_count, 2)
+        self.assertEqual(termios.tcgetattr(self.slave), original)
+
+    def test_strict_passive_replies(self) -> None:
+        (self.device / "devnum").write_text("17\n")
+        for kind, budget in ((b"VOLUME", 8), (b"POWER", 10)):
+            for arrival in (0, budget - 0.001, budget, budget + 1):
+                with self.subTest(kind=kind, arrival=arrival):
+                    self.passive(kind, budget, arrival)
+
+    def passive(self, kind: bytes, budget: int, arrival: float) -> None:
+        now = 0.0
+        duration = 4 if arrival else 0
+        payload = b"same 2 1" if kind == b"VOLUME" else b"80 charging 310 ? ? 001"
+        args = ["1-3", "--installed-trial", "--reboot-bootloader"]
+        args.append("--volume-metadata" if kind == b"VOLUME" else "--power")
+
+        def send(fd: int, data: bytes, deadline: float) -> None:
+            nonlocal now
+            self.assertEqual(deadline, budget)
+            self.assertEqual(data, b"\nFRICO_OS_" + kind + b" aaaaaaaaaaaaaaaa\n")
+            now = duration
+
+        def wait(
+            readers: list[int], writers: list[int], errors: list[int], left: float
+        ) -> tuple[list[int], list[int], list[int]]:
+            nonlocal now
+            if arrival > now + left:
+                now += left
+                return [], [], []
+            now = arrival
+            os.write(
+                self.master,
+                b"FRICO_" + kind + b"_V1 aaaaaaaaaaaaaaaa " + payload + b"\n",
+            )
+            return select.select(readers, writers, errors, 1)
+
+        with (
+            patch.object(transfer, "_installed", return_value=nullcontext(self.slave)),
+            patch.object(transfer, "time"),
+            patch.object(client, "status", return_value="running"),
+            patch.object(client, "login", return_value={}),
+            patch.object(client, "time") as clock,
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            patch.object(client, "_send", side_effect=send) as sent,
+            patch.object(client, "select") as poll,
+            patch.object(transfer, "_return", return_value="running") as challenge,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as error,
+        ):
+            clock.monotonic.side_effect = lambda: now
+            poll.select.side_effect = wait
+            try:
+                result = transfer.main(args)
+            finally:
+                termios.tcflush(self.slave, termios.TCIFLUSH)
+            sent.assert_called_once()
+            self.assertEqual(challenge.call_count, int(arrival < budget))
+            self.assertEqual(result, int(arrival >= budget), error.getvalue())
+            poll.select.assert_called_once_with([self.slave], [], [], budget - duration)
 
 
 class EarlyPlatformTests(RootAcmFixture):

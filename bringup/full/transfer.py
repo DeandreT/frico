@@ -131,13 +131,11 @@ def _prepare_capture(directory: Path) -> Callable[[int], str]:
 
 
 def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
-    # The paired client restores the incoming tty mode immediately after
-    # writing the challenged command. Keep that mode raw until USB removal.
     device = root_acm._SYS / "bus/usb/devices" / port
     generation = device.stat().st_ino
     original = termios.tcgetattr(fd)
     try:
-        tty.setraw(fd, termios.TCSANOW)
+        tty.setraw(fd, termios.TCSANOW)  # Keep raw through detach.
         if check is None:
             state = client.reboot_bootloader(fd)
         else:
@@ -147,17 +145,19 @@ def _return(fd: int, port: str, check: Callable[[], None] | None = None) -> str:
         queued = array("i", [1])
         while True:
             try:
-                if device.stat().st_ino != generation:
-                    return state
+                detached = device.stat().st_ino != generation
             except FileNotFoundError:
-                return state
+                detached = True
             elapsed = time.monotonic() - start
+            if elapsed >= _RETURN_SECONDS:
+                reason = "late observation" if detached else "root USB still present"
+                raise TimeoutError(f"request written; {reason}; return unconfirmed")
+            if detached:
+                return state
             if queued[0] and os.isatty(fd):
                 fcntl.ioctl(fd, termios.TIOCOUTQ, queued)
                 if queued[0] and elapsed >= 2:
                     raise TimeoutError("root return output did not drain")
-            if elapsed >= _RETURN_SECONDS:
-                raise TimeoutError("root USB still present; return unconfirmed")
             time.sleep(0.05)
     finally:
         if os.isatty(fd):
