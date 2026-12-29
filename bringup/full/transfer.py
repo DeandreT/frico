@@ -492,10 +492,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
     )
+    present = parser.add_mutually_exclusive_group()
+    present.add_argument("--present-summary", action="store_true", help="v1 claims")
+    present.add_argument(
+        "--present-poll", action="store_true", help="v2 polling claims"
+    )
     parser.add_argument(
-        "--present-summary",
-        action="store_true",
-        help="read two optional claim-order hints after installed display observations",
+        "--pico-init", action="store_true", help="dashboard init history"
     )
     args = parser.parse_args(argv)
     if args.extra_minutes is not None and (
@@ -507,17 +510,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--extra-minutes requires 1–60, --installed-trial and the matching client; excludes --persistence"
         )
-    if args.present_summary and (
-        not args.installed_trial
-        or not args.display
-        or not callable(getattr(client, "present_summary", None))
-        or not callable(
-            getattr(getattr(client, "observations", None), "present_summary", None)
-        )
-    ):
-        parser.error(
-            "--present-summary requires --installed-trial --display and the matching kit"
-        )
+    terminal = {}
+    decoder = getattr(client, "observations", None)
+    for name in ("present_summary", "present_poll", "pico_init"):
+        if getattr(args, name):
+            label = name.replace("_", "-")
+            query = getattr(client, name, None)
+            paired = callable(query) and callable(getattr(decoder, name, None))
+            if not (args.installed_trial and args.display and paired):
+                parser.error(
+                    f"--{label} requires --installed-trial --display and the matching kit"
+                )
+            terminal[label] = query
     if args.psi and (not args.startup or not callable(getattr(client, "psi", None))):
         parser.error("--psi requires --startup and the matching client")
     if args.interface_progress and (
@@ -1116,9 +1120,9 @@ def main(argv: list[str] | None = None) -> int:
                     stage = "installed trial endpoint"
                     assert check is not None
                     check()
-                    if args.present_summary:
-                        stage = "present-summary"
-                        summary = client.present_summary(fd)
+                    for stage, query in terminal.items():
+                        check()
+                        summary = query(fd)
                         check()
                         print(stage, json.dumps(summary), flush=True)
                     if args.persistence:

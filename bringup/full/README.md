@@ -255,10 +255,25 @@ For [passive interface progress](../root-status/psi.md#optional-interface-progre
 on a matching temporary kit, `--interface-progress` replaces the existing
 `--psi` query without changing the startup schedule.
 
-For a separate guarded installed build, `--present-summary` with
-`--installed-trial --display` reads [presentation claims](../root-status/README.md#optional-presentation-summary)
-once after the observation window. It requires the matching responder
-and host kit and does not enable the producer or request persistence.
+With `--installed-trial --display`, use only options supported by the
+matched guarded responder and paired host kit. Transfer checks the selected
+client methods and decoders before opening the port. It does not probe the
+responder for support or activate a producer.
+
+- Choose at most one of `--present-summary` for [v1 presentation claims](../root-status/README.md#optional-presentation-summary)
+  or `--present-poll` for [v2 polling prefixes](../root-status/README.md#optional-present2-polling-evidence).
+  Each uses one second. The two slots indicate claim order only.
+- Add `--pico-init` alone or with either presentation option for
+  [dashboard initialization history](../root-status/README.md#optional-dashboard-initialization-history)
+  (eight seconds). A retained open does not establish current visibility.
+
+After the final sample and terminal probes including volume, transfer reads
+presentation first, then dashboard history, each once on the same checked
+descriptor. It prints each selected label and its typed JSON before any
+requested persistence check and fresh return challenge. Valid negative,
+missing or partial evidence leaves the existing verdict unchanged.
+Malformed replies, timeout or a changed endpoint stop collection before
+return. No option implies persistence or reboot.
 
 For [per-hand optical evidence](../root-status/README.md#controller-tracking-detail),
 add `--tracking-detail` to either of the following modes with the matching
