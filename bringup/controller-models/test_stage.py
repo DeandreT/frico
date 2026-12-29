@@ -79,7 +79,7 @@ class RenderTests(unittest.TestCase):
                 )
             }
             for part, suffix in (
-                ("body", ""),
+                ("body", "_body" if hand == "left" else ""),
                 ("status", "_status"),
                 ("button", "_button"),
             ):
@@ -87,6 +87,10 @@ class RenderTests(unittest.TestCase):
                 components[part] = {"filename": mesh}
                 (folder / mesh).write_text(
                     f"mtllib {name}.mtl\nusemtl {name}\nf 1 2 3\n"
+                )
+            if hand == "left":
+                (folder / f"{name}.obj").write_bytes(
+                    (folder / f"{name}_body.obj").read_bytes()
                 )
             (folder / f"{name}.json").write_text(json.dumps({"components": components}))
             (folder / f"{name}.mtl").write_text(f"newmtl {name}\nmap_Kd {name}.png\n")

@@ -146,11 +146,14 @@ def verify_render(root: Path) -> None:
             if any(components[key]["component_local"] != pose for key in group):
                 raise ValueError("inconsistent pose components")
         if (
-            components["body"]["filename"] != f"{name}.obj"
+            components["body"]["filename"] not in (f"{name}.obj", f"{name}_body.obj")
             or components["status"]["filename"] != f"{name}_status.obj"
         ):
             raise ValueError("incorrect body or status component")
+        # Animated components use _body.obj; the whole model still serves
+        # callers loading the unqualified hand directly.
         objects = {v["filename"] for v in components.values() if "filename" in v}
+        objects.add(f"{name}.obj")
         if objects != {p.name for p in folder.glob("*.obj")}:
             raise ValueError("missing or unexpected component mesh")
         for obj in objects:
