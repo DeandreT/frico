@@ -383,6 +383,7 @@ def pack(
     cv_kernel: Path | None = None,
     guarded_state: bool = False,
     state_spec_sha256: str | None = None,
+    stock_ram_trial: bool = False,
     installed_trial: bool = False,
 ) -> None:
     if installed_trial and (
@@ -404,6 +405,8 @@ def pack(
     if wine_desktop is not None and state_gib is None:
         raise ValueError("Wine desktop requires fresh --state-gib media")
     persistent = state_gib is not None or state_spec is not None
+    if stock_ram_trial and (persistent or cv_kernel is None):
+        raise ValueError("--stock-ram-trial requires streamed media and --cv-kernel")
     if cv_kernel is not None and (
         kind != "btrfs" or display_test is not None or cv_excluded
     ):
@@ -442,6 +445,10 @@ def pack(
     if cv_kernel is not None:
         verify_cv_layers(archive)
         cv_root.verify(root, cv_kernel, pin)
+    if stock_ram_trial:
+        import stock_trial
+
+        stock_trial.add(archive)
     if kind == "btrfs":
         # Init supplies writable /etc and /home. The recovery image
         # expects Frame partition sets that aren't part of this machine.
@@ -599,6 +606,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--raw", action="store_true")
     parser.add_argument(
+        "--stock-ram-trial",
+        action="store_true",
+        help="activate the separately staged tracker only in a CV-selected RAM trial",
+    )
+    parser.add_argument(
         "--installed-trial",
         action="store_true",
         help="temporary physical root ACM for a guarded verified CV repack only",
@@ -666,5 +678,6 @@ if __name__ == "__main__":
         cv_kernel=args.cv_kernel,
         guarded_state=args.guarded_state,
         state_spec_sha256=args.state_spec_sha256,
+        stock_ram_trial=args.stock_ram_trial,
         installed_trial=args.installed_trial,
     )
