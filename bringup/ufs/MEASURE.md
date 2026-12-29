@@ -6,7 +6,7 @@ recipient. There is no installer, partition write, disk mount, reboot to
 Android or dispatch to the backup exchange. This procedure does not boot
 the image or grant permission to do so.
 
-## Prepare and observe
+## Prepare and observe a paired installation
 
 Use the [backup host prerequisites](BACKUP.md), a trusted direct connection
 and the [RAM target](BACKUP-TARGET.md) kernel, cooling and battery requirements.
@@ -124,3 +124,39 @@ inventory for block and RAM environment checks. It runs the measurement
 request and source rechecks, including damage to the last boot padding byte
 after the first reference pass. It does not exercise a physical controller,
 a real ACM port or a guest boot.
+
+## Initial staging while stock boot remains selected
+
+Use `stock_measure.py` for this separate read-only purpose. Follow the
+same prerequisites, private storage, independent pins and one-use rules
+above. Every action takes the complete [verified staging](../install/README.md#optional-verified-userdata-staging)
+`check-stage` arguments, including the original five saved images,
+prepared installer and guarded media. Here `--root` is the Frame file.
+Allow time for full local verification **before** the dedicated transition.
+
+- `prepare` also takes `--kit NEW --init INIT --init-sha256 INIT_PIN --board BOARD`.
+  Use a new absolute directory separate from all inputs. Retain the approved
+  temporary boot image pin independently.
+- `observe` takes the same kit and init arguments, plus `--port PORT`
+  and `--boot-sha256 BOOT_PIN` in place of `--board`. It waits for the
+  measurement transition. It cannot launch the image. Only a protected
+  report followed by protected completion publishes
+  `NEW/observation/measurement.bin`, even if the acknowledgment is lost.
+  Keep its SHA-256 separately and privately. Never reuse an attempted kit.
+- `compare` adds only `--report FILE --report-sha256 REPORT_PIN`.
+  `original bytes` and `fresh stage and original tail` each mean that
+  exactly one candidate matched every reported range, including the guard
+  location and final byte. `unknown` (neither) and `ambiguous` (both)
+  exit nonzero. Unavailable or inconsistent evidence also exits nonzero.
+
+The same MSR1 request carries the four complete original references,
+including boot padding. Its last digest covers `FRICO_STOCK_STAGE_V1`
+with a trailing LF, then the binary geometry, installed, manifest,
+state specification, Frame and reconstructed stage plan SHA-256 digests
+in order. The fixed 4 MiB split is only a measurement boundary. There
+is no final boot receipt input. The generated `stock_interop` test above
+uses a guarded ext4 image and requires the verified staging host tools.
+
+Stock boot may start Android against incomplete userdata. These observations
+do not establish safe entry, intervening activity, durability, delivery
+history or permission to retry, repair, boot or write anything.

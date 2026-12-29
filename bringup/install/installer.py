@@ -275,7 +275,10 @@ def finish(fd: int, receipt: bytes) -> None:
     send(fd, b".")
 
 
-def verified_stage(args: argparse.Namespace) -> None:
+def checked_stage(
+    args: argparse.Namespace,
+) -> tuple[bytes, bytes, Callable[[], None]]:
+    """Check the saved backup, inspected pair and exact prepared kit offline."""
     from provision import embedded
     from receive import LIMITS
     import verify_backup
@@ -341,6 +344,12 @@ def verified_stage(args: argparse.Namespace) -> None:
     if embedded(kit, "install.plan") != raw or embedded(kit, "install.key") != key:
         raise ValueError("staging ramdisk mismatch")
     unchanged()
+    return raw, key, unchanged
+
+
+def verified_stage(args: argparse.Namespace) -> None:
+    raw, key, unchanged = checked_stage(args)
+    path = payload(args.media, False)
     print("Backup: verified five saved images, both manifests and geometry.")
     print(
         "Planned userdata stage:",
@@ -379,6 +388,13 @@ def verified_stage(args: argparse.Namespace) -> None:
     )
 
 
+def stage_inputs(cmd: argparse.ArgumentParser) -> None:
+    for name in ("images", "preserved", "media", "installer", "root"):
+        cmd.add_argument("--" + name, type=Path, required=True)
+    for name in ("installed", "manifest", "geometry", "state-spec", "root"):
+        cmd.add_argument("--" + name + "-sha256", required=True)
+
+
 def main() -> None:
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__)
@@ -402,10 +418,7 @@ def main() -> None:
         "feed-verified", allow_abbrev=False, help="verify then stage guarded userdata"
     )
     for cmd in (check, verified):
-        for name in ("images", "preserved", "media", "installer", "root"):
-            cmd.add_argument("--" + name, type=Path, required=True)
-        for name in ("installed", "manifest", "geometry", "state-spec", "root"):
-            cmd.add_argument("--" + name + "-sha256", required=True)
+        stage_inputs(cmd)
     verified.add_argument("--erase-userdata", action="store_true", required=True)
     verified.add_argument(
         "--acm", required=True, help="selected path or - to prompt after verification"

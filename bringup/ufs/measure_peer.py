@@ -2,7 +2,7 @@
 """Generated socket peer for the ignored Rust interop test only."""
 
 from argparse import Namespace
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext, redirect_stdout
 from hashlib import file_digest, sha256
 from io import StringIO
@@ -45,7 +45,7 @@ def pin(path: Path) -> str:
         return file_digest(f, "sha256").hexdigest()
 
 
-def setup() -> None:
+def setup(*, zero_chunk: bool = True) -> None:
     IMAGES.mkdir()
     (IMAGES / "geometry.txt").write_bytes(GEOMETRY)
     records = {}
@@ -69,7 +69,7 @@ def setup() -> None:
         whole = sha256()
         for at in range(0, TOTAL, receive.CHUNK):
             data = bytes(
-                [0 if 4 << 20 <= at < CUT else 65 + at // receive.CHUNK]
+                [0 if zero_chunk and 4 << 20 <= at < CUT else 65 + at // receive.CHUNK]
             ) * min(receive.CHUNK, TOTAL - at)
             whole.update(data)
             yield data
@@ -188,6 +188,19 @@ def peer(case: str) -> None:
     assert expected[:40] == struct.pack("<Q32s", len(padded), sha256(padded).digest())
     (ROOT / "paired").write_bytes(padded if case != "padding" else padded[:-1] + b"?")
     (IMAGES / "other.img").write_bytes(bytes(receive.CHUNK))
+    if not transport(case, args, geometry, expected):
+        return
+    compare(case, args, geometry, expected, layout)
+
+
+def transport(
+    case: str,
+    args: Namespace,
+    geometry: bytes,
+    expected: bytes,
+    cli: Callable[[str], None] | None = None,
+) -> bool:
+    kit = args.root
     wrap = m.pack.wrap_boot
 
     def noisy(directory: Path, kernel: bytes, dtb: bytes, ramdisk: bytes) -> None:
@@ -211,8 +224,11 @@ def peer(case: str) -> None:
         ),
         patch.object(m.pack, "wrap_boot", noisy),
     ):
-        m.prepare(args, geometry, expected)
-        if case == "used":
+        if cli:
+            cli("prepare")
+        else:
+            m.prepare(args, geometry, expected)
+        if case in ("used", "original"):
             other = Namespace(**{**vars(args), "root": ROOT / "disconnect"})
             m.prepare(other, geometry, expected)
             other.boot_sha256 = pin(other.root / "boot.img")
@@ -230,7 +246,7 @@ def peer(case: str) -> None:
         patch.object(m.backup, "transition", return_value=nullcontext(0)),
         patch.object(m, "send", terminal),
     ):
-        if case in ("padding", "late"):
+        if case in ("padding", "companion", "late"):
             # No wire preamble, encrypted report or terminal record on a
             # failed first or second verification of the padded reference.
             def empty(fd: int, *_args: object, **_kwargs: object) -> None:
@@ -248,11 +264,20 @@ def peer(case: str) -> None:
                     raise AssertionError("accepted damaged reference")
                 records.assert_called_once()
             assert (kit / "attempted").is_file() and not (kit / "observation").exists()
-            return
-        m.observe(args, geometry, expected)
+            return False
+        if cli:
+            cli("observe")
+        else:
+            m.observe(args, geometry, expected)
     os.close(0)
     args.report = kit / "observation/measurement.bin"
     args.report_sha256 = pin(args.report)
+    return True
+
+
+def compare(
+    case: str, args: Namespace, geometry: bytes, expected: bytes, layout: bytes
+) -> None:
     args.prior = None if case == "used" else ROOT / "used/observation/measurement.bin"
     args.prior_sha256 = pin(args.prior) if args.prior else None
     now = m.retained(args.report, args.report_sha256, geometry, expected)
