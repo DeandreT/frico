@@ -524,6 +524,25 @@ def controls() -> None:
     print("Exact identity, slot, selection and gate controls passed")
 
 
+def callback_records(text: str) -> bytes:
+    streams = [
+        list(map(int, x.split()))
+        for x in re.findall(r"^STREAM ([-0-9 ]+)$", text, re.MULTILINE)
+    ]
+    saved = re.findall(
+        r"^UNLOAD role=(\d+) received=(\d+) saved=(\d+) late=(\d+)$", text, re.MULTILINE
+    )
+    require(len(streams) == 2 and len(saved) == 6, "callback stream count")
+    for index, (stream, summary) in enumerate(zip(streams, saved[-2:], strict=True), 1):
+        role, received, kept, late = map(int, summary)
+        require(stream == [index, role, received, late] and received == kept, "callback inventory")
+    return b"".join(
+        (line + "\n").encode("ascii")
+        for line in text.splitlines()
+        if line.startswith(("STREAM ", "CB "))
+    )
+
+
 def score(path: str, models: str) -> None:
     console = Path(path).read_text(errors="replace").replace("\r", "")
     text = observer(console)
@@ -659,6 +678,7 @@ def score(path: str, models: str) -> None:
     distinct = [set(), set()]
     fresh = [{}, {}]
     replay = bytearray(struct.pack("<q", origin))
+    callback_input = bytearray(struct.pack("<qq", origin, n))
     costs, spans = [], []
     initial = [0, 0]
     stamped = [0, 0]
@@ -668,6 +688,8 @@ def score(path: str, models: str) -> None:
             decode(data, lookup, prev, i)
         )
         costs.append(cost)
+        callback_input.extend(data)
+        callback_input.extend(struct.pack("<q", lookup[s][1] if s else -1))
         spans.append(span)
         t = q - origin
         age = q - s
@@ -817,6 +839,10 @@ def score(path: str, models: str) -> None:
         ).returncode
         print("Provisional pose criteria exit", rc)
         passed &= rc == 0
+    callback_input.extend(callback_records(text))
+    rc = subprocess.run(["./native", models, "callbacks"], input=callback_input, check=False).returncode
+    print("Provisional numerical callback exit", rc)
+    passed &= rc == 0
     print("Provisional delivery and pose", passed, "before independent clock replay")
     sys.exit(0 if passed and not errors and lifecycle and strict else 1)
 

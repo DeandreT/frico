@@ -115,10 +115,21 @@ static int score(const Levers &xyz) {
     }
     return ok ? 0 : 1;
 }
+#include "frame_callback_score.inc"
+#ifndef CALLBACK_CONTROLS
 int main(int argc, char **argv) {
     assert(argc == 3);
     fs::path root(argv[1]);
     auto xyz = read_xyz(root / "lever-arm.json");
+    if (!strcmp(argv[2], "callbacks")) {
+        long zero, count;
+        assert(fread(&zero, 8, 1, stdin) == 1 && fread(&count, 8, 1, stdin) == 1 && count > 0 &&
+               count <= 32768);
+        std::vector<Selection> queries(count);
+        assert(fread(queries.data(), sizeof(Selection), count, stdin) == size_t(count));
+        Delivery hands[2];
+        return score_callbacks(stdin, queries, zero, xyz, hands, true) ? 0 : 1;
+    }
     if (!strcmp(argv[2], "0"))
         return score(xyz);
     assert(!strcmp(argv[2], "25"));
@@ -133,3 +144,4 @@ int main(int argc, char **argv) {
     images(rig, models);
     serialize(rig, models);
 }
+#endif

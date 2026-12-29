@@ -31,20 +31,7 @@ EOF
 mkdir optical
 cd optical
 mkdir -p fixture/tests sdk/{openvr,xrt,util} src
-old=1cf31f1e76143ff7cc6d47537479a51b3df9164c
-host=ab91135ddcecd1ed672677d2876ab9f7f56f3805
-git -C "$repo" archive "$old:xr/driver/tests/optical_age" \
-    build.sh guest.sh native.cpp observe.cpp transport.c wire.h | tar -x -C fixture/tests
-git -C "$repo" archive "$host:xr/driver" src/frico_openvr_lifecycle.cpp \
-    tests/{driver_callbacks.cpp,driver_unload.cpp} | tar -x -C fixture
-git -C "$repo" show "$old:xr/driver/tests/pico_sensors.c" >fixture/pico_sensors.c
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_optical.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_tail.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_primer.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_icount.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_live.patch"
-cp "$here/frame_live.cpp" fixture/tests/native.cpp
-cp "$here/frame_moving.cpp" fixture/tests/
+bash "$here/frame_compose.sh"
 python3 -B - <<'PY'
 from pathlib import Path
 import hashlib

@@ -163,3 +163,49 @@ source gaps and first eligible request gaps with both window edges.
 Strict disappearance
 after close remains an independent requirement. Retire the private
 directory after readback and all readers exit.
+
+## Numerical hand callbacks
+
+For host controls only, run `bash xr/driver/tests/frame_moving.sh
+LOCAL_PACKAGES VERIFIED_FAMILY_COPY PINNED_MONADO_ARCHIVE` with private
+`TMPDIR`. The third argument selects the native callback fixture. Both
+paths use `frame_compose.sh` to import the SDK host and apply the optical
+patches. Host controls supply a generated clock, role properties, relation
+and requests. They call the real host method and share the pairing,
+scalar export and scoring code. The controls compile the pinned
+`u_builder_setup_tracking_origins` with minimal device fields and
+PICO-patched `apply_pose` with float quaternion helpers. They do not run
+the provider, its threads or Valve's server.
+
+The published PICO wrapper requests `XRT_INPUT_PICO4_AIM_POSE`. Both
+controllers share the HMD's `XRT_TRACKING_TYPE_NONE` origin. In Monado's
+`u_builders.c` the head writes last; the SteamVR provider adds a zero
+global offset. Expect `(0,1.6f,0)` after applying the shared origin to
+the returned aim. The hand's local lever is already in that aim. Require
+identity SDK transforms and zero declared offset. A valid inferred
+position can be copied even without position tracking.
+
+After teardown, export both complete controller streams in registered
+index order and preserve ordinal order within each stream. Do not infer
+an inter-thread chronology from export order. `STREAM` counts must
+match the independent unload inventories. Each `CB` carries scalar SDK
+fields, entry time, role, index, ordinal, closed flag and the same-thread
+query sequence or -1 for a disconnected call. Successful aim returns
+also carry their XRT linear and angular velocities. Match every query
+once; reject callbacks after deactivation. Keep all raw records private.
+
+Compare the actual callback to the resolved returned aim within 0.01 mm
+and 0.001°. Keep the original source, request and signed replay tests.
+Independently evaluate the analytic aim at the earliest callback entry
+relative to the measured epoch because `poseTimeOffset` is zero. Require
+5 mm and 2°, age from the selected sample at most 25 ms, and 100 ms
+edge-inclusive gaps for callbacks, first use of each source and distinct
+source timestamps in both windows. Classify by entry time for this
+additional comparison. Exclude failed aim lookups, inferred or held
+positions, stale selections and catch-up from live credit.
+
+Verify the copied world linear velocity and inverse-rotated local angular
+velocity. The angular comparison allows float operation roundoff only.
+Report the analytical aim velocity including `omega_world × rotated_lever`
+separately from conversion fidelity; it has no tracking-error threshold.
+This boundary cannot establish server prediction or application poses.
