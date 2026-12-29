@@ -4,8 +4,10 @@ import unittest
 
 import association as c
 
+Record = dict[str, str | list[str] | None]
 
-def encode(items: list[dict[str, str]]) -> bytes:
+
+def encode(items: list[Record]) -> bytes:
     return b"".join(json.dumps(row).encode() + b"\n" for row in items)
 
 
@@ -23,7 +25,11 @@ class Controls(unittest.TestCase):
             witnessed=60,
             end=80,
         )
-        base = {"_BOOT_ID": self.a.boot, "_UID": "1000", "_TRANSPORT": "journal"}
+        base: Record = {
+            "_BOOT_ID": self.a.boot,
+            "_UID": "1000",
+            "_TRANSPORT": "journal",
+        }
         self.main = dict(
             base,
             _SYSTEMD_USER_UNIT=c.UNIT,
@@ -48,7 +54,7 @@ class Controls(unittest.TestCase):
             EXIT_STATUS="6",
             __MONOTONIC_TIMESTAMP="34",
         )
-        self.core = {
+        self.core: Record = {
             "_BOOT_ID": self.a.boot,
             "_PID": "302",
             "_TRANSPORT": "journal",

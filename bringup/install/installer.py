@@ -284,7 +284,8 @@ def checked_stage(
     from receive import LIMITS
     import verify_backup
 
-    images, saved, media, kit = args.images, args.preserved, args.media, args.installer
+    images, saved, media = args.images, args.preserved, args.media
+    kit: Path = args.installer
     geometry = images / "geometry.txt"
     path = payload(media, False)
     files: list[Path] = [

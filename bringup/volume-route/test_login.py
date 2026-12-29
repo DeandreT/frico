@@ -48,8 +48,12 @@ class Session(unittest.TestCase):
             )
         self.enterContext(patch.object(login.os, "getuid", return_value=1000))
         self.enterContext(patch.object(login.os, "geteuid", return_value=1000))
-        self.enterContext(patch.object(login.os, "ttyname", return_value="/dev/tty1"))
-        self.enterContext(patch.object(login.os, "access", return_value=True))
+        self.ttyname = self.enterContext(
+            patch.object(login.os, "ttyname", return_value="/dev/tty1")
+        )
+        self.access = self.enterContext(
+            patch.object(login.os, "access", return_value=True)
+        )
         self.paths = self.enterContext(patch.object(login, "Path"))
         self.node = self.paths.return_value
         self.node.resolve.return_value = self.node
@@ -58,7 +62,7 @@ class Session(unittest.TestCase):
         self.node.read_bytes.return_value = status()
         self.report = Mock()
 
-    def assign(self, out: object, value: int | bytes | None) -> int:
+    def assign(self, out: "c._CArgObject", value: int | bytes | None) -> int:
         if isinstance(value, int) and value < 0:
             return value
         if isinstance(value, bytes):
@@ -69,14 +73,17 @@ class Session(unittest.TestCase):
             c.cast(out, c.POINTER(c.c_uint))[0] = value
         return 0
 
-    def caller(self, pid: int, out: object) -> int:
+    def caller(self, pid: int, out: "c._CArgObject") -> int:
         self.assertEqual(pid, 0)
         return self.assign(out, self.ids.pop(0))
 
-    def field(self, name: str, sid: bytes, *out: object) -> int:
+    def field(self, name: str, sid: bytes, *out: "c._CArgObject") -> int:
         self.assertEqual(sid, b"c3")
         value = self.fields[name]
-        return self.assign(out[0], value) if out else value
+        if out:
+            return self.assign(out[0], value)
+        assert isinstance(value, int)
+        return value
 
     def refuse(self, original: str | None = None) -> None:
         before = self.env.copy()
@@ -142,9 +149,9 @@ class Session(unittest.TestCase):
         self.node.resolve.return_value = Path("/elsewhere")
         self.refuse()
         self.node.resolve.return_value = self.node
-        login.os.access.return_value = False
+        self.access.return_value = False
         self.refuse()
-        login.os.access.return_value = True
+        self.access.return_value = True
         self.node.read_text.side_effect = ["tty2\n", "tty1\n"]
         self.refuse()
         self.node.read_bytes.return_value = b"CapEff: 1\n"
@@ -262,7 +269,7 @@ class Session(unittest.TestCase):
 
     def test_local_diagnostics(self) -> None:
         for op, method, values in (
-            ("local.ttyname", login.os.ttyname, []),
+            ("local.ttyname", self.ttyname, []),
             ("local.foreground", self.node.read_text, []),
             ("local.proc_status", self.node.read_bytes, []),
             ("local.runtime_resolve", self.node.resolve, []),

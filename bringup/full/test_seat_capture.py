@@ -95,9 +95,9 @@ class Wire(unittest.TestCase):
             )
         )
         os.environ.pop("WAYLAND_SOCKET", None)
-        self.paths = []
+        self.paths: list[Path] = []
         self.synced = Event()
-        self.writer = None
+        self.writer: subprocess.Popen[str] | None = None
 
     def serve(self, case: str) -> None:
         private = case == "legacy"
@@ -124,6 +124,7 @@ class Wire(unittest.TestCase):
                         continue
                     conn.sendall(message(callback, 0, word(1)) + message(1, 1, payload))
                     if requests and case in ("after", "callback", "stop-race"):
+                        assert control is not None
                         self.assertTrue(self.synced.wait(3))
                         try:
                             conn.sendall(message(control, 2, string(self.paths[-1])))
@@ -139,6 +140,7 @@ class Wire(unittest.TestCase):
                         conn.sendall(message(control, 0, bytes(12)))
                 else:
                     self.assertEqual((obj, op), (control, 1 if private else 2))
+                    assert control is not None
                     requests += 1
                     if private:
                         self.assertEqual(
@@ -176,6 +178,7 @@ class Wire(unittest.TestCase):
                             stdout=subprocess.PIPE,
                             text=True,
                         )
+                        assert self.writer.stdout is not None
                         self.assertTrue(
                             select.select([self.writer.stdout], [], [], 3)[0]
                         )
@@ -195,7 +198,7 @@ class Wire(unittest.TestCase):
         client = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
         for case, count in (("late", 0), ("active", 7)):
             with self.subTest(case=case), patch.object(capture, "CLIENT", client):
-                self.writer = None
+                self.writer: subprocess.Popen[str] | None = None
                 worker = self.pool.submit(self.serve, case)
                 reports = []
                 try:
@@ -212,6 +215,7 @@ class Wire(unittest.TestCase):
                     self.assertLessEqual(info["exit"], info["cleanup"])
                     worker.result(timeout=6)
                     self.assertEqual(list(self.runtime.iterdir()), [])
+                    assert self.writer is not None
                     self.assertIsNone(self.writer.poll())
                     self.writer.communicate("finish\n", timeout=3)
                     self.assertEqual(self.writer.returncode, 0)

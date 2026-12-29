@@ -3,6 +3,7 @@
 
 import ctypes as c
 import sys
+from typing import cast
 
 
 class Pending(Exception):
@@ -35,7 +36,7 @@ class Display:
         self.root = self.x.XDefaultRootWindow(self.d)
 
     def atom(self, name: bytes) -> int:
-        atom = self.x.XInternAtom(self.d, name, 1)  # only_if_exists
+        atom = cast(int, self.x.XInternAtom(self.d, name, 1))  # only_if_exists
         if not atom:
             raise Pending
         return atom
@@ -67,7 +68,7 @@ class Display:
             expect(
                 (actual.value, fmt.value, count.value, left.value) == (kind, 32, 1, 0)
             )
-            return data[0]
+            return cast(int, data[0])
         finally:
             if data:
                 self.x.XFree(data)
@@ -87,7 +88,7 @@ class Display:
         )
         try:
             expect(count.value == 1 and values[0].spec.mask == 2)
-            return self.res.XResGetClientPid(values)
+            return cast(int, self.res.XResGetClientPid(values))
         finally:
             self.res.XResClientIdsDestroy(count, values)
 
@@ -95,10 +96,11 @@ class Display:
         # LP64 XWindowAttributes: class at 40, map_state at 92, all_event_masks at 96.
         attr = (c.c_long * 32)()
         expect(self.x.XGetWindowAttributes(self.d, c.c_ulong(window), attr))
-        return c.cast(attr, c.POINTER(c.c_int))[:25]
+        return cast(list[int], c.cast(attr, c.POINTER(c.c_int))[:25])
 
     def selection(self) -> int:
-        return self.x.XGetSelectionOwner(self.d, c.c_ulong(self.atom(b"_NET_WM_CM_S0")))
+        atom = c.c_ulong(self.atom(b"_NET_WM_CM_S0"))
+        return cast(int, self.x.XGetSelectionOwner(self.d, atom))
 
     def children(self) -> list[int]:
         ids = c.POINTER(c.c_ulong)()
@@ -114,7 +116,7 @@ class Display:
             )
         )
         try:
-            return ids[: n.value] if n.value else []
+            return cast(list[int], ids[: n.value]) if n.value else []
         finally:
             if ids:
                 self.x.XFree(ids)

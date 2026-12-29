@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Independent direct-server guest for raw hand observations."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 import ctypes
 import os
@@ -135,7 +135,7 @@ def markers(source: str, text: str) -> dict[str, int]:
         "ssc-close": "FIXTURE SSC close",
     }
     events = []
-    counts = {}
+    counts: dict[str, int] = {}
     for line in text.splitlines():
         for label, pattern in patterns.items():
             if re.search(pattern, line, re.IGNORECASE):
@@ -184,7 +184,7 @@ def daemon_state(children: list[subprocess.Popen[bytes]]) -> bool:
 
 
 @contextmanager
-def audio(enabled: bool) -> Iterator[list[subprocess.Popen[bytes]]]:
+def audio(enabled: bool) -> Generator[list[subprocess.Popen[bytes]], None, None]:
     children: list[subprocess.Popen[bytes]] = []
     try:
         if not daemon_state(children):

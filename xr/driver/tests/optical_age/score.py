@@ -53,7 +53,17 @@ def row(data: bytes, origin: int, previous: list[int]) -> tuple[int, ...]:
         require(flags == 0, "fallback")
     if valid:
         require(s >= origin - 2 * MS and s <= enter and p >= s, "sample")
-    return hand, q - origin, q - s, p - s, flags, optical, overhead, leave - enter
+    decoded: tuple[int, int, int, int, int, int, int, int] = (
+        hand,
+        q - origin,
+        q - s,
+        p - s,
+        flags,
+        optical,
+        overhead,
+        leave - enter,
+    )
+    return decoded
 
 
 def counts(n: int, complete: int, matched: int, saved: int, end: int) -> None:

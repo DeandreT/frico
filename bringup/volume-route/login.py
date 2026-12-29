@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Resolve only the current PAM worker. Environment values are cross-checks."""
 
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import Callable, Generator, MutableMapping
 from contextlib import contextmanager
 import ctypes as c
 import os
 from pathlib import Path
 import re
 import stat
+from typing import cast
 
 
 class Failure(ValueError):
@@ -18,7 +19,7 @@ class Failure(ValueError):
 
 
 @contextmanager
-def operation(name: str) -> Iterator[None]:
+def operation(name: str) -> Generator[None, None, None]:
     try:
         yield
     except OSError as exc:
@@ -44,11 +45,11 @@ class Login:
     def get(self, name: str, sid: str | None = None) -> int | str:
         caller = name == "sd_pid_get_session"
         check(caller == (sid is None), name)
-        arg = 0 if caller else sid.encode("ascii")
+        arg = 0 if sid is None else sid.encode("ascii")
         with operation(name):
             fn = getattr(self.sd, name)
         if name.startswith("sd_session_is_"):
-            rc = fn(arg)
+            rc = cast(int, fn(arg))
             if rc < 0:
                 raise Failure(name, -rc)
             return rc
@@ -63,9 +64,11 @@ class Login:
         if isinstance(out, c.c_uint):
             return out.value
         try:
-            check(bool(out.value), name)
+            value = out.value
+            if not value:
+                raise Failure(name)
             with operation(name):
-                return out.value.decode("ascii")
+                return value.decode("ascii")
         finally:
             self.free(out)
 
@@ -76,7 +79,7 @@ CAP_FIELDS = ("CapEff", "CapPrm", "CapAmb", "CapInh", "CapBnd")
 def capability_snapshot(phase: str, report: Callable[..., None]) -> dict[str, str]:
     with operation("local.proc_status"):
         lines = Path("/proc/self/status").read_bytes().splitlines()
-    fields = {}
+    fields: dict[str, str] = {}
     for field in CAP_FIELDS:
         key = field.encode("ascii")
         rows = [row for row in lines if row.startswith(key + b":")]

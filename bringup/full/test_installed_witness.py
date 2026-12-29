@@ -171,11 +171,12 @@ class InstalledWitness(unittest.TestCase):
                     release.monitor(stream, {4, 5}, events, lambda: True), expected
                 )
                 self.assertEqual(events, [{"event": "RESUME"}, RESET])
-        for wrong in (
+        invalid_events: tuple[list[dict[str, object]], ...] = (
             [],
             [RESET, RESET],
             [{"event": "SHUTDOWN", "data": {"guest": False, "reason": "host-signal"}}],
-        ):
+        )
+        for wrong in invalid_events:
             self.assertIn("shutdown-reason", witness.handback_errors(MARKERS, wrong, 0))
 
     def test_prelaunch_failure_never_resumes(self) -> None:

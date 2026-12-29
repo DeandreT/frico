@@ -71,7 +71,10 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(output.getvalue(), f"Verified on target: {result}\n")
             else:
                 error, message = {
-                    "complete": (OSError, f"cleanup failed after verified readback and ACK: {result}"),
+                    "complete": (
+                        OSError,
+                        f"cleanup failed after verified readback and ACK: {result}",
+                    ),
                     "invalid": (ValueError, "invalid readback receipt"),
                     "missing": (EOFError, "installer disconnected"),
                     "ack": (BrokenPipeError, "ack disconnected"),

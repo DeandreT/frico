@@ -2,7 +2,7 @@
 """Private, one-use RAM measurements. No device selection by the guest."""
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import gzip
 from hashlib import sha256
@@ -26,7 +26,7 @@ import pack
 from preservation_transport import send
 import preserve
 import receive
-from restore import restore_plan  # ty: ignore[import-not-found]
+from restore import restore_plan
 from state_spec import GUARD, parse
 
 START = b"FRICO_MEASURE_V1\n"
@@ -45,7 +45,7 @@ class Parser(argparse.ArgumentParser):
 
 
 @contextmanager
-def quiet_tools() -> Iterator[None]:
+def quiet_tools() -> Generator[None, None, None]:
     """Scope Python output and inherited child descriptors to this CLI call."""
     with open(os.devnull, "w") as sink, ExitStack() as stack:
         for fd in (1, 2):

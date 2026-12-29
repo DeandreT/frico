@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import Any
 import zlib
 
 CLIENT = ("/usr/libexec/seat-capture",)
@@ -53,9 +54,9 @@ STAGES = {
 }
 
 
-def milestones(raw: bytes, start: float, end: float) -> dict:
+def milestones(raw: bytes, start: float, end: float) -> dict[str, float | None]:
     """Keep independently observed stages, including gaps from dropped writes."""
-    result = dict.fromkeys(STAGES.values())
+    result: dict[str, float | None] = dict.fromkeys(STAGES.values())
     last = start
     index = -1
     for line in raw.splitlines(keepends=True):
@@ -71,7 +72,9 @@ def milestones(raw: bytes, start: float, end: float) -> dict:
     return result
 
 
-def _progress(path: Path, info: dict, progress: Callable[[Path, dict], None]) -> None:
+def _progress(
+    path: Path, info: dict[str, Any], progress: Callable[[Path, dict[str, Any]], None]
+) -> None:
     raw = info.pop("_progress", b"")
     info.update(milestones(raw, info["request"], info["exit"] or info["cleanup"]))
     try:
@@ -83,7 +86,7 @@ def _progress(path: Path, info: dict, progress: Callable[[Path, dict], None]) ->
 class Late:
     """One-way transfer of the live capture to a diagnostic-only reader."""
 
-    def __init__(self, progress: Callable[[Path, dict], None]) -> None:
+    def __init__(self, progress: Callable[[Path, dict[str, Any]], None]) -> None:
         self.progress = progress
         self.thread: threading.Thread | None = None
         self.wake: int | None = None
@@ -97,7 +100,12 @@ class Late:
             self.thread.join()
 
     def take(
-        self, stack: ExitStack, child: subprocess.Popen, fd: int, path: Path, info: dict
+        self,
+        stack: ExitStack,
+        child: subprocess.Popen[bytes],
+        fd: int,
+        path: Path,
+        info: dict[str, Any],
     ) -> None:
         reader, self.wake = os.pipe()
         stack.callback(os.close, reader)
@@ -147,13 +155,13 @@ def capture(
     runtime: Path,
     timeout: float = 38,
     *,
-    report: Callable[[dict], None] | None = None,
-    progress: Callable[[Path, dict], None] | None = None,
+    report: Callable[[dict[str, Any]], None] | None = None,
+    progress: Callable[[Path, dict[str, Any]], None] | None = None,
     late: Late | None = None,
 ) -> bytes:
     """Report once. Deferred cleanup belongs exclusively to the late receipt."""
     deadline = time.monotonic() + timeout
-    info = {
+    info: dict[str, Any] = {
         "request": None,
         "first": None,
         "completion": None,
@@ -186,7 +194,7 @@ def capture(
             report(info)
 
 
-def _retire(live: Path, child: subprocess.Popen, info: dict) -> None:
+def _retire(live: Path, child: subprocess.Popen[bytes], info: dict[str, Any]) -> None:
     # fopen("wb") can create a file. Retire the whole parent first.
     try:
         if child.stderr is not None:
@@ -219,7 +227,7 @@ def _retire(live: Path, child: subprocess.Popen, info: dict) -> None:
 def _capture(
     runtime: Path,
     deadline: float,
-    info: dict,
+    info: dict[str, Any],
     diagnostic: bool,
     late: Late | None = None,
 ) -> bytes:

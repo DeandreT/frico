@@ -9,13 +9,13 @@ import sys
 from unittest.mock import patch
 
 from installer import HEADER, feed, inspected_plan, plan, sha
-import preserve  # ty: ignore[import-not-found]
-import receive  # ty: ignore[import-not-found]
+import preserve
+import receive
 from restore import restore_plan
 from state_spec import StateSpec
 from storage import verity_digest
 from test_prefix import SIZE, pair, wrap_fixture
-import verify_backup  # ty: ignore[import-not-found]
+import verify_backup
 
 HERE = Path.cwd()
 IMAGES = HERE / "images"

@@ -74,17 +74,20 @@ def frame_account(
 ) -> tuple[list[int], list[int], list[int], list[int], Rows, Rows, Rows]:
     require(slots == [[i, 15] for i in range(50)], "slot identity")
     require(len(frames) == 25, "ingress count")
-    ids, dropped, timeout, seen = {}, [], [], []
-    acquisition = [[], []]
-    accepted = [[], []]
-    tracked = [[], []]
+    ids: dict[int, int] = {}
+    dropped: list[int] = []
+    timeout: list[int] = []
+    seen: list[int] = []
+    acquisition: Rows = [[], []]
+    accepted: Rows = [[], []]
+    tracked: Rows = [[], []]
     for i, (pulse, t, entered, drops) in enumerate(frames):
         require(
             pulse == i * 2 + 1 and t not in ids and entered >= t >= origin,
             "LED identity",
         )
         require(
-            drops == len(dropped) or (i and drops == len(dropped) + 1),
+            drops == len(dropped) or (i != 0 and drops == len(dropped) + 1),
             "replacement count",
         )
         if drops > len(dropped):
@@ -149,7 +152,8 @@ def timeline(
         bounds = []
         for h in (0, 1):
             crossing = next((r for r in samples[h::2] if r[5] >= exposure), None)
-            require(crossing is not None, "no following sample")
+            if crossing is None:
+                raise ValueError("no following sample")
             bounds.append(
                 (
                     crossing[2],
@@ -207,7 +211,10 @@ def eligible(age: int, flags: int, optical: int, status: int) -> bool:
     return 0 <= age <= 25 * MS and flags == 63 and optical == 1 and status in (0, 1)
 
 
-def decode(data: bytes, lookup: Lookup, prev: list[int], index: int) -> tuple[int, ...]:
+Decoded = tuple[int, int, int, int, int, int, int, int, int, int, int, int, float]
+
+
+def decode(data: bytes, lookup: Lookup, prev: list[int], index: int) -> Decoded:
     (
         q,
         s,
@@ -264,7 +271,7 @@ def decode(data: bytes, lookup: Lookup, prev: list[int], index: int) -> tuple[in
             s in lookup and lookup[s][0] == h and lookup[s][3] <= enter and p >= s,
             "wrong decoded source",
         )
-    return (
+    decoded: Decoded = (
         h,
         q,
         s,
@@ -279,6 +286,7 @@ def decode(data: bytes, lookup: Lookup, prev: list[int], index: int) -> tuple[in
         leave - enter,
         startup,
     )
+    return decoded
 
 
 def gates(
@@ -365,7 +373,7 @@ def changes(values: list[int]) -> Rows:
 
 def query_lines(text: str) -> list[str]:
     pattern = re.compile(rf"Q ([0-9a-f]{{{2 * WIRE.size}}})")
-    result = []
+    result: list[str] = []
     for line in text.splitlines():
         if line.startswith("Q "):
             match = pattern.fullmatch(line)
@@ -489,7 +497,7 @@ def controls() -> None:
         + [0.007, 0, 1, 13 * MS, 1, 1, 200, 0]
     )
     row[17] = row[30] = 1.0
-    row.extend([0.0]*7)
+    row.extend([0.0] * 7)
     decode(WIRE.pack(*row), lookup, [0, 0], 0)
     for i, x in (
         (1, 4250000),
@@ -507,14 +515,14 @@ def controls() -> None:
         bad[i] = x
         reject(lambda bad=bad: decode(WIRE.pack(*bad), lookup, [0, 0], 0))
     require(eligible(25 * MS, 63, 1, 1), "fresh")
-    for args in (
+    for selection in (
         (-1, 63, 1, 1),
         (25 * MS + 1, 63, 1, 1),
         (0, 31, 1, 1),
         (0, 63, 2, 1),
         (0, 63, 1, 3),
     ):
-        require(not eligible(*args), "ineligible selection")
+        require(not eligible(*selection), "ineligible selection")
     good = [2 * MS, 25 * MS, 40 * MS, 25, 0, 0, 0, 100 * MS, 16]
     require(all(gates(*good).values()), "positive limits")
     for i in range(len(good)):
@@ -535,7 +543,10 @@ def callback_records(text: str) -> bytes:
     require(len(streams) == 2 and len(saved) == 6, "callback stream count")
     for index, (stream, summary) in enumerate(zip(streams, saved[-2:], strict=True), 1):
         role, received, kept, late = map(int, summary)
-        require(stream == [index, role, received, late] and received == kept, "callback inventory")
+        require(
+            stream == [index, role, received, late] and received == kept,
+            "callback inventory",
+        )
     return b"".join(
         (line + "\n").encode("ascii")
         for line in text.splitlines()
@@ -766,12 +777,14 @@ def score(path: str, models: str) -> None:
         lit = sum(i >= 8 for i in accepted[h])
         post = 500 * MS + 250000 * h
         for lo in (320 * MS, post):
-            selected = sorted(s-origin for s in fresh[h] if lo <= s-origin < 1000*MS)
+            selected = sorted(
+                s - origin for s in fresh[h] if lo <= s - origin < 1000 * MS
+            )
             first = [v for v in fresh[h].values() if v >= lo]
             for label, points in (("source", selected), ("first request", first)):
-                peak_gap = max(b-a for a,b in pairwise([lo,*points,1000*MS]))
+                peak_gap = max(b - a for a, b in pairwise([lo, *points, 1000 * MS]))
                 print("Distinct", h, lo, label, len(points), "gap ns", peak_gap)
-                passed &= peak_gap <= 100*MS
+                passed &= peak_gap <= 100 * MS
         print(
             "Sample 101 source/ingress ns",
             [v - origin for v in records[200 + h][5:7]],
@@ -821,14 +834,17 @@ def score(path: str, models: str) -> None:
         )
         passed &= (
             all(limits.values())
-            and gap(post) <= 100*MS
+            and gap(post) <= 100 * MS
             and bool(tracked[h])
             and bool(visits[h])
             and not counts[h]["future"]
             and set(callbacks[h]) == {(1, 1, 200)}
         )
     print(
-        "Provisional acquisition", passed, "literal spacing", not errors,
+        "Provisional acquisition",
+        passed,
+        "literal spacing",
+        not errors,
         "accuracy pending independent clock replay"
         if passed and not errors and lifecycle
         else "accuracy diagnostic only; original input or lifecycle gate failed",
@@ -840,7 +856,9 @@ def score(path: str, models: str) -> None:
         print("Provisional pose criteria exit", rc)
         passed &= rc == 0
     callback_input.extend(callback_records(text))
-    rc = subprocess.run(["./native", models, "callbacks"], input=callback_input, check=False).returncode
+    rc = subprocess.run(
+        ["./native", models, "callbacks"], input=callback_input, check=False
+    ).returncode
     print("Provisional numerical callback exit", rc)
     passed &= rc == 0
     print("Provisional delivery and pose", passed, "before independent clock replay")

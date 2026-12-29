@@ -17,8 +17,8 @@ import sys
 from unittest.mock import patch
 import uuid
 
-from frico_vm.initramfs import CpioEntry, encode_cpio_newc  # ty: ignore[import-not-found]
-import installer  # ty: ignore[import-not-found]
+from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+import installer
 import measure as m
 import measure_peer as p
 import preserve

@@ -117,8 +117,8 @@ class StockStaging(unittest.TestCase):
     def verify_capture(self) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ufs"))
         try:
-            import preserve  # ty: ignore[import-not-found]
-            import verify_backup  # ty: ignore[import-not-found]
+            import preserve
+            import verify_backup
         finally:
             sys.path.pop(0)
         self.assertEqual(preserve.CAPACITY, 113_885_650_944)

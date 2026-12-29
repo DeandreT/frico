@@ -10,12 +10,13 @@ import subprocess
 import sys
 from typing import Any
 
-PROFILE = (  # noqa: SIM905 - keep the command line readable
+COMMAND = (
     "qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=19200000 "
     "-accel tcg,thread=single -icount shift=0,align=off,sleep=off -smp 4 -m 1536 "
     "-nodefaults -no-user-config -no-reboot -display none -monitor none "
     "-serial stdio -nic none -S -qmp unix:profile.sock"
-).split()
+)
+PROFILE: list[str] = [*COMMAND.split()]
 QEMU = Path("/usr/bin/qemu-system-aarch64").resolve(strict=True)
 
 

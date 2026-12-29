@@ -76,7 +76,9 @@ def xrt_report(rows: list[list[str]], epoch: int, speed: float) -> None:
         f"valid-but-untracked={len(valid) - len(tracked)} tracked={len(tracked)}"
     )
     if total:
-        print(f"XRT availability valid={len(valid)}/{total} tracked={len(tracked)}/{total}")
+        print(
+            f"XRT availability valid={len(valid)}/{total} tracked={len(tracked)}/{total}"
+        )
     else:
         print("XRT availability unavailable: no trajectory samples")
     for label, data in (("XRT position-valid", valid), ("XRT tracked", tracked)):
@@ -182,7 +184,9 @@ def report(log: str, name: str) -> None:
         speed * slots[-1] * 0.48,
     )
     xrt_report(xrt, epoch, speed)
-    errors("OpenVR valid callback (position flags unavailable)", poses, epoch, speed, 1.6)
+    errors(
+        "OpenVR valid callback (position flags unavailable)", poses, epoch, speed, 1.6
+    )
 
 
 if __name__ == "__main__":

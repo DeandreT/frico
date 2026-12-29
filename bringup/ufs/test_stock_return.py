@@ -17,14 +17,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import installer  # ty: ignore[import-not-found]
+import installer
 import measure as m
 import measure_peer as p
 import preserve
 import receive
 import stock_measure as stock
 import stock_measure_peer as fixture
-import whole_return  # ty: ignore[import-not-found]
+import whole_return
 
 LINKS = bytes([2, 5, 3, 0, 1, 4])
 PURPOSE = "generated initial stock-stage return"
@@ -261,9 +261,7 @@ class StockReturn(unittest.TestCase):
                 self.assertEqual(stock.main(), 0 if success else 1)
             self.assertEqual("bytes only" in output.getvalue(), success)
 
-        self.stage(p.PREFIX)
-        prior = p.pin(p.CURRENT)
-        for number in (1, 2):
+        def trial(number: int, prior: str) -> str:
             subprocess.run(
                 ["debugfs", "-w", "-R", f"mkdir /trial{number}", p.CURRENT],
                 check=True,
@@ -271,9 +269,12 @@ class StockReturn(unittest.TestCase):
             )
             current = p.pin(p.CURRENT)
             self.assertNotEqual(prior, current)
-            prior = current
-            if number == 1:
-                first = self.observe()
+            return current
+
+        self.stage(p.PREFIX)
+        prior = trial(1, p.pin(p.CURRENT))
+        first = self.observe()
+        trial(2, prior)
         capture = fixture.identical_backup()
         pin = p.pin(capture / "manifest.json")
         second = self.observe()
@@ -382,8 +383,12 @@ class StockReturn(unittest.TestCase):
             self.return_stock(obs, before=lambda: self.stage(p.END))
         twin = p.ROOT / "twin"
         shutil.copyfile(p.CURRENT, twin)
+
+        def replace_current() -> None:
+            twin.replace(p.CURRENT)
+
         with self.assertRaisesRegex(ValueError, "placement"):
-            self.return_stock(self.observe(), before=lambda: twin.replace(p.CURRENT))
+            self.return_stock(self.observe(), before=replace_current)
         geometry = self.live / "geometry.txt"
         with self.assertRaisesRegex(ValueError, "placement"):
             self.return_stock(self.observe(), before=lambda: damage_last(geometry))

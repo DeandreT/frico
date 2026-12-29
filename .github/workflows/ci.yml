@@ -1,0 +1,86 @@
+name: Portable CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Python quality
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: pyproject.toml
+          enable-cache: false
+      - &python
+        name: Prepare pinned Python and quality tools
+        run: |
+          uv sync --locked --only-group quality
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Check registry, lock, lint, formatting and types
+        run: make python-quality
+
+  test:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *uv
+      - *python
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: nextest@0.9.154
+      - name: Prepare host Rust dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold libbz2-dev bzip2 brotli
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
+          cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
+      - name: Prepare AOSP boot image reference tools
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Android 15 r1, including the GKI module missing from Noble's package.
+          base=https://android.googlesource.com/platform/system/tools/mkbootimg/+/c40a04c0620c5a0dab87497857805b8d9b8a827a
+          mkdir -p aosp/gki
+          cd aosp
+          for tool in mkbootimg unpack_bootimg gki/generate_gki_certificate; do
+            curl -fsSL --retry 3 "$base/$tool.py?format=TEXT" | base64 --decode > "$tool.py"
+          done
+          sha256sum --check <<'EOF'
+          37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c  mkbootimg.py
+          a9d260978a63bd06a24b6347e7dee8a28ff96639793caea15dff6aa491316308  unpack_bootimg.py
+          6ee0b2e3c3323ae8fccf326bf9a526451eac977005efabf7d129b3063bcfb945  gki/generate_gki_certificate.py
+          EOF
+          for tool in mkbootimg unpack_bootimg; do
+            install -m 755 "$tool.py" "$tool"
+            "./$tool" --help > /dev/null
+          done
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Test host workspace and diagnostic init
+        env:
+          RUSTFLAGS: -Zthreads=4 -C link-arg=-fuse-ld=mold
+          RUST_TARGET_DIR: ${{ runner.temp }}/frico-target
+        run: |
+          # The OTA publication integration requires a live bubblewrap/debugfs sandbox.
+          cargo +nightly nextest run --workspace --locked --offline \
+            --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR" \
+            -E 'not (package(=firmware-image) and test(=ota::tests::component_inventory_and_publication_use_only_the_three_pins))'
+          make test-bringup-rust
+          cargo +nightly test --doc --workspace --locked --offline \
+            --manifest-path rust/Cargo.toml --target host-tuple --target-dir "$RUST_TARGET_DIR"
+      - name: Test Python adapters and generated diagnostic fixtures
+        env:
+          FRICO_RS_BIN: ${{ runner.temp }}/frico-target/x86_64-unknown-linux-gnu/debug/frico-rs
+        run: python3 tools/frico_dev.py test --suite root --suite bringup-init

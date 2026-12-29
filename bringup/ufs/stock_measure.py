@@ -14,7 +14,7 @@ import zlib
 
 import backup_pack
 from continuity import _regular
-import installer  # ty: ignore[import-not-found]
+import installer
 import measure as m
 import preserve
 import verify_backup
@@ -26,6 +26,7 @@ PURPOSE = b"FRICO_STOCK_STAGE_V1\n"
 def reference(args: Namespace) -> tuple[bytes, bytes, int, Callable[[], None]]:
     plan, _, unchanged = installer.checked_stage(args)
     magic, role, prefix, _, _ = installer.HEADER.unpack_from(plan)
+    assert isinstance(prefix, int)  # HEADER's unsigned 64-bit field.
     m.check(magic == b"FRICOI02" and role == 0)
     # MSR1 needs one aligned interior split. It conveys no sender progress.
     m.check(m.BLOCK < prefix < preserve.CAPACITY and prefix % m.BLOCK == 0)

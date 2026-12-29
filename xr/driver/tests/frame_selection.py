@@ -86,7 +86,12 @@ def identity(exe: Path) -> tuple[str, str]:
     return exe.parent.name, fields[19]
 
 
-def child_snapshot(original: dict, phase: str, proc: Path = Path("/proc")) -> bool:
+Identities = dict[str, tuple[str, str]]
+
+
+def child_snapshot(
+    original: Identities, phase: str, proc: Path = Path("/proc")
+) -> bool:
     live = {name: [] for name in CHILDREN}
     for exe in proc.glob("[0-9]*/exe"):
         try:
@@ -113,7 +118,7 @@ def child_snapshot(original: dict, phase: str, proc: Path = Path("/proc")) -> bo
     return ok
 
 
-def observe_return(code: int, *, prestop: bool, original: dict | None) -> None:
+def observe_return(code: int, *, prestop: bool, original: Identities | None) -> None:
     if not prestop:
         return
     if original is not None:
@@ -130,7 +135,7 @@ def observe_return(code: int, *, prestop: bool, original: dict | None) -> None:
         child_snapshot(original, "end")
 
 
-def sample_motion(done: threading.Event, original: dict | None = None) -> None:
+def sample_motion(done: threading.Event, original: Identities | None = None) -> None:
     # Sample only the actual compositor. An unreadable or short-lived mapping
     # is not negative evidence. Keep reporting out of the command wait path.
     samples = capped = 0
@@ -256,6 +261,7 @@ def main(*, trace: bool = False) -> None:
     original = {} if observe and LATE.is_file() else None
     choice = motion_choice(MOTION, PACKAGE, observe=observe) if trace else None
     motion = None
+    done = observer = None
     if choice is not None:
         motion = prepare_motion(HOME, choice)
         print("MOTION-VALUE before", motion_value(motion))
@@ -306,6 +312,7 @@ def main(*, trace: bool = False) -> None:
     time.sleep(4)
     mark("snapshot")
     if motion:
+        assert done is not None and observer is not None
         done.set()
         observer.join()
         print("MOTION-VALUE after", motion_value(motion))

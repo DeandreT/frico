@@ -190,6 +190,8 @@ def helper(mode: str) -> sp.Popen[bytes]:
 
 
 def send(proc: sp.Popen[bytes], text: str) -> None:
+    if proc.stdin is None:
+        raise ValueError("missing helper stdin")
     proc.stdin.write(text.encode() + b"\n")
     proc.stdin.flush()
 
@@ -206,7 +208,9 @@ def stop(proc: sp.Popen[bytes] | None, name: str) -> bool:
         code = proc.wait(timeout=16)
         log("exit", name, code)
         if name == "producer":
-            require(proc.stdout.readline(64) == b"REMOVED\n")
+            require(
+                proc.stdout is not None and proc.stdout.readline(64) == b"REMOVED\n"
+            )
         return code == 0
     except (OSError, ValueError, sp.TimeoutExpired):
         log("drain-failed", name, proc.poll())
@@ -243,6 +247,8 @@ def main() -> int:
         require(0 < mask < 65536 and mask.bit_count() == 8)
         stage = "producer"
         producer = helper("producer")
+        if producer.stdout is None:
+            raise ValueError("missing producer stdout")
         nodes = producer.stdout.readline(160).decode().split()
         require(len(nodes) == 3 and nodes[0] == "NODES")
         stage = "producer-settle"
@@ -276,6 +282,8 @@ def main() -> int:
         stage = "surface"
         surface = helper("surface")
         born = ticks(surface.pid)
+        if surface.stdout is None:
+            raise ValueError("missing surface stdout")
         event = surface.stdout.readline(80).decode().split()
         require(len(event) == 2 and event[0] == "WINDOW")
         window = int(event[1])

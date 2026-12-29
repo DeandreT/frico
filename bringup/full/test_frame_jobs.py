@@ -120,14 +120,14 @@ class FrameJobTests(unittest.TestCase):
 
     def test_cv_exclusion_requires_graphical_frame_ram(self) -> None:
         path = Path("unused")
-        for kind, options in (
-            ("ext4", {}),
-            ("btrfs", {"state_gib": 8}),
-            ("btrfs", {"state_spec": path}),
-            ("btrfs", {"display_test": path}),
+        for kind, gib, spec, display in (
+            ("ext4", None, None, None),
+            ("btrfs", 8, None, None),
+            ("btrfs", None, path, None),
+            ("btrfs", None, None, path),
         ):
             with (
-                self.subTest(options=options),
+                self.subTest(kind=kind, gib=gib, spec=spec, display=display),
                 self.assertRaisesRegex(ValueError, "graphical Frame RAM"),
             ):
                 pack(
@@ -142,7 +142,9 @@ class FrameJobTests(unittest.TestCase):
                     False,
                     [],
                     cv_excluded=True,
-                    **options,
+                    state_gib=gib,
+                    state_spec=spec,
+                    display_test=display,
                 )
 
     def test_trace_stop_uses_daemon_cleanup(self) -> None:

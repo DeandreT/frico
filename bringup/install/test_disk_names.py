@@ -84,7 +84,7 @@ class DiskNames(unittest.TestCase):
     def test_preservation_checks_first_record(self) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ufs"))
         try:
-            from preserve import preserve  # ty: ignore[import-not-found]
+            from preserve import preserve
         finally:
             sys.path.pop(0)
         with tempfile.TemporaryDirectory() as tmp:

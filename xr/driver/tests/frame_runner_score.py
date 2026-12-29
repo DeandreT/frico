@@ -2,11 +2,13 @@
 """Offline reader for the fixture's lock journal and SDK stream."""
 
 from collections import Counter
+from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 import struct
 import subprocess
 import sys
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frame_clock_replay as clocks
@@ -30,7 +32,9 @@ def rows(text: str, label: str) -> Rows:
 def journal(events: Rows, footer: Rows) -> tuple[Frames, Picks]:
     """Replay mutex order, independent of query reservation or callback order."""
     generation = 0
-    commits, picks, frames = {}, {}, []
+    commits = {}
+    picks: Picks = {}
+    frames: Frames = []
     tracked = [0, 0]
     resets = [0, 0]
     pending = False
@@ -164,13 +168,13 @@ def transitions(
                 "init/ordinary overlap or reused confirmation",
             )
             if after:
-                require(locked, "fusion without hand lock")
+                require(bool(locked), "fusion without hand lock")
                 if not h and i >= 101 and not lock:
                     lock = gen
         elif before:
             confirmations = 0
             require(
-                not accepted or (after and locked and method >= 0),
+                not accepted or (bool(after and locked) and method >= 0),
                 "ordinary acceptance",
             )
             if method < 0:
@@ -247,8 +251,16 @@ def score(path: str, models: str) -> bool:
         == 0
     )
     print("independent exact calibration", mapped)
+    # frame_runner.prepare replaces the standalone scorer's exit with this return.
+    staged_score = cast(
+        Callable[
+            [str, str],
+            tuple[str, int, parent.Lookup, list[str], bool, bool, bool, bool, bool],
+        ],
+        parent.score,
+    )
     text, zero, lookup, queries, unload, lifecycle, cadence, sync, transport = (
-        parent.score(path, models)
+        staged_score(path, models)
     )
     print(
         "strict unload/lifecycle/literal cadence/skew and arrival/transport",

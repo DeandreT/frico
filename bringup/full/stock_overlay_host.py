@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import Protocol, cast
 
 from frico_vm import guest_gamescope as vm
 from frico_vm._guest_gamescope_init import validate_init_elf
@@ -32,7 +33,7 @@ REPLACEMENTS = {
 }
 
 
-def prepare(work):
+def prepare(work: Path) -> Path:
     pins = json.loads(vm.PINS.read_text())
     manifest = vm.load_manifest()
     kernel = manifest.select_kernel(pins["bootstrap"]["kernel_profile"])
@@ -54,7 +55,9 @@ def prepare(work):
             package["filename"], package["sha256"] = REPLACEMENTS[name]
         if name == "overpressure-gamescope":
             # Frame ships the three pinned executables without the Lua tree.
-            vm.require(package.pop("trees") == ["usr/share/gamescope/scripts"], "scripts")
+            vm.require(
+                package.pop("trees") == ["usr/share/gamescope/scripts"], "scripts"
+            )
         if name == "systemd-libs":
             package["files"] = [
                 "usr/lib/libsystemd.so.0.46.0",
@@ -63,21 +66,24 @@ def prepare(work):
             for path in package["files"]:
                 pins["runtime_links"][path.rsplit(".", 2)[0]] = "/" + path
     packages.append(
-        dict(
-            filename=busybox.filename, sha256=busybox.sha256, files=["usr/bin/busybox"]
-        )
+        {
+            "filename": busybox.filename,
+            "sha256": busybox.sha256,
+            "files": ["usr/bin/busybox"],
+        }
     )
     source = work / "pinned"
-    for pin in [*packages, dict(filename=kernel.filename, sha256=kernel.sha256)]:
+    for pin in [*packages, {"filename": kernel.filename, "sha256": kernel.sha256}]:
         vm.require(
             vm.sha256_file(source / pin["filename"])[1] == pin["sha256"],
             pin["filename"],
         )
 
-    def extend(archive):
+    def extend(archive: vm.Initrd) -> None:
         python = work / "python-3.14.10-1-aarch64.pkg.tar.xz"
+        size, digest = vm.sha256_file(python)
         vm.require(
-            vm.sha256_file(python)[1]
+            digest
             == "4bb8ee4728ff1a4fb1e40ec24d5daf368e31f58d13e0966060f2aad14bdc3099",
             "python",
         )
@@ -91,7 +97,12 @@ def prepare(work):
             if p.startswith("usr/lib/python3.14/")
             and (p.endswith(".py") or ("/lib-dynload/" in p and p.endswith(".so")))
         )
-        vm.extract_package(python, {"files": files}, archive, {})
+        vm.extract_package(
+            python,
+            {"filename": python.name, "size": size, "sha256": digest, "files": files},
+            archive,
+            {},
+        )
         archive.file("seat_capture.py", (HERE / "seat_capture.py").read_bytes())
         for name, dest in [
             ("seat-capture", "usr/libexec/seat-capture"),
@@ -112,10 +123,16 @@ def prepare(work):
     )
 
 
-def score(frames):
+class _OverlayImage(Protocol):
+    def getcolors(self, maxcolors: int, /) -> object: ...
+    def getpixel(self, xy: tuple[int, int], /) -> tuple[int, int, int, int]: ...
+
+
+def score(frames: list[bytes]) -> None:
     vm.require(len(frames) == 2, "capture count")
     for i, png in enumerate(frames):
-        image = vm.decode_png_rgba(png, (320, 240))
+        # The VM decoder returns a Pillow RGBA image through a narrower protocol.
+        image = cast(_OverlayImage, vm.decode_png_rgba(png, (320, 240)))
         print("decoded", i, image.getcolors(16), vm.sha256(png))
         patch = [(255, 0, 0, 255), (0, 255, 0, 255)][i]
         for y in range(240):
@@ -126,7 +143,7 @@ def score(frames):
                 vm.require(image.getpixel((x, y)) == expected, f"frame {i} at {x},{y}")
 
 
-def main(work):
+def main(work: Path) -> None:
     guest = prepare(work)
     start = time.monotonic()
     status, output = vm.run_bounded(
