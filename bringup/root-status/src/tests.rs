@@ -38,7 +38,47 @@ fn session(trial: bool) {
     };
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
+        .env(
+            "FRICO_TEST_TRACKING2",
+            if cfg!(all(feature = "tracking2", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
+            "FRICO_TEST_STARTUP2",
+            if cfg!(all(feature = "startup2", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
+        .env(
+            "FRICO_TEST_PSI",
+            if cfg!(all(feature = "psi", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
+            "FRICO_TEST_VOLUME",
+            if cfg!(all(feature = "volume-probe", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
+            "FRICO_TEST_DIRECT2",
+            if cfg!(feature = "display-test") {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .stdin(host)
         .spawn()
         .unwrap();
@@ -69,6 +109,8 @@ fn session(trial: bool) {
             "active/running/success/? inactive/dead/success/? active/running/success/? unknown/unknown/unknown/? 0000??".into()
         },
         || "42 discharging -15 40 5120 001".into(),
+        #[cfg(all(feature = "psi", not(feature = "display-test")))]
+        psi::tests::fixture,
         |tty, paced| {
             tty.write_all(if paced {
                 b"FRICO_UFS_NO\n"
@@ -103,8 +145,19 @@ fn session(trial: bool) {
         || {
             "1111 1/0/1108 ? ? ? 0/0/8/9/10 30/0/13 ? 31000 110/321-200 1/300/100 2/400/? ? ? ? ? ? 89-11-120 ? 1-1108-88 0".into()
         },
+        #[cfg(all(feature = "startup2", not(feature = "display-test")))]
+        || "unavailable unavailable 2/102416".into(),
         || "300 ok limited imu-request/10/10 pose-thread/20/240".into(),
+        #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+        || "300 400 ok/2 sw/310 ph/330 limited/1 ex/330".into(),
         || "200 203 0 tail 120/130/read 125/135/error ? ?".into(),
+        || {
+            "phoenix/sm8250 pico4 unavailable unavailable tail 3 0 1 empty 88/empty/vrserver 88/empty/vrserver".into()
+        },
+        aborts::tests::fixture,
+        xcpu::tests::fixture,
+        #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+        volume::controls::paired,
     );
     assert!(client.wait().unwrap().success());
     assert_eq!(graphics_queries, 3);

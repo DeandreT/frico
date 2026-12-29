@@ -128,7 +128,7 @@ fn minor(path: &Path) -> Result<i64> {
     Ok(n.into())
 }
 unsafe extern "C" {
-    fn proof_dsi(fd: i32, id: u32, active: i32) -> i32;
+    fn proof_dsi(fd: i32, id: u32, active: i32, legacy: *mut u8) -> i32;
 }
 
 impl Node {
@@ -196,15 +196,18 @@ impl Node {
             let master = drm
                 .get::<unsafe extern "C" fn(i32) -> i32>(b"drmIsMaster\0")
                 .map_err(|_| Unsupported)?;
-            if master(fd.as_raw_fd()) != 1 || !self.check(&fd, false) {
+            if master(fd.as_raw_fd()) != 1 || self.check(&fd, false).0 != 1 {
                 return Err(Busy);
             }
         }
         Ok(fd)
     }
-    pub fn check(&self, card: &File, active: bool) -> bool {
-        // SAFETY: only scalar IDs, the owned file stays open throughout the query.
-        unsafe { proof_dsi(card.as_raw_fd(), self.connector, active.into()) == 1 }
+    pub fn check(&self, card: &File, active: bool) -> (u8, u8) {
+        let mut legacy = 0;
+        // SAFETY: card and the one-byte output live through this synchronous call.
+        let result =
+            unsafe { proof_dsi(card.as_raw_fd(), self.connector, active.into(), &mut legacy) };
+        (result as u8, legacy)
     }
 }
 

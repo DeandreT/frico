@@ -8,7 +8,7 @@ use std::os::unix::fs::FileExt;
 
 #[allow(dead_code)] // Measurement is bound by the plan; installed init measures the root.
 #[path = "../../full/src/state_spec.rs"]
-mod state_spec;
+pub(crate) mod state_spec;
 
 pub const BLOCK: usize = 4 << 20;
 pub type Hash = [u8; 32];

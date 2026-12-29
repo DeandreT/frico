@@ -13,6 +13,16 @@ pub fn session(
     plan: &[u8],
     install: impl FnOnce(&mut dyn Read) -> io::Result<()>,
 ) -> io::Result<()> {
+    let (_, receipt) = authenticate(wire, key, plan)?;
+    install(wire)?;
+    finish(wire, &receipt)
+}
+
+pub(crate) fn authenticate(
+    wire: &mut (impl Read + Write),
+    key: &Hash,
+    plan: &[u8],
+) -> io::Result<(Hash, Hash)> {
     let mut request = [0u8; 33];
     wire.read_exact(&mut request)?;
     require(request[0] == b'!', "installer greeting")?;
@@ -36,8 +46,11 @@ pub fn session(
     mac(b"write")
         .verify_slice(&response)
         .map_err(|_| io::Error::other("host authentication"))?;
-    install(wire)?;
-    wire.write_all(&mac(b"verified").finalize().into_bytes())?;
+    Ok((nonce, mac(b"verified").finalize().into_bytes().into()))
+}
+
+pub(crate) fn finish(wire: &mut (impl Read + Write), receipt: &Hash) -> io::Result<()> {
+    wire.write_all(receipt)?;
     // Keep the gadget up until the host has received the complete receipt.
     let mut ack = [0];
     wire.read_exact(&mut ack)?;

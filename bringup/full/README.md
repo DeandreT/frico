@@ -60,6 +60,10 @@ disables the offload target and the stock `/var/log` and `/var/tmp` bind
 mounts, which would otherwise populate `/home` before compression starts.
 The Frame profile masks `usb-gadget.target` so udev cannot start a second
 gadget on the controller already bound to the initramfs ACM function.
+Use [verified PICO CV exclusion](CV.md) to prepare and check the selected
+filesystem and mask `dsp_service.service`. The earlier `--cv-excluded`
+remains a manual, mask-only option for separately verified graphical RAM
+roots. It does not inspect or change the supplied filesystem.
 The two 3 GiB tmpfs ceilings share actual RAM with the compressed root,
 applications and swap. All volatile changes disappear on shutdown.
 
@@ -97,20 +101,27 @@ summary. There is no serial start, retry, file selection or log command.
 
 For the matching transfer add `--direct --power --return-on-unavailable
 --reboot-bootloader`. This replaces the login sequence. Use the same
-exclusive descriptor for status, `DIRECT`, `DISPLAY`, power and a fresh
+exclusive descriptor for status, `DIRECT2`, `DISPLAY`, power and a fresh
 challenged return. The host waits up to 120 seconds for a terminal result,
-plus in-flight queries. It samples display state during the hold if seen
-and after the result. A missed hold cannot establish panel state during
-presentation. A failed, unavailable or timed-out check still permits
+plus in-flight queries. After the first pending stage 7 report, the host
+requests one optional `display after-stage-7` sample. The helper may have
+started black or finished by the time DISPLAY reads the state. This sample
+cannot establish overlap with the pattern hold. A terminal report triggers
+a separate `display final` sample even if the host missed stage 7.
+A failed, unavailable or timed-out check still permits
 the requested return with a nonzero host exit. Malformed replies and
 transport failures stop the sequence.
 
-`FRICO_OS_DIRECT <id>` reads `FRICO_DIRECT_V1 <id> <state>` with optional
-decimal `stage reason vk hz ack kms release` fields (`?` for unknown Vulkan
+Use a matched helper, responder and transfer kit. `FRICO_OS_DIRECT2 <id>`
+reads `FRICO_DIRECT2_V1 <id> <state>` with optional decimal
+`stage reason vk hz ack kms release legacy` fields (`?` for unknown Vulkan
 result). `pending` and `timeout` may include the last valid record.
-`unavailable` has none. `failed 1 3 ? 0 0 0 0` reports missing hardware;
-`failed 0 2 ? 0 0 0 0` reports a guard rejection. Only a successful exit
-and `passed 10 1 ? 90 3 1 2` establish both presentation acknowledgements,
+`unavailable` has none. `failed 1 3 ? 0 0 0 0 0` reports missing hardware;
+`failed 0 2 ? 0 0 0 0 0` reports a guard rejection. `kms_result` decodes
+the [routed primary check](../../graphics/README.md); `legacy_fb` reports
+whether the designated primary had a framebuffer (`null` if unknown).
+Older `DIRECT` records cannot establish this check. Only a successful exit
+and `passed 10 1 ? 90 3 1 2 L` (`L` = 1 or 2) establish both presentation acknowledgements,
 native active framebuffer verification and a reported clean release.
 Neither a timeout nor an early exit proves clean release.
 
@@ -228,6 +239,35 @@ Partial coverage retains usable evidence. Any unavailable window requires
 `--return-on-unavailable` to continue and leaves an incomplete result.
 A malformed reply, timeout or disconnect stops transfer before return.
 
+With a normal responder built with `tracking2`, add `--tracking2` to
+`--display --startup --tracking` to replace that request in the same slot.
+The `tracking N` line then reports [interval events](../root-status/README.md#tracking-intervals)
+and coverage separately for lifecycle and camera messages. Compare scene
+settings and submission age with camera rejection, hold and recovery times.
+Missing scene summaries leave the settings unknown. The same skip, failure
+and return rules apply.
+
+For a normal diagnostic with the matching PLATFORM responder, add
+`--early-platform` to `--display --startup`. Only new SteamVR service
+`platform_rejection` markers in the first or last STARTUP journal window
+trigger a read. File markers and forwarded messages do not. The host
+coalesces identical device milliseconds across the run, even after a miss.
+It sends at most one request per display window, after any eligible HANDS
+and TRACKING. The full eight-second deadline must fit within the original
+30 seconds. Late markers carry to the next fitting STARTUP slot; any still
+pending at the end print as `early-platform skipped_budget`. There is no
+extra wait or retry. Slow replies can consume later STARTUP slots.
+
+`early-platform N.S` identifies the request slot. `marker_ms` lists trigger
+times in device milliseconds. The separate PLATFORM window reports counts,
+classes and first/last endpoints in device microseconds. `same_ms` means one
+marker and one classified row share a millisecond. `ambiguous` means multiple
+markers or rows could overlap, `unrelated` means the observed times exclude
+overlap, `missed` means no classifiable row and `unavailable` means no usable
+window. Even a shared millisecond cannot identify a row, writer, launch or
+crash. The independent final `--steamvr --platform` query still runs when
+selected.
+
 Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies login sampling. By default, selected queries run in the order shown after
@@ -240,6 +280,33 @@ hand does not establish that it needs pairing. `--hands` only reads status.
 VKD3D `unavailable` can still report the loader check. VKD3D `unknown`,
 an unavailable station or a failed journal query stops the command with a
 nonzero exit before return. Earlier results remain printed.
+
+On a matching normal image, append `--sharp-panel` for one strict
+[Sharp history and DSI sample](../root-status/README.md#optional-sharp-panel-history)
+on the same port (4.5 s deadline). It adds no login samples and runs after
+the timed windows, `--steamvr --platform` and any pending HANDS, before
+capture or a fresh return challenge. `sharp-panel` JSON retains the DSI
+sample even if the journal is `unavailable`. `empty` means the query returned
+no records and succeeds. Neither result establishes illumination or scanout.
+Do not combine with `--direct` or `--feed-only`.
+
+With a matching [abort counts responder](../root-status/README.md#compositor-abort-callers-matched-images-only),
+`--aborts` requests anonymous counts once after other probes, before capture
+or return. It adds no login samples and excludes `--direct` and `--feed-only`.
+Allow eight additional seconds before the fresh return challenge. An all-zero
+reply is a successful empty window; `null` means unavailable.
+
+`--xcpu` requests [compositor SIGXCPU limits](../root-status/README.md#compositor-sigxcpu-limits)
+once after sampling and any ABORTS, before volume metadata, capture or
+return. Allow eight seconds. It adds no login samples and excludes `--direct`
+and `--feed-only`. Empty, ambiguous and missing-field results describe
+coverage. Only an explicit `unavailable` yields `null` and follows the
+optional return policy.
+
+For a matched normal engineering build, [passive split-key metadata](../root-status/volume.md)
+adds one optional `--volume-metadata` query after ABORTS and before capture
+or a fresh return challenge. Allow eight seconds outside the sampling windows.
+The default responder has no VOLUME handler.
 
 For a [prepared V2 UFS recipient](../ufs/README.md#receive-in-the-existing-operator-process),
 add `--capture-ufs "$CAPTURE"` to this same invocation. It implies login
@@ -260,9 +327,10 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--display --steamvr --turnip --vkd3d --hands`. A display journal
+more of `--display --steamvr --sharp-panel --aborts --xcpu --turnip --vkd3d --hands`. A display journal
 `unavailable` or unavailable startup helper then permits later samples.
-After all login samples,
+An explicit early PLATFORM or terminal ABORTS `unavailable` also permits
+continuation under this policy. After all login samples,
 explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
 `unknown` or `unavailable` replies let later observations and the challenged
 return proceed. The command lists incomplete observations and exits 1 even

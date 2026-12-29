@@ -45,6 +45,21 @@ pid=$!
 for i in $(seq 1 120); do
     kill -0 "$pid" 2>/dev/null || break
     if [ -e run/user/1000/ready ]; then
+        if [ -f run/split-buttons ]; then
+            for name in pm8941_resin gpio-keys; do
+                count=0
+                for node in /dev/input/event*; do
+                    [ -c "$node" ] || continue
+                    grep -qx "$name" "/sys/class/input/${node##*/}/device/name" || continue
+                    chown 0:994 "$node"
+                    chmod 660 "$node"
+                    count=$((count+1))
+                done
+                [ "$count" = 1 ] || exit 1
+            done
+            touch run/split-ready
+            break
+        fi
         for node in /dev/input/event*; do
             if [ -c "$node" ] && grep -qx 'Fixture headset keys' "/sys/class/input/${node##*/}/device/name"; then
                 chown 0:994 "$node"

@@ -11,12 +11,18 @@ import struct
 import subprocess
 import tempfile
 
+import cv_root
 from frico_native.pins import KERNEL_PIN
 from frico_vm._board_layer import open_verified_board_layer
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 from storage import prepare, require_guarded_init, reuse
 
 from frico_system.native_boundary import verify_static_aarch64_elf
+
+TRIAL_MARKER = b"FRICO_INSTALLED_TRIAL_V1\n"
+TRIAL_DROP_IN = (
+    b"[Service]\nExecStart=\nExecStart=/usr/lib/frico/root-status --allow-bootloader\n"
+)
 
 
 def digest(data: bytes) -> str:
@@ -114,11 +120,15 @@ def display_profile(
     ):
         if path not in tree:
             raise ValueError(f"display-test needs {path}")
-    if b"--display-supervisor" not in tree["private/usr/lib/frico/root-status"].data:
+    responder = tree["private/usr/lib/frico/root-status"].data
+    if b"--display-supervisor" not in responder or b"FRICO_DIRECT2_V1" not in responder:
         raise ValueError("display-test requires the matching responder")
+    binary = helper.read_bytes()
+    if b"FRICO_PRESENT_V2" not in binary:
+        raise ValueError("display-test requires the matching helper")
     additions = [
         CpioEntry("display-test.spec", stat.S_IFREG | 0o400, b"FRICO_DISPLAY_RAM_V1\n"),
-        CpioEntry(exe, stat.S_IFREG | 0o755, helper.read_bytes()),
+        CpioEntry(exe, stat.S_IFREG | 0o755, binary),
         CpioEntry(
             units + "default.target", stat.S_IFLNK | 0o777, b"frico-display-test.target"
         ),
@@ -146,17 +156,91 @@ def display_profile(
     archive.extend(additions)
 
 
-def frame_jobs(paths: set[str]) -> list[CpioEntry]:
-    """Keep Frame board programming out of the Phoenix boot transaction."""
+def installed_trial_profile(
+    archive: list[CpioEntry], binary: bytes, selected: bool
+) -> None:
+    if selected != (TRIAL_MARKER in binary):
+        raise ValueError("use matching --installed-trial and installed-trial init")
+    if not selected:
+        return
+    tree = {e.path: e for e in archive}
+    units = "private/etc/systemd/system/"
+    service = "frico-root-status.service"
+    drop = units + service + ".d/trial.conf"
+    exe = "private/usr/lib/frico/root-status"
+    expected = [
+        CpioEntry(
+            units + service,
+            stat.S_IFREG | 0o644,
+            (
+                Path(__file__).resolve().parents[1] / "root-status" / service
+            ).read_bytes(),
+        ),
+        CpioEntry(
+            units + "sysinit.target.wants/" + service,
+            stat.S_IFLNK | 0o777,
+            b"../frico-root-status.service",
+        ),
+        CpioEntry(drop, stat.S_IFREG | 0o644, TRIAL_DROP_IN),
+    ]
+    if any(tree.get(item.path) != item for item in expected):
+        raise ValueError("installed trial needs staged status service and trial.conf")
+    for name, item in tree.items():
+        if any(
+            path.startswith(name + "/") for path in [exe, *(e.path for e in expected)]
+        ) and not stat.S_ISDIR(item.mode):
+            raise ValueError("invalid installed trial overlay ancestor")
+        if (
+            f"/{service}.d/" in name and name != drop
+        ) or name == units + "default.target":
+            raise ValueError("conflicting installed trial override")
+    responder = tree.get(exe)
+    if (
+        responder is None
+        or responder.mode != stat.S_IFREG | 0o755
+        # Optimized argument comparisons need not retain the flag as data.
+        # Check the exact flag in trial.conf above and the physical paths here.
+        or b"/sys/class/reboot-mode/qcom-pon/reboot_modes" not in responder.data
+        or b"/sys/kernel/config/usb_gadget/frico-root/functions/acm.root/port_num"
+        not in responder.data
+        or b"FRICO_OS_BOOTLOADER_V1" not in responder.data
+    ):
+        raise ValueError("installed trial needs the physical trial responder")
+    verify_static_aarch64_elf("exec_4m", responder.data)
+    archive.append(
+        CpioEntry("installed-trial.spec", stat.S_IFREG | 0o400, TRIAL_MARKER)
+    )
+
+
+def verify_cv_layers(archive: list[CpioEntry]) -> None:
+    # The verified board export permits only etc/ and usr/. Check the higher layer.
+    cv = "private/opt/steamvr/drivers/cv"
+    mask = "private/etc/systemd/system/dsp_service.service"
+    for entry in archive:
+        if mask.startswith(entry.path + "/") and not stat.S_ISDIR(entry.mode):
+            raise ValueError(f"non-directory DSP mask ancestor: {entry.path}")
+        if entry.path.startswith(cv + "/") or (
+            (entry.path == cv or cv.startswith(entry.path + "/"))
+            and not stat.S_ISDIR(entry.mode)
+        ):
+            raise ValueError(f"overlay conflicts with CV exclusion: {entry.path}")
+
+
+def frame_jobs(paths: set[str], *, cv_excluded: bool = False) -> list[CpioEntry]:
+    """Keep incompatible Frame jobs out of the Phoenix boot transaction."""
     guards = []
-    for unit in (
+    units = [
         # Even the programmer's pre-start step changes SPI bindings.
         "steamvr-program-ble.service",
         "deckard-fpga.service",
         "deckard-fpga-resume.service",
         # The Frame calibration and EFI boot partition are absent.
         "deckard-boot-images.service",
-    ):
+    ]
+    if cv_excluded:
+        # The Frame DSP manager lives under the omitted drivers/cv tree.
+        units.append("dsp_service.service")
+    for unit in units:
         name = f"private/etc/systemd/system/{unit}"
         if name in paths:
             raise ValueError(f"conflicting system unit {unit}")
@@ -295,9 +379,19 @@ def pack(
     wine_openvr: Path | None = None,
     display_test: Path | None = None,
     *,
+    cv_excluded: bool = False,
+    cv_kernel: Path | None = None,
     guarded_state: bool = False,
     state_spec_sha256: str | None = None,
+    stock_ram_trial: bool = False,
+    installed_trial: bool = False,
 ) -> None:
+    if installed_trial and (
+        state_spec is None or state_spec_sha256 is None or cv_kernel is None
+    ):
+        raise ValueError(
+            "installed trial requires a guarded matching repack and --cv-kernel"
+        )
     if guarded_state and state_gib is None:
         raise ValueError("--guarded-state requires fresh --state-gib media")
     if state_spec_sha256 is not None and state_spec is None:
@@ -311,6 +405,16 @@ def pack(
     if wine_desktop is not None and state_gib is None:
         raise ValueError("Wine desktop requires fresh --state-gib media")
     persistent = state_gib is not None or state_spec is not None
+    if stock_ram_trial and (persistent or cv_kernel is None):
+        raise ValueError("--stock-ram-trial requires streamed media and --cv-kernel")
+    if cv_kernel is not None and (
+        kind != "btrfs" or display_test is not None or cv_excluded
+    ):
+        raise ValueError(
+            "verified CV selection needs a graphical Frame root without --cv-excluded"
+        )
+    if cv_excluded and (kind != "btrfs" or persistent or display_test is not None):
+        raise ValueError("--cv-excluded requires a graphical Frame RAM root")
     if persistent and kind != "btrfs":
         raise ValueError("persistent mode needs a Frame Btrfs root")
     output.mkdir(mode=0o700)
@@ -336,7 +440,15 @@ def pack(
     if guarded_state or state_spec_sha256 is not None:
         require_guarded_init(binary)
     archive = entries(firmware, overlays)
+    installed_trial_profile(archive, binary, installed_trial)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
+    if cv_kernel is not None:
+        verify_cv_layers(archive)
+        cv_root.verify(root, cv_kernel, pin)
+    if stock_ram_trial:
+        import stock_trial
+
+        stock_trial.add(archive)
     if kind == "btrfs":
         # Init supplies writable /etc and /home. The recovery image
         # expects Frame partition sets that aren't part of this machine.
@@ -352,7 +464,9 @@ def pack(
         if home.path in paths:
             raise ValueError("conflicting system unit home.mount")
         archive.append(home)
-        archive.extend(frame_jobs(paths))
+        archive.extend(
+            frame_jobs(paths, cv_excluded=cv_excluded or cv_kernel is not None)
+        )
         for unit in (
             "etc.mount",
             "esp.mount",
@@ -480,7 +594,27 @@ if __name__ == "__main__":
         "--display-test", type=Path, help="isolated RAM-only display helper"
     )
     parser.add_argument("--kind", choices=["ext4", "btrfs"], required=True)
+    parser.add_argument(
+        "--cv-kernel",
+        type=Path,
+        help="verify the CV-excluded root with this x86_64 maintenance kernel and mask the Frame DSP service",
+    )
+    parser.add_argument(
+        "--cv-excluded",
+        action="store_true",
+        help="mask the Frame DSP service for a RAM root already built without drivers/cv payloads",
+    )
     parser.add_argument("--raw", action="store_true")
+    parser.add_argument(
+        "--stock-ram-trial",
+        action="store_true",
+        help="activate the separately staged tracker only in a CV-selected RAM trial",
+    )
+    parser.add_argument(
+        "--installed-trial",
+        action="store_true",
+        help="temporary physical root ACM for a guarded verified CV repack only",
+    )
     parser.add_argument(
         "--wine-desktop",
         type=Path,
@@ -540,6 +674,10 @@ if __name__ == "__main__":
         args.wine_d3d11,
         args.wine_openvr,
         args.display_test,
+        cv_excluded=args.cv_excluded,
+        cv_kernel=args.cv_kernel,
         guarded_state=args.guarded_state,
         state_spec_sha256=args.state_spec_sha256,
+        stock_ram_trial=args.stock_ram_trial,
+        installed_trial=args.installed_trial,
     )

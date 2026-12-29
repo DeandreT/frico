@@ -81,6 +81,64 @@ filesystem can change after first startup. Keep the final authenticated
 boot receipt for [boot-only return](RESTORE.md). A calculated plan digest,
 Fastboot transfer or separate state check cannot supply it.
 
+### Optional verified userdata staging
+
+For a guarded stage prepared above, `check-stage` checks local files only.
+`feed-verified` runs the same checks and then uses the ordinary authenticated
+userdata feeder. It replaces the stage **feed** command in step 1 below.
+Existing `prepare`, `feed` and boot return commands are unchanged.
+
+Use the [backup host dependencies](../ufs/BACKUP.md), including
+`cryptography`. Keep the original private `images/` and `preserved/`
+directories and retrieve the [three independent backup pins](RESTORE.md#verify-the-combined-backup-offline).
+Use the independently verified SHA-256 of the exact uncompressed Frame
+root file and the original guarded specification pin. Supply lowercase
+hex digests. Do not generate expected values from the files being checked.
+
+```bash
+export PYTHONPATH="bringup/ufs:$PYTHONPATH"
+stage=(--images "$IMAGES" --preserved "$PRESERVED" \
+       --installed-sha256 "$CAPTURE_SHA256" --geometry-sha256 "$GEOMETRY_SHA256" \
+       --manifest-sha256 "$MANIFEST_SHA256" \
+       --root "$ROOT" --root-sha256 "$ROOT_SHA256" \
+       --media "$MEDIA" --state-spec-sha256 "$STATE_SPEC_SHA256" \
+       --installer "$WORK/stage")
+python3 -B "$I" check-stage "${stage[@]}"
+```
+
+The backup result covers both exact manifests, matching geometry, the
+four installed partitions including padding and the entire saved userdata
+including the tail. The planned transfer covers **only the Linux prefix**.
+The host inspects the fresh filesystem, stored root, embedded specifications,
+guard and paired boot against the saved geometry. It rebuilds the complete
+chunk table, including local zeros and the last short chunk, and checks the
+plan and key against the prepared installer ramdisk and sidecars. The plan
+digest identifies intended bytes. It is not a receipt. Verify executable
+provenance separately.
+
+For destructive staging, start the following **before** launching the
+temporary stage receiver. A previous offline result is never reused.
+
+```bash
+python3 -B "$I" feed-verified "${stage[@]}" --erase-userdata --acm -
+```
+
+Wait for `Ready for userdata staging: enter the new ACM path`. Use the
+same temporary launch as step 1 and enter the selected new ACM path on
+one line (LF or CRLF). **Supplying the path authorizes destructive staging.**
+Blank or unfinished input stops before opening the port. `--acm "$ACM"`
+also works if the path is known and timing allows. The receiver's initial
+read window is short; full backup verification can take much longer.
+
+Keep files and mounts private and stable through delivery. The host checks
+file identity, size and change times across inspection, again after endpoint
+selection and immediately before write authorization. These checks cannot
+freeze files or establish physical headset identity. During delivery the
+feeder still checks each transmitted chunk; a failure after authorization
+may leave partial state. Only `Verified on target: userdata` reports
+authenticated stage readback. It establishes neither final boot installation
+nor [Android data recovery](../ufs/BACKUP.md#what-the-five-images-cover).
+
 ## Operator sequence
 
 Use only a trusted direct link with the intended device. This procedure
