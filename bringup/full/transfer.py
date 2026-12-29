@@ -21,7 +21,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import feed
 import root_acm
-from wait_root import _fastboot, wait_root
+from wait_root import (
+    SetupProgress,
+    _fastboot,
+    interface_window,
+    setup_window,
+    wait_root,
+)
 
 sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
@@ -33,30 +39,13 @@ _PLATFORM_SECONDS = 8.0
 
 
 def _setup_window(
-    fd: int, minutes: int, check: Callable[[], None], finish: Callable[[], bool]
+    fd: int,
+    minutes: int,
+    check: Callable[[], None],
+    finish: Callable[[], bool],
+    progress: SetupProgress | None = None,
 ) -> None:
-    """Keep the installed connection until the final scheduled sample."""
-    start = time.monotonic()
-    deadline = start + minutes * 60
-    print(f"setup-window started minutes={minutes}", flush=True)
-    while True:
-        check()
-        timeout = 5
-        status_deadline = time.monotonic() + timeout
-        state = client.status_once(fd, timeout=timeout)
-        if time.monotonic() >= status_deadline:
-            raise TimeoutError("installed status exceeded its deadline")
-        check()
-        print(f"setup-window systemd state={state}", flush=True)
-        now = time.monotonic()
-        if finish() or now >= deadline:
-            reason = "early" if now < deadline else "elapsed"
-            print(f"setup-window {reason} seconds={now - start:.1f}", flush=True)
-            return
-        # Keep checks on the original clock grid. Never replay a missed check.
-        due = min(deadline, start + ((now - start) // 30 + 1) * 30)
-        while not finish() and (remaining := due - time.monotonic()) > 0:
-            time.sleep(min(1.0, remaining))
+    setup_window(fd, minutes, check, finish, progress, client, time)
 
 
 def _psi_window(
@@ -85,39 +74,9 @@ def _psi_window(
 def _interface_window(
     slot: int, current: dict[str, int], previous: tuple[int, dict[str, int]] | None
 ) -> dict[str, object]:
-    start, end = current["start_us"], current["end_us"]
-    result: dict[str, object] = {
-        "start_us": start,
-        "end_us": end,
-        "carrier": current.get("carrier"),
-        "carrier_changes": current["carrier_changes"],
-        "delta": None,
-        "clock_step_us": None,
-    }
-    if previous is None:
-        return {**result, "interval": "baseline"}
-    index, old = previous
-    low, high = start - old["end_us"], end - old["start_us"]
-    if slot != index + 1 or high > 10_000_000:
-        return {**result, "interval": "gap"}
-    if low <= 0:
-        return {**result, "interval": "clock"}
-    result.update(elapsed_min_us=low, elapsed_max_us=high)
-    shift = current["shift_us"] - old["shift_us"]
-    # Allow both sequential clock-read brackets and subsecond corrections.
-    result["clock_step_us"] = shift if abs(shift) > 1_000_000 + high - low else 0
-    delta = {
-        key: current[key] - old[key] for key in client.observations.INTERFACE_TOTALS
-    }
-    if current["replaced"] or min(delta.values()) < 0:
-        return {**result, "interval": "reset"}
-    if delta["carrier_changes"]:
-        return {**result, "interval": "carrier-change"}
-    if "carrier" not in current or "carrier" not in old:
-        return {**result, "interval": "unknown"}
-    if current["carrier"] != old["carrier"]:
-        return {**result, "interval": "carrier-change"}
-    return {**result, "interval": "adjacent", "delta": delta}
+    return interface_window(
+        slot, current, previous, client.observations.INTERFACE_TOTALS
+    )
 
 
 def _rejections(report: dict[str, Any]) -> set[int]:
@@ -348,6 +307,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="hold an installed observation 1–60 extra minutes before the last login; SIGUSR1 finishes the hold",
     )
+    parser.add_argument(
+        "--setup-progress",
+        action="store_true",
+        help="sample interface progress on nonterminal --extra-minutes checks",
+    )
     persistence = getattr(client, "persistence", None)
     if callable(persistence):
         parser.add_argument(
@@ -528,6 +492,15 @@ def main(argv: list[str] | None = None) -> int:
         )
     ):
         parser.error("--interface-progress requires --psi and the matching host kit")
+    if args.setup_progress and (
+        args.extra_minutes is None
+        or not args.interface_progress
+        or getattr(client, "PSI_SECONDS", None) != 0.5
+        or not hasattr(getattr(client, "observations", None), "INTERFACE_TOTALS")
+    ):
+        parser.error(
+            "--setup-progress requires --extra-minutes, --interface-progress and the matching client"
+        )
     if args.xcpu and not callable(getattr(client, "xcpu", None)):
         parser.error("--xcpu requires the matching client")
     if args.startup2 and (
@@ -822,7 +795,13 @@ def main(argv: list[str] | None = None) -> int:
                             stage = "installed setup window"
                             assert check is not None
                             _setup_window(
-                                fd, args.extra_minutes, check, lambda: finish_requested
+                                fd,
+                                args.extra_minutes,
+                                check,
+                                lambda: finish_requested,
+                                SetupProgress(unavailable)
+                                if args.setup_progress
+                                else None,
                             )
                             previous_psi = previous_interface = None
                             # Retain the last clock for regression checks only.

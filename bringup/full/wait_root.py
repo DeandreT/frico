@@ -1,13 +1,153 @@
 # SPDX-License-Identifier: MIT
-"""Observe one direct connector before handing it to the normal ACM opener."""
+"""Wait for the direct connector and observe an optional installed setup hold."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 import errno
+import json
 from pathlib import Path
 import time
+from types import ModuleType
 
 import root_acm
+
+Sample = dict[str, int]
+Previous = tuple[int, Sample] | None
+
+
+def interface_window(
+    slot: int,
+    current: Sample,
+    previous: Previous,
+    totals: tuple[str, ...],
+    *,
+    setup: bool = False,
+) -> dict[str, object]:
+    start, end = current["start_us"], current["end_us"]
+    result: dict[str, object] = {
+        "start_us": start,
+        "end_us": end,
+        "carrier": current.get("carrier"),
+        "carrier_changes": current["carrier_changes"],
+        "delta": None,
+        "clock_step_us": None,
+    }
+    if previous is None:
+        return {**result, "interval": "baseline"}
+    index, old = previous
+    low, high = start - old["end_us"], end - old["start_us"]
+    if slot != index + 1 or high > (60_000_000 if setup else 10_000_000):
+        return {**result, "interval": "gap"}
+    if low <= 0:
+        return {**result, "interval": "clock"}
+    result.update(elapsed_min_us=low, elapsed_max_us=high)
+    shift = current["shift_us"] - old["shift_us"]
+    # Allow both sequential clock-read brackets and subsecond corrections.
+    result["clock_step_us"] = shift if abs(shift) > 1_000_000 + high - low else 0
+    delta = {key: current[key] - old[key] for key in totals}
+    if current["replaced"] or min(delta.values()) < 0:
+        return {**result, "interval": "reset"}
+    if delta["carrier_changes"]:
+        return {**result, "interval": "carrier-change"}
+    if "carrier" not in current or "carrier" not in old:
+        return {**result, "interval": "unknown"}
+    if current["carrier"] != old["carrier"]:
+        return {**result, "interval": "carrier-change"}
+    if setup and not current["carrier"]:
+        return {**result, "interval": "carrier-down"}
+    return {**result, "interval": "adjacent", "delta": delta}
+
+
+class SetupProgress:
+    """One hold, independent of both surrounding startup baselines."""
+
+    def __init__(self, unavailable: Callable[[str, str], None]) -> None:
+        self.previous: Previous = None
+        self.unavailable = unavailable
+
+    def sample(
+        self,
+        fd: int,
+        client: ModuleType,
+        clock: Callable[[], float],
+        start: float,
+        slot: int,
+        check: Callable[[], None],
+        finish: Callable[[], bool],
+    ) -> None:
+        check()
+        now = clock()
+        if finish():
+            return
+        label = f"setup-progress {slot}"
+        # A late STATUS must not borrow the next grid point's budget.
+        deadline = now + client.PSI_SECONDS
+        if deadline >= start + (slot + 1) * 30:
+            self.previous = None
+            print(label, "skipped_budget", flush=True)
+            return
+        pressure, network = client.psi2(fd)
+        if clock() >= deadline:
+            raise TimeoutError("installed PSI2 exceeded its deadline")
+        check()
+        row: dict[str, object] = {
+            "host_elapsed_us": int((now - start) * 1_000_000),
+            "psi_available": pressure is not None,
+            "interval": "unavailable",
+            "delta": None,
+        }
+        if network is None:
+            self.previous = None
+        else:
+            row.update(
+                interface_window(
+                    slot,
+                    network,
+                    self.previous,
+                    client.observations.INTERFACE_TOTALS,
+                    setup=True,
+                )
+            )
+            self.previous = slot, network
+        print(label, json.dumps(row, separators=(",", ":")), flush=True)
+        if pressure is None or network is None:
+            self.unavailable(label, "incomplete PSI2 observation")
+
+
+def setup_window(
+    fd: int,
+    minutes: int,
+    check: Callable[[], None],
+    finish: Callable[[], bool],
+    progress: SetupProgress | None,
+    client: ModuleType,
+    clock: ModuleType,
+) -> None:
+    """Keep the installed connection until the final scheduled sample."""
+    start = clock.monotonic()
+    deadline = start + minutes * 60
+    print(f"setup-window started minutes={minutes}", flush=True)
+    while True:
+        slot = int((clock.monotonic() - start) // 30) if progress else 0
+        check()
+        timeout = 5
+        status_deadline = clock.monotonic() + timeout
+        state = client.status_once(fd, timeout=timeout)
+        if clock.monotonic() >= status_deadline:
+            raise TimeoutError("installed status exceeded its deadline")
+        check()
+        print(f"setup-window systemd state={state}", flush=True)
+        now = clock.monotonic()
+        if finish() or now >= deadline:
+            reason = "early" if now < deadline else "elapsed"
+            print(f"setup-window {reason} seconds={now - start:.1f}", flush=True)
+            return
+        # Keep checks on the original clock grid. Never replay a missed check.
+        due = min(deadline, start + ((now - start) // 30 + 1) * 30)
+        if progress is not None:
+            progress.sample(fd, client, clock.monotonic, start, slot, check, finish)
+        while not finish() and (remaining := due - clock.monotonic()) > 0:
+            clock.sleep(min(1.0, remaining))
 
 
 def _attribute(path: Path) -> str:

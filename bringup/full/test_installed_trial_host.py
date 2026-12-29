@@ -267,6 +267,24 @@ class InstalledTrialTests(InstalledTrialFixture):
     def test_setup_duration(self) -> None:
         self.setup_schedule("elapsed")
 
+    def test_setup_progress(self) -> None:
+        self.setup_schedule("elapsed", progress=True)
+
+    def test_setup_progress_early(self) -> None:
+        self.setup_schedule("early", progress=True)
+
+    def test_setup_progress_incomplete(self) -> None:
+        self.setup_schedule("unavailable", progress=True)
+
+    def test_setup_progress_malformed(self) -> None:
+        self.setup_schedule("malformed", progress=True)
+
+    def test_setup_progress_replacement(self) -> None:
+        self.setup_schedule("changed", progress=True)
+
+    def test_setup_progress_timeout(self) -> None:
+        self.setup_schedule("timeout", progress=True)
+
     def test_setup_signal_and_incomplete_return(self) -> None:
         self.setup_schedule("early")
 
@@ -304,12 +322,12 @@ class InstalledTrialTests(InstalledTrialFixture):
             transfer._setup_window(7, 2, lambda: None, lambda: False)
         self.assertEqual(checks, [0, 73, 90, 120])
 
-    def setup_schedule(self, case: str) -> None:
+    def setup_schedule(self, case: str, *, progress: bool = False) -> None:
         now = 0.0
         prior = signal.getsignal(signal.SIGUSR1)
         count = 11 if case == "elapsed" else 2
         start = (count - 1) * 30
-        end = start + (1500 if case in ("elapsed", "late-expiry") else 7)
+        end = start + (7 if case in ("early", "late-signal") else 1500)
 
         def pause(seconds: float) -> None:
             nonlocal now
@@ -349,6 +367,31 @@ class InstalledTrialTests(InstalledTrialFixture):
                             self.status(check)
                             return
                         self.status(check)
+                        if progress and due < end:
+                            if case == "timeout":
+                                self.token(b"PSI2")
+                                return
+                            if case == "malformed":
+                                answer(b"PSI2", b"broken")
+                                return
+                            if case == "changed":
+                                token = self.token(b"PSI2")
+                                (self.device / "devnum").write_text("18\n")
+                                self.reply(
+                                    b"FRICO_PSI2_V1 "
+                                    + token
+                                    + b" unavailable / unavailable"
+                                )
+                                return
+                            us = int(now * 1_000_000)
+                            pressure = f"{us} {us + 1} 1 3 2 5 4"
+                            net = f"{us + 2} {us + 3} 0 0 1 2 {us} 0 0 0 0 0"
+                            if case == "unavailable":
+                                if due == start:
+                                    pressure = "unavailable"
+                                if due == start + 60:
+                                    net = "unavailable"
+                            check = answer(b"PSI2", f"{pressure} / {net}".encode())
                 self.login_samples([], 1)
                 self.assertEqual(now, end if final else 30 * i)
                 answer(
@@ -393,6 +436,7 @@ class InstalledTrialTests(InstalledTrialFixture):
                 peer,
                 "--extra-minutes",
                 "25",
+                *(["--setup-progress"] if progress else []),
                 "--login-samples",
                 str(count),
                 "--display",
@@ -414,17 +458,45 @@ class InstalledTrialTests(InstalledTrialFixture):
                 "installed status exceeded its deadline", self.errors.getvalue()
             )
             self.assertNotIn("login 2 ", out)
-        if case in ("invalid", "replacement", "late-expiry", "late-signal"):
+        if case in (
+            "invalid",
+            "replacement",
+            "late-expiry",
+            "late-signal",
+            "malformed",
+            "changed",
+            "timeout",
+        ):
             self.assertIn("installed setup window:", self.errors.getvalue())
             self.assertNotIn("root USB detached", out)
             self.assertNotIn("present-summary", out)
             return
-        self.assertIn(f"setup-window {case} seconds={end - start}.0", out)
+        reason = "early" if case == "early" else "elapsed"
+        self.assertIn(f"setup-window {reason} seconds={end - start}.0", out)
         self.assertIn("root USB detached", out)
         self.assertIn("present-summary", out)
         if case == "early":
             self.assertIn("Incomplete observations: hands", self.errors.getvalue())
         rows = out.splitlines()
+        extra = [
+            json.loads(s.split(" ", 2)[2])
+            for s in rows
+            if s.startswith("setup-progress ")
+        ]
+        self.assertEqual(len(extra), (1 if case == "early" else 50) if progress else 0)
+        if progress:
+            self.assertEqual(extra[0]["interval"], "baseline")
+            if case != "early":
+                self.assertEqual(extra[1]["delta"]["rx_bytes"], 30_000_000)
+                self.assertEqual(extra[-1]["host_elapsed_us"], 1_470_000_000)
+        if case == "unavailable":
+            self.assertFalse(extra[0]["psi_available"])
+            self.assertEqual(extra[2]["interval"], "unavailable")
+            self.assertEqual(extra[3]["interval"], "baseline")
+            self.assertIn(
+                "Incomplete observations: setup-progress 0, setup-progress 2",
+                self.errors.getvalue(),
+            )
         self.assertEqual(sum(s.startswith("login ") for s in rows), count)
         for name in ("psi", "interface"):
             (line,) = [s for s in rows if s.startswith(f"{name} {count}.0 ")]
