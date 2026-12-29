@@ -1,0 +1,71 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -u
+umask 077
+cd /run || exit 1
+exec >station.rows
+mkfifo -m600 station.pipe || exit 1
+source /usr/libexec/station-functions
+exec 8<>station.pipe
+read -r now _ </proc/uptime
+deadline=$((SECONDS+2250-${now%.*}))
+work=station.events
+mkdir -m700 "$work" || exit 1
+mkfifo -m600 "$work/end" "$work/guard" || exit 1
+finish(){
+    station_close
+    exec 9>&-
+    # The guard owns no child and cannot keep the end FIFO open.
+    local left=$((deadline-SECONDS)) guard rc
+    (( left <= 5 )) || left=5
+    (
+        if (( left > 0 )); then
+            read -r -t "$left" <>"$work/guard" || :
+        fi
+        kill -KILL -- "-$timeline" 2>/dev/null
+    ) &
+    guard=$!
+    wait "$timeline" 2>/dev/null
+    rc=$?
+    kill "$guard" 2>/dev/null || :
+    wait "$guard" 2>/dev/null || :
+    (( rc == 0 && SECONDS < deadline )) || echo STATION_INCOMPLETE timeline
+}
+exec 9<>"$work/end" || exit 1
+timeout -k 2s 2410s /usr/libexec/station-timeline \
+    <"$work/end" 9>&- 8>&- >"$work/timeline" 2>/dev/null &
+timeline=$!
+trap finish EXIT
+trap 'exit 1' TERM INT
+take(){
+    echo "POINT $1"
+    station sample "$deadline"
+    ((station_open)) || exit 1
+}
+read_event(){
+    local left=$((deadline-SECONDS-1))
+    (( left > 0 )) || return 1
+    IFS= read -t "$(( left < $1 ? left : $1 ))" -r event <&8
+}
+take initial
+systemd-notify --ready 9>&- 8>&- || exit 1
+while (( SECONDS+1 < deadline )); do
+    if ! read_event 20; then event=periodic; fi
+    case "$event" in
+        periodic|ready|helper|paint|visual) take "$event";;
+        stop)
+            take final
+            station teardown "$deadline"
+            ((station_open)) || exit 1
+            touch station.mark 9>&- 8>&- || exit 1
+            read_event 115 && [[ $event = after ]] || exit 1
+            take after
+            trap - EXIT
+            finish
+            touch station.done || exit 1
+            exit 0;;
+        *) exit 1;;
+    esac
+done
+echo STATION_INCOMPLETE
+exit 1

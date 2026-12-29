@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Generate the observer overlay only, from the reviewed #1038 source."""
+
+from hashlib import sha256
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+BASE = "d5b927d3bd17f7f23dd16a12e9d9d799bc2627a2ba0cbc6a3d1abec8406ab14a"
+ORIGINAL = "269c8964ba33e4fb12eac8d47c2d325935bdb2f0e23b6cfa91e4d35a38461696"
+WRAPPER = "fce88ee0ccff5003e652ba5ee659c6ae989829ac2b07870f784ba11f54f23f78"
+
+
+def caller(source: bytes) -> bytes:
+    if sha256(source).hexdigest() != BASE:
+        raise ValueError("unexpected welcome source")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "welcome_observer.py"
+        path.write_bytes(source)
+        for delta in ("welcome.patch", "handoff.patch"):
+            subprocess.run(
+                ["patch", "--batch", "--fuzz=0", str(path), str(HERE / delta)],
+                cwd=tmp,
+                check=True,
+                timeout=5,
+            )
+            if (
+                delta == "welcome.patch"
+                and sha256(path.read_bytes()).hexdigest() != ORIGINAL
+            ):
+                raise ValueError("unexpected original caller")
+        return path.read_bytes()
+
+
+def wrapper(source: bytes) -> bytes:
+    if sha256(source).hexdigest() != WRAPPER:
+        raise ValueError("unexpected welcome wrapper")
+    settled = source.replace(b"welcome_observer.py", b"seat_settled.py")
+    return settled.replace(b"timeout -k 5 2050 ", b"timeout -k 5 2360 ")
+
+
+def prepare(source: Path, dest: Path) -> None:
+    files = {
+        "welcome_observer.py": caller(source.read_bytes()),
+        "observe-welcome.sh": wrapper(
+            source.with_name("observe-welcome.sh").read_bytes()
+        ),
+        "bridge.py": (HERE / "bridge.py").read_bytes(),
+        "radio": (HERE / "radio").read_bytes(),
+        "station-timeline": (HERE.parent / "station-timeline").read_bytes(),
+        "station-functions": (HERE.parent / "station-observer.md")
+        .read_bytes()
+        .split(b"```bash\n")[1]
+        .split(b"```")[0],
+        "observe-station": (HERE.parent / "observe-station").read_bytes(),
+    }
+    dest.mkdir(mode=0o700)
+    for name, data in files.items():
+        out = dest / name
+        out.write_bytes(data)
+        out.chmod(0o644 if name.endswith(".py") else 0o755)
+
+
+if __name__ == "__main__":
+    prepare(*map(Path, sys.argv[1:]))
