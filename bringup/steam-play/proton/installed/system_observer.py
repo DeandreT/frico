@@ -10,7 +10,16 @@ import sys
 from time import monotonic as clock
 from time import sleep
 
-from evidence import Stable, accepted, outcomes, receipts, reported, samples, wine_exits
+from evidence import (
+    Stable,
+    accepted,
+    outcomes,
+    receipts,
+    reported,
+    samples,
+    stage_summary,
+    wine_exits,
+)
 from placement import require
 import seat_identity
 from seat_memory import drained, shared_pair
@@ -379,7 +388,7 @@ def run() -> int:
         log("invocation-timeout", expired)
         text = output.decode(errors="replace")
         result = outcomes(text)
-        log("stages", result)
+        print("SWAP_DETAIL stages", stage_summary(text, result), flush=True)
         lines = text.splitlines()
         print("SWAP_DETAIL samples", samples(lines), flush=True)
         for row in lines:
