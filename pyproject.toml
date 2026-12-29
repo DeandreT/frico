@@ -45,6 +45,9 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/install/**/*.py" = "py312"
 "bringup/image/**/*.py" = "py312"
 "bringup/kernel/**/*.py" = "py312"
+"bringup/steam-play/native-wsi/displayless.py" = "py311"
+"bringup/steam-play/native-wsi/seat.py" = "py311"
+"bringup/steam-play/proton/test_seat_composition.py" = "py311"
 "bringup/steam-repair/check.py" = "py311"
 "bringup/steam-repair/stage.py" = "py311"
 "bringup/ufs/**/*.py" = "py311"
@@ -162,7 +165,7 @@ roots = ["bringup/volume-route"]
 
 [tool.frico.python-quality.groups.bringup-proton]
 include = ["bringup/steam-play/proton/**/*.py"]
-roots = ["bringup/steam-play/proton"]
+roots = ["bringup/steam-play/proton", "bringup/full"]
 
 [tool.frico.python-quality.groups.bringup-seat-keys]
 include = ["bringup/seat-keys/**/*.py"]
