@@ -1,0 +1,13 @@
+[Unit]
+After=local-fs.target
+Before=user@1000.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/busybox true
+ExecStop=/usr/bin/python3.12 -IBu /fixture/reboot_probe.py read
+TimeoutStopSec=12
+StandardOutput=tty
+StandardError=null
+TTYPath=/dev/console
