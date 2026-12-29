@@ -52,12 +52,45 @@ interrupts a probe, shortens the regular schedule or commands a reboot.
 The host keeps the exclusive descriptor, checks the endpoint and requests
 strict systemd status at entry, every 30 seconds and on exit. Each request
 has a five-second timeout. Missed checks are skipped. A failed check stops
-observation before return. There are no login or progress samples during
-the wait. The final login and selected probes run afresh; pressure and
-interface counters start new baselines and tracking reports a gap. Guest
+observation before return. There are no login samples during the wait.
+By default the hold makes only status checks. The final login and selected
+probes run afresh; pressure and interface counters start new baselines and
+tracking reports a gap. Guest
 intervals and counters may span the pause and cannot show continuous
 progress. Terminal probes and any requested fresh bootloader challenge
 follow as usual.
+
+### Optional interface observations during the hold
+
+For a separately paired host and a guest with `interface-progress`, add
+`--setup-progress --psi --interface-progress` to the extended
+`--installed-trial --display --startup --extra-minutes 25` observation.
+Stage `transfer.py`, `wait_root.py`, `root_acm.py` and `feed.py` together
+with the matching `root-status/client.py` and `status_observations.py`.
+The ordinary five-second [PSI2 slots](../root-status/psi.md#optional-interface-progress)
+keep their own baselines and ten-second limit.
+
+After each successful nonterminal status check, including entry, the host
+can issue one PSI2 request if its separate 0.5-second deadline fits before
+the next grid point. At most 50 requests fit in 25 minutes or 120 in 60.
+There is no catch-up, retry, added hold time or exit probe. A finish request
+does not interrupt an in-flight query. The last partial interval is unknown.
+Timeout, invalid transport or a changed endpoint stops before return.
+Either unavailable half follows the normal incomplete-observation policy:
+`--return-on-unavailable --reboot-bootloader` allows a fresh challenged
+return with a nonzero result.
+
+`setup-progress <zero-based slot>` carries `skipped_budget` or compact JSON.
+`host_elapsed_us` is relative to hold entry. `psi_available` reports only
+pressure availability. Interface fields use guest monotonic microseconds,
+carrier state and transition count, and the same `clock_step_us` estimate
+as startup. Compare `delta` byte and event counts only on `adjacent`
+intervals using `elapsed_min_us` and `elapsed_max_us`. A missed slot or
+span over 60 seconds is a gap. An unavailable interface or budget skip
+clears the baseline. Overlapping clocks, replacement, counter reset,
+unknown carrier, carrier changes and sustained carrier down suppress
+deltas. Quiet and bursty traffic can have the same average. Whole-interface
+counts cannot establish connectivity, Steam throughput or setup completion.
 
 ### Persistence and return
 
