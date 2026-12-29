@@ -81,6 +81,11 @@ filesystem can change after first startup. Keep the final authenticated
 boot receipt for [boot-only return](RESTORE.md). A calculated plan digest,
 Fastboot transfer or separate state check cannot supply it.
 
+For **later boot-only maintenance** over installed Frico, see the optional
+[full-partition update](#guarded-boot-updates). The ordinary final installer
+writes only the image length. A shorter replacement can pass readback yet
+leave predecessor bytes that prevent stock return.
+
 ### Optional verified userdata staging
 
 For a guarded stage prepared above, `check-stage` checks local files only.
@@ -217,6 +222,58 @@ selects the current ACM endpoint; do not have a second reader on it.
    diagnostic privately with the paired `$MEDIA/boot.img` and
    `$MEDIA/state.spec` for restoration. These files come from the pair,
    outside the temporary installer directory.
+
+## Guarded boot updates
+
+Use `boot_update.py` to replace a known installed guarded pair on the same
+headset without selecting Android between writes. It takes the new canonical
+`boot.img` of length `N` and appends bytes `[N:]` from the verified original
+boot partition **only in a separate delivery file**. The ordinary `FRICOI02`
+plan, authenticated transfer and readback then cover the complete partition.
+The receiver still checks the live guarded state twice. It does not identify
+the predecessor, check live companions during installation or authorize
+recovery from an unknown or torn write. Keep the original records and
+establish the current device and installed context separately.
+
+Use the [host setup](#prepare-offline) and a fresh private `$WORK/update`.
+Keep prior media, captures and kits unchanged. In a separate `$MEDIA`
+directory assemble the [guarded repack](../full/STORAGE.md#guarded-state)
+(`boot.img`, `initramfs.gz`, `state.spec`) and a private copy of the
+original fresh `state.ext4` for offline inspection. Use the same Frame
+`$ROOT`. The host never delivers the state image. Supply the independently
+retained guarded specification pin, the trusted new repack's canonical
+`BOOT_SHA256`, and the [pre-install capture](RESTORE.md#preserve-the-source-and-installation-record)
+with the original `installed.json` and `geometry.txt` pins. Do not derive
+expected values from the copies being checked.
+
+```bash
+U=bringup/install/boot_update.py
+update=(--images "$IMAGES" --capture-sha256 "$CAPTURE_SHA256" \
+        --geometry-sha256 "$GEOMETRY_SHA256" --media "$MEDIA" \
+        --state-spec-sha256 "$STATE_SPEC_SHA256" --root "$ROOT" \
+        --boot-sha256 "$BOOT_SHA256" --installer "$WORK/update")
+python3 -B "$U" prepare "${update[@]}" --bundle "$BUNDLE" --init "$INIT"
+```
+
+Protect the entire kit. Its `boot.img` is the temporary installer;
+`boot.payload` is the full delivery file. Never flash either file. The
+printed plan digest describes intended bytes. It cannot prove completion.
+For a separately authorized update, start the feeder **before** launching
+the temporary installer:
+
+```bash
+python3 -B "$U" feed "${update[@]}" --replace-boot --acm -
+```
+
+The feeder repeats inspection, rebuilds the payload and plan, and checks
+the kit's payload, plan, key and embedded copies of the plan and key.
+Wait for `Ready for boot update: enter the new ACM path`. Use the temporary
+launch procedure above with `$WORK/update/boot.img`. Entering the new ACM
+path authorizes the complete boot write. Keep files stable throughout.
+Apply the [feeder result rules](#read-the-feeder-result), including ACK
+and cleanup failures. Retain the authenticated result with the canonical
+pair and record **`--stock-suffix`** for [both return commands](RESTORE.md#prepare-privately-and-return-boot).
+No interim stock boot is needed. Power loss can still leave a partial boot.
 
 ## Transfer and failure semantics
 

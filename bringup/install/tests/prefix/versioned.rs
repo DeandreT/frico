@@ -6,6 +6,8 @@ use std::io::Write;
 
 #[path = "successor.rs"]
 mod successor;
+#[path = "update.rs"]
+mod update;
 
 fn client(dir: &Path, phase: &str) -> Command {
     let mut cmd = Command::new("python3");

@@ -87,6 +87,17 @@ It reconstructs the `FRICOI02` final boot plan against the original geometry
 and compares its digest with the independently recorded successful boot
 installation. A different repack needs its own completed installation record.
 
+For an installation made with [boot_update.py](README.md#guarded-boot-updates),
+add **`--stock-suffix`** to `return_args` for both `prepare` and `feed`.
+Use the canonical repack as `$MEDIA`, never the temporary installer or
+`boot.payload`. The host verifies the canonical image and reconstructs the
+full installation plan from that image and the original capture's suffix.
+Supply the authenticated result from this update. A predecessor result or
+the digest of a shorter plan cannot substitute. Omit the flag for ordinary
+final installs. If the image fills boot exactly, the two plans coincide.
+The flag never relaxes the target's whole-partition comparison or repairs
+residue from an earlier short write.
+
 `FRICOR02` appends the exact specification after the four full context
 digests. The target checks live partition identities and sizes, ext4 UUID
 and extent, all 4096 guard bytes, paired boot with stock tail and all three
