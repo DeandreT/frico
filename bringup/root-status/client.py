@@ -62,7 +62,7 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
-    absolute_reply = kind in (b"PSI", b"TRACKING2", b"XCPU")
+    absolute_reply = kind in (b"PSI", b"TRACKING2", b"STOCK", b"XCPU")
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -812,6 +812,59 @@ def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
             result[k]["coverage"] == "unavailable" for k in ("lifecycle", "camera")
         ),
     )
+    return result
+
+
+def stock_tracking(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
+    """One stock feed observation; age and confidence are independent."""
+    text = _query(fd, 4.5, False, b"STOCK", strict=True)
+    if text == "unavailable":
+        return {"sample_ms": None, "incomplete": True, "gap": True}
+    stamp, *fields = text.split(" ")
+    if not re.fullmatch(r"0|[1-9][0-9]{0,12}", stamp) or (
+        previous_ms is not None and int(stamp) <= previous_ms
+    ):
+        raise ValueError("invalid stock timestamp")
+    unit = "missing inactive skipped starting failed unknown"
+    progress = "advancing stationary unknown"
+    allowed = {
+        "cdsp_unit": unit + " completed",
+        "listener": unit + " running restarting",
+        "daemon": unit + " running restarting",
+        "cdsp": "running offline crashed suspended absent unknown",
+        "feed": "absent invalid initialized unknown",
+        "generation": "waiting baseline same changed replaced reset unknown",
+        "camera": progress,
+        "imu": progress,
+        "poses": progress,
+        "pose_age": "fresh stale absent unknown",
+        "confidence": "zero positive unknown",
+        "heartbeat": "recent old unknown",
+    }
+    result: dict[str, Any] = {"sample_ms": int(stamp)}
+    for (name, values), value in zip(allowed.items(), fields, strict=True):
+        if value not in values.split():
+            raise ValueError("invalid stock observation")
+        result[name] = value
+    generation = result["generation"]
+    same = generation == "same"
+    if (
+        (result["feed"] == "initialized") != (generation != "unknown")
+        or (generation == "unknown" and result["heartbeat"] != "unknown")
+        or any((value != "unknown") != same for value in fields[6:8])
+        or (not same and result["poses"] != "unknown")
+        or (result["poses"] == "unknown" and result["pose_age"] != "unknown")
+        or (result["poses"] == "advancing" and result["pose_age"] == "unknown")
+        or (not same and result["pose_age"] != "unknown")
+        or (result["pose_age"] in ("fresh", "stale"))
+        != (result["confidence"] != "unknown")
+        or (result["pose_age"] == "absent" and result["poses"] == "advancing")
+    ):
+        raise ValueError("inconsistent stock observation")
+    result["gap"] = generation in ("changed", "replaced", "reset", "unknown") or (
+        generation == "baseline" and previous_ms is not None
+    )
+    result["incomplete"] = "unknown" in fields[:5] or result["feed"] == "invalid"
     return result
 
 

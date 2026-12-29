@@ -15,6 +15,8 @@ mod probes;
 mod psi;
 mod startup;
 mod steamvr;
+#[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+mod stock;
 mod turnip;
 #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
 mod volume;
@@ -190,6 +192,8 @@ fn serve(
     tracking: fn() -> String,
     #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
     mut tracking2: impl FnMut() -> String,
+    #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+    mut stock: impl FnMut() -> String,
     panel: fn() -> String,
     platform: fn() -> String,
     aborts: fn() -> String,
@@ -259,6 +263,11 @@ fn serve(
                     "FRICO_OS_TRACKING2" => {
                         pending = None;
                         writeln!(tty, "FRICO_TRACKING2_V1 {id} {}", tracking2())?;
+                    }
+                    #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+                    "FRICO_OS_STOCK" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STOCK_V1 {id} {}", stock())?;
                     }
                     "FRICO_OS_TRACKING" => {
                         pending = None;
@@ -410,6 +419,8 @@ fn main() -> io::Result<()> {
         startup::tracking::snapshot,
         #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
         startup::tracking::interval::sampler(),
+        #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+        stock::sampler(),
         panel::snapshot,
         platform::snapshot,
         aborts::snapshot,

@@ -13,6 +13,7 @@ startup2 = []
 volume-probe = []
 persistence-probe = []
 tracking2 = []
+stock-tracking = []
 
 [dependencies]
 libc = "=0.2.191"

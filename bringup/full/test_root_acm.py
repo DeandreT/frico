@@ -223,15 +223,19 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_graphical_diagnostics_together(self) -> None:
         self.schedule(volume=True, paired=True, interval=True, psi=True)
 
+    def test_stock_replaces_tracking_in_graphical_schedule(self) -> None:
+        self.schedule(volume=True, paired=True, stock=True, psi=True)
+
     def schedule(
         self,
         volume: bool,
         paired: bool = False,
         interval: bool = False,
         psi: bool = False,
+        stock: bool = False,
     ) -> None:
         (self.device / "devnum").write_text("17\n")
-        combined = interval and psi
+        combined = (interval or stock) and psi
         terminal = ["--power", "--services", "--turnip", "--vkd3d", "--audio"]
         args = self.command(
             "--display",
@@ -245,6 +249,7 @@ class EarlyPlatformTests(RootAcmFixture):
             "--hands-on-display",
             "--tracking",
             *(["--tracking2"] if interval else []),
+            *(["--stock-tracking"] if stock else []),
             "--steamvr",
             "--platform",
             "--sharp-panel",
@@ -309,7 +314,25 @@ class EarlyPlatformTests(RootAcmFixture):
                     if slot == 0:
                         if sample == 2:
                             answer(b"HANDS", b"unknown unknown", 1)
-                        if interval:
+                        if stock:
+                            state = (
+                                "baseline"
+                                if sample == 1
+                                else "changed"
+                                if sample == 5
+                                else "same"
+                            )
+                            detail = (
+                                "advancing advancing advancing fresh positive"
+                                if state == "same"
+                                else "unknown unknown unknown unknown unknown"
+                            )
+                            answer(
+                                b"STOCK",
+                                f"{(start + 30) * 1000} completed running running running initialized {state} {detail} recent".encode(),
+                                1,
+                            )
+                        elif interval:
                             lane = "gap/0" if combined and sample == 5 else "ok/0"
                             data = f"{start * 1000} {(start + 30) * 1000} {lane} ok/0".encode()
                             answer(b"TRACKING2", data, 1)

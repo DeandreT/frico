@@ -247,6 +247,13 @@ settings and submission age with camera rejection, hold and recovery times.
 Missing scene summaries leave the settings unknown. The same skip, failure
 and return rules apply.
 
+For a stock tracker trial, `--display --startup --tracking --stock-tracking`
+uses the [stock metadata observation](../root-status/README.md#stock-tracking)
+in the same slot. It requires a `stock-tracking` build and excludes
+`--tracking2`. It does not select a driver or start any service. Compare
+successive samples: a baseline or generation change alone cannot establish
+progress. Missing publications between observations can go undetected.
+
 For a normal diagnostic with the matching PLATFORM responder, add
 `--early-platform` to `--display --startup`. Only new SteamVR service
 `platform_rejection` markers in the first or last STARTUP journal window

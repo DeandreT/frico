@@ -39,6 +39,17 @@ fn session(trial: bool) {
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
         .env(
+            "FRICO_TEST_STOCK",
+            if cfg!(all(
+                feature = "stock-tracking",
+                not(feature = "display-test")
+            )) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
             "FRICO_TEST_TRACKING2",
             if cfg!(all(feature = "tracking2", not(feature = "display-test"))) {
                 "1"
@@ -158,6 +169,10 @@ fn session(trial: bool) {
         || "300 ok limited imu-request/10/10 pose-thread/20/240".into(),
         #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
         || "300 400 ok/2 sw/310 ph/330 limited/1 ex/330".into(),
+        #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
+        || {
+            "450 completed running running running initialized same advancing advancing advancing fresh positive recent".into()
+        },
         || "200 203 0 tail 120/130/read 125/135/error ? ?".into(),
         || {
             "phoenix/sm8250 pico4 unavailable unavailable tail 3 0 1 empty 88/empty/vrserver 88/empty/vrserver".into()
