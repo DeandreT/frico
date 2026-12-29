@@ -42,10 +42,28 @@ def displacement(
     return [b - a for a, b in zip(first, last)]
 
 
-def check(log: str, name: str) -> None:
+def verified_case(log: str, name: str) -> str:
     end = f"END {name} status=0\n"
     case, found, _ = log.split(f"CASE {name}\n", 1)[1].partition(end)
     assert found and "CASE " not in case
+    verify_rows(case, name)
+    stages = [
+        "Basalt with cam_count=4",
+        "SqrtKeypointVioEstimator initialized",
+        "SLAM tracking (Basalt)",
+        "Stopping HMD pose update thread",
+        "Finished VIOFilter",
+        "SLAM: ",
+        "CLEANUP valid=",
+    ]
+    positions = [case.index(stage) for stage in stages]
+    assert positions == sorted(positions)
+    assert "FIXTURE station close" in case and "FIXTURE SSC close" in case
+    assert "Using VIO config /usr/share/pico4-basalt/pico4-vio.json" in case
+    return case
+
+
+def verify_rows(case: str, name: str) -> None:
     assert "CAPTURE closed sets=24\n" in case
     scans = [
         list(map(int, line.split()[1:]))
@@ -65,19 +83,10 @@ def check(log: str, name: str) -> None:
             assert scan == expected, (name, scan, expected)
     for slot in range(1, 5):
         assert len({s[slot] for s in scans}) == (24 if name == "moving" else 1)
-    stages = [
-        "Basalt with cam_count=4",
-        "SqrtKeypointVioEstimator initialized",
-        "SLAM tracking (Basalt)",
-        "Stopping HMD pose update thread",
-        "Finished VIOFilter",
-        "SLAM: ",
-        "CLEANUP valid=",
-    ]
-    positions = [case.index(stage) for stage in stages]
-    assert positions == sorted(positions)
-    assert "FIXTURE station close" in case and "FIXTURE SSC close" in case
-    assert "Using VIO config /usr/share/pico4-basalt/pico4-vio.json" in case
+
+
+def check(log: str, name: str) -> None:
+    case = verified_case(log, name)
     poses: list[Sample] = []
     tracked: list[Sample] = []
     images: list[Sample] = []

@@ -58,11 +58,13 @@ done
 target=aarch64-linux-gnu.2.39
 capture=()
 sensor_flags=()
-if [[ ${8:-} == motion ]]; then
+if [[ ${8:-} == motion || ${8:-} == aligned ]]; then
     echo "787136e02024254b355d1aae427799c206456307040ecc29d543962179364a96  $sdk/pico4-monado/pico4_cam.h" | sha256sum -c -
     rustc +nightly -Zthreads=4 -C link-arg=-fuse-ld=mold --edition=2024 -O "$here/camera_scene.rs" -o scene
-    ./scene
-    zig cc -target "$target" -O2 -I"$sdk/pico4-monado" -c "$here/camera_capture.c" -o capture.o
+    ./scene "$8"
+    capture_flags=()
+    if [[ $8 == aligned ]]; then capture_flags=(-DALIGNED); fi
+    zig cc -target "$target" -O2 "${capture_flags[@]}" -I"$sdk/pico4-monado" -c "$here/camera_capture.c" -o capture.o
     capture=(capture.o)
     sensor_flags=(-Dpico4_ssc_read=unused_rotation_read)
 fi
@@ -70,10 +72,13 @@ zig cc -target "$target" -O2 -I"$sdk/pico4-monado" "${sensor_flags[@]}" -c "$her
 zig c++ -target "$target" -O2 -std=c++17 -fno-exceptions -fno-rtti \
     -isystem "$sdk" -c "$here/pico_basalt.cpp" -o host.o
 zig cc -target "$target" host.o sensors.o "${capture[@]}" -ldl -lm -lpthread -rdynamic -o tree/init
-loader=$frame/usr/lib/ld-linux-aarch64.so.1
-cp "$loader" tree/lib/
+loader=$PWD/tree/lib/ld-linux-aarch64.so.1
+install -m755 "$frame/usr/lib/ld-linux-aarch64.so.1" "$loader"
 for elf in tree/init tree/driver_monado.so tree/lib/libbasalt.so; do
-    qemu-aarch64 "$loader" --library-path "$frame/usr/lib:$providers/usr/lib" --list "$elf" >deps
+    qemu-aarch64 "$loader" --library-path "$frame/usr/lib:$providers/usr/lib" --list "$elf" >deps || {
+        cat deps >&2
+        exit 1
+    }
     while read -r name arrow path rest; do
         if [[ $arrow == '=>' && $path == /* && $name != */* ]]; then cp -L "$path" "tree/lib/$name"; fi
     done <deps
@@ -85,6 +90,9 @@ timeout 100 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max,cntfrq=1920
     -display none -monitor none -serial stdio -nic none -kernel "$kernel" -initrd initrd \
     -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' >result
 grep -E 'CASE |calibration in|Using VIO config|cameras failed|CLEANUP|END |HOST PASS' result
+if [[ ${8:-} == aligned ]]; then
+    exec python3 -IB "$here/camera_time.py"
+fi
 grep -q '^BASALT HOST PASS' result
 if [[ ${8:-} == motion ]]; then
     exec python3 -IB "$here/camera_motion.py"

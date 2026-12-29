@@ -83,6 +83,41 @@ can overshoot the image-time trajectory. This checks visual contribution
 and shutdown, without qualifying real-time accuracy or physical capture.
 Require the host scorer to exit successfully for both runs.
 
+### Prediction at guest sensor time
+
+Use `aligned` in place of `motion` in a fresh directory. This measurement
+uses the guest's unscaled 19.2 MHz counter for both sensor streams. It
+delivers every twelfth scene exposure (480 ms apart) and retains the middle
+120 textured rows. At 0.0225 m/s the moving rig advances 10.8 mm per set.
+The stationary arm receives the same gravity and zero gyro. The renderer
+and outgoing row checks are shared with `motion`.
+
+Read the timing report alongside the guest log. It lists missing visual
+updates, delivery and fusion lag, and samples with tracked XRT position
+separately from all queried XRT poses and valid OpenVR callbacks. The
+driver can hold a position after 500 ms without a fresh visual update.
+OpenVR validity alone cannot distinguish that condition.
+
+Within the trajectory, XRT availability uses every sampled query as the
+denominator. Position-invalid rows count toward missing availability only.
+Position-valid errors include held positions; tracked errors require both
+position bits. Gaps measure intervals between successive qualifying samples
+and exclude leading and trailing absence. The OpenVR stream samples every
+eighth accepted callback independently. Orientation alone can qualify a
+callback, and its position can reflect the standing offset or a held pose.
+It has no per-position flags to match against the XRT queries.
+
+Run `python3 -IB xr/driver/tests/test_camera_time.py` for the synthetic
+scoring regression without a guest.
+
+The reference starts at the first scheduled exposure midpoint. Compare
+XRT at query time and OpenVR at callback time against the rig's +Z
+trajectory with the fixed headset offset and OpenVR standing height.
+The report separates the first five exposure intervals from the remainder
+and retains prediction error without fitting a time shift or distance scale.
+A successful diagnostic exit means the inputs and shutdown were verified;
+it does not certify tracking cadence, accuracy or hardware performance.
+
 ### Headset key fixture
 
 Use a private scratch directory on Linux, the Phoenix `Image`, restored

@@ -20,6 +20,7 @@ static void *provider, *hmd;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static bool motion;
 extern "C" bool capture_done() __attribute__((weak));
+extern "C" void capture_timing() __attribute__((weak));
 static unsigned valid;
 static double first[4], change;
 
@@ -67,7 +68,7 @@ static void exercise(const void *, void *context) {
         frico_lifecycle_frame(provider);
         usleep(10000);
     }
-    if (motion) usleep(150000);
+    if (motion) usleep(capture_timing ? 1000000 : 150000);
     frico_lifecycle_deactivate(hmd);
     if (motion) {
         // The built-in diagnostic preserves the XRT position-tracked bit that
@@ -86,6 +87,7 @@ static void exercise(const void *, void *context) {
         }
     }
     frico_lifecycle_cleanup(provider);
+    if (capture_timing) capture_timing();
     printf("CLEANUP valid=%u rotation-change=%g\n", valid, change);
     assert(valid >= 3 && (motion || change > 0.0001));
 }
