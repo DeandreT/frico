@@ -19,6 +19,11 @@ from storage import prepare, require_guarded_init, reuse
 
 from frico_system.native_boundary import verify_static_aarch64_elf
 
+TRIAL_MARKER = b"FRICO_INSTALLED_TRIAL_V1\n"
+TRIAL_DROP_IN = (
+    b"[Service]\nExecStart=\nExecStart=/usr/lib/frico/root-status --allow-bootloader\n"
+)
+
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -149,6 +154,58 @@ def display_profile(
     if any(e.path in tree for e in additions):
         raise ValueError("conflicting display-test profile")
     archive.extend(additions)
+
+
+def installed_trial_profile(
+    archive: list[CpioEntry], binary: bytes, selected: bool
+) -> None:
+    if selected != (TRIAL_MARKER in binary):
+        raise ValueError("use matching --installed-trial and installed-trial init")
+    if not selected:
+        return
+    tree = {e.path: e for e in archive}
+    units = "private/etc/systemd/system/"
+    service = "frico-root-status.service"
+    drop = units + service + ".d/trial.conf"
+    exe = "private/usr/lib/frico/root-status"
+    expected = [
+        CpioEntry(
+            units + service,
+            stat.S_IFREG | 0o644,
+            (
+                Path(__file__).resolve().parents[1] / "root-status" / service
+            ).read_bytes(),
+        ),
+        CpioEntry(
+            units + "sysinit.target.wants/" + service,
+            stat.S_IFLNK | 0o777,
+            b"../frico-root-status.service",
+        ),
+        CpioEntry(drop, stat.S_IFREG | 0o644, TRIAL_DROP_IN),
+    ]
+    if any(tree.get(item.path) != item for item in expected):
+        raise ValueError("installed trial needs staged status service and trial.conf")
+    for name, item in tree.items():
+        if any(
+            path.startswith(name + "/") for path in [exe, *(e.path for e in expected)]
+        ) and not stat.S_ISDIR(item.mode):
+            raise ValueError("invalid installed trial overlay ancestor")
+        if (
+            f"/{service}.d/" in name and name != drop
+        ) or name == units + "default.target":
+            raise ValueError("conflicting installed trial override")
+    responder = tree.get(exe)
+    if (
+        responder is None
+        or responder.mode != stat.S_IFREG | 0o755
+        or b"--allow-bootloader" not in responder.data
+        or b"FRICO_OS_BOOTLOADER_V1" not in responder.data
+    ):
+        raise ValueError("installed trial needs the physical trial responder")
+    verify_static_aarch64_elf("exec_4m", responder.data)
+    archive.append(
+        CpioEntry("installed-trial.spec", stat.S_IFREG | 0o400, TRIAL_MARKER)
+    )
 
 
 def verify_cv_layers(archive: list[CpioEntry]) -> None:
@@ -322,7 +379,14 @@ def pack(
     cv_kernel: Path | None = None,
     guarded_state: bool = False,
     state_spec_sha256: str | None = None,
+    installed_trial: bool = False,
 ) -> None:
+    if installed_trial and (
+        state_spec is None or state_spec_sha256 is None or cv_kernel is None
+    ):
+        raise ValueError(
+            "installed trial requires a guarded matching repack and --cv-kernel"
+        )
     if guarded_state and state_gib is None:
         raise ValueError("--guarded-state requires fresh --state-gib media")
     if state_spec_sha256 is not None and state_spec is None:
@@ -369,6 +433,7 @@ def pack(
     if guarded_state or state_spec_sha256 is not None:
         require_guarded_init(binary)
     archive = entries(firmware, overlays)
+    installed_trial_profile(archive, binary, installed_trial)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
     if cv_kernel is not None:
         verify_cv_layers(archive)
@@ -530,6 +595,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--raw", action="store_true")
     parser.add_argument(
+        "--installed-trial",
+        action="store_true",
+        help="temporary physical root ACM for a guarded verified CV repack only",
+    )
+    parser.add_argument(
         "--wine-desktop",
         type=Path,
         help="seed fresh state with the pinned Wine desktop export and Steam Play tools",
@@ -592,4 +662,5 @@ if __name__ == "__main__":
         cv_kernel=args.cv_kernel,
         guarded_state=args.guarded_state,
         state_spec_sha256=args.state_spec_sha256,
+        installed_trial=args.installed_trial,
     )

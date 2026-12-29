@@ -166,7 +166,9 @@ Keep the board links, `pico4-vio.json`, Frame driver and providers unchanged.
   compressed home in both storage cases.
 
 Neither command includes guest display adapters, test services or a remote
-operator. For a separate temporary trial, explicitly add the
+operator. For a [temporary installed trial](INSTALLED-TRIAL.md), use the
+matching guarded repack and trial loader. The ordinary persistent loader
+does not create an ACM gadget. For a separate **streamed** trial, add the
 [ACM status and reboot service](../root-status/README.md) to that pack
 command only. Its optional station helper enables pairing, the graphics
 helper enables a Turnip probe, and `trial.conf` enables bootloader return
