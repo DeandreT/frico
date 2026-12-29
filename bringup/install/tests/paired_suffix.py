@@ -96,7 +96,9 @@ def observe(op: whole_return.Operation) -> None:
     with (
         local,
         remote,
-        subprocess.Popen([os.environ["RETURN_OBSERVER"]], stdin=remote) as child,
+        subprocess.Popen(
+            [os.environ["RETURN_OBSERVER"]], stdin=remote.fileno()
+        ) as child,
     ):
         remote.close()
         observed = measure.exchange(local.fileno(), recipient, request, geometry)
