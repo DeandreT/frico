@@ -6,6 +6,8 @@ mod direct;
 mod display;
 mod login;
 mod panel;
+#[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
+mod persistence;
 mod platform;
 mod power;
 mod probes;
@@ -225,6 +227,12 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
+                    "FRICO_OS_PERSISTENCE" => {
+                        pending = None;
+                        let result = persistence::snapshot();
+                        writeln!(tty, "FRICO_PERSISTENCE_V1 {id} {result}")?;
+                    }
                     #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
                     "FRICO_OS_VOLUME" => {
                         pending = None;

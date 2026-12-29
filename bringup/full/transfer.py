@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Feed a temporary Phoenix root and observe startup on one direct USB port."""
+"""Feed a temporary Phoenix root or attach to a guarded installed trial."""
 
 import argparse
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -20,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import feed
 import root_acm
-from wait_root import wait_root
+from wait_root import _fastboot, wait_root
 
 sys.path.insert(0, str(HERE.parent / "root-status"))
 import client
@@ -279,11 +280,70 @@ def observe_direct(fd: int) -> bool:
         time.sleep(1)
 
 
+@contextmanager
+def _upload(stream: Path, pin_file: Path) -> Generator[tuple[Path, str], None, None]:
+    if not pin_file.is_file() or not stream.is_file():
+        raise ValueError("expected regular pin and stream files")
+    if pin_file.stat().st_size > 128:
+        raise ValueError("expected a small root.sha256 file")
+    pin = pin_file.read_text("ascii").strip()
+    if not re.fullmatch("[0-9a-f]{64}", pin):
+        raise ValueError("expected root SHA-256")
+    with stream.open("rb") as source:
+        if source.read(2) != b"\x1f\x8b":
+            raise ValueError("expected a gzip stream")
+        # Keep the checked inode available to feed across the transition.
+        yield Path(f"/proc/self/fd/{source.fileno()}"), pin
+
+
+@contextmanager
+def _installed(port: str, seconds: int) -> Generator[int, None, None]:
+    # The streamed receiver uses the same descriptors. Never attach to a
+    # pre-existing root or send its greeting as a way of probing the peer.
+    previous = None
+    try:
+        device = root_acm.direct_device(port)
+    except FileNotFoundError:
+        pass
+    else:
+        previous = root_acm.connection(device)
+        if not _fastboot(device) or root_acm.connection(device) != previous:
+            raise ValueError(
+                "arm before the installed trial on an empty port or Fastboot"
+            )
+    print(f"Waiting for installed trial on {port}", flush=True)
+    with wait_root(port, seconds) as fd:
+        if root_acm.connection(root_acm.direct_device(port)) == previous:
+            raise ValueError("expected a fresh installed trial connection")
+        original = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd, termios.TCSANOW)
+            yield fd
+        finally:
+            if os.isatty(fd):
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("port", help="direct Linux USB port, e.g. 1-3")
-    parser.add_argument("stream", type=Path, help="unpadded root.gz")
-    parser.add_argument("pin", type=Path, help="root.sha256 from the matching pack")
+    parser.add_argument("stream", nargs="?", type=Path, help="unpadded root.gz")
+    parser.add_argument(
+        "pin", nargs="?", type=Path, help="root.sha256 from the matching pack"
+    )
+    parser.add_argument(
+        "--installed-trial",
+        action="store_true",
+        help="attach on fresh enumeration without a stream or pin (default wait 7200s)",
+    )
+    persistence = getattr(client, "persistence", None)
+    if callable(persistence):
+        parser.add_argument(
+            "--persistence",
+            action="store_true",
+            help="read one installed trial persistence result before any return",
+        )
+    parser.set_defaults(persistence=False)
     start = parser.add_mutually_exclusive_group()
     start.add_argument(
         "--wait", action="store_true", help="wait for Enter before opening"
@@ -292,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         "--wait-root",
         type=int,
         metavar="SECONDS",
-        help="wait 1–300 seconds for Fastboot to give way to the root gadget",
+        help="wait 1–300 seconds for root enumeration (up to 7200 for installed trials)",
     )
     parser.add_argument("--feed-only", action="store_true", help="skip OS status")
     parser.add_argument(
@@ -467,8 +527,25 @@ def main(argv: list[str] | None = None) -> int:
         not args.tracking or not callable(getattr(client, "stock_tracking", None))
     ):
         parser.error("--stock-tracking requires --tracking and the matching client")
-    if args.wait_root is not None and not 1 <= args.wait_root <= 300:
-        parser.error("--wait-root requires 1–300 seconds")
+    if args.persistence and not args.installed_trial:
+        parser.error("--persistence requires --installed-trial")
+    if args.installed_trial:
+        if (
+            args.stream is not None
+            or args.pin is not None
+            or args.feed_only
+            or args.wait
+            or args.direct
+            or args.capture_ufs is not None
+        ):
+            parser.error(
+                "--installed-trial excludes stream, pin, --feed-only, --wait, --direct and --capture-ufs"
+            )
+    elif args.stream is None or args.pin is None:
+        parser.error("stream and pin are required without --installed-trial")
+    limit = 7200 if args.installed_trial else 300
+    if args.wait_root is not None and not 1 <= args.wait_root <= limit:
+        parser.error(f"--wait-root requires 1–{limit} seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
         parser.error("--login-samples requires a count from 2 to 11")
     login = any(
@@ -523,6 +600,7 @@ def main(argv: list[str] | None = None) -> int:
     options = (
         {"strict": True}
         if strict
+        or args.installed_trial
         or args.direct
         or args.display
         or args.platform
@@ -585,31 +663,27 @@ def main(argv: list[str] | None = None) -> int:
             _prepare_capture(args.capture_ufs) if args.capture_ufs is not None else None
         )
         stage = "local inputs"
-        if not args.pin.is_file() or not args.stream.is_file():
-            raise ValueError("expected regular pin and stream files")
-        if args.pin.stat().st_size > 128:
-            raise ValueError("expected a small root.sha256 file")
-        pin = args.pin.read_text("ascii").strip()
-        if not re.fullmatch("[0-9a-f]{64}", pin):
-            raise ValueError("expected root SHA-256")
-        with args.stream.open("rb") as source:
-            if source.read(2) != b"\x1f\x8b":
-                raise ValueError("expected a gzip stream")
-            # Keep the checked inode available to feed's Path API across the transition.
-            stream = Path(f"/proc/self/fd/{source.fileno()}")
-            if args.wait:
-                input("Inputs ready. Press Enter at the root USB transition: ")
+        inputs = (
+            nullcontext() if args.installed_trial else _upload(args.stream, args.pin)
+        )
+        with inputs as upload:
+            if upload is None:
+                opener = _installed(args.port, args.wait_root or 7200)
+            else:
+                if args.wait:
+                    input("Inputs ready. Press Enter at the root USB transition: ")
+                print(f"Waiting for Phoenix root on {args.port}", flush=True)
+                opener = (
+                    wait_root(args.port, args.wait_root)
+                    if args.wait_root is not None
+                    else root_acm.open_root(args.port)
+                )
             stage = "root ACM"
-            print(f"Waiting for Phoenix root on {args.port}", flush=True)
-            opener = (
-                wait_root(args.port, args.wait_root)
-                if args.wait_root is not None
-                else root_acm.open_root(args.port)
-            )
             with opener as fd:
                 check = None
                 if (
                     strict
+                    or args.installed_trial
                     or args.direct
                     or args.display
                     or args.aborts
@@ -628,12 +702,16 @@ def main(argv: list[str] | None = None) -> int:
                             raise ValueError("root endpoint changed")
 
                     check = check_endpoint
-                stage = "root transfer"
-                print("Root ACM open; starting transfer", flush=True)
-                feed.feed(fd, stream, pin)
-                print("Root verified in RAM; OS startup unconfirmed", flush=True)
-                if args.feed_only:
-                    return 0
+                if upload is None:
+                    assert check is not None
+                    check()
+                else:
+                    stage = "root transfer"
+                    print("Root ACM open; starting transfer", flush=True)
+                    feed.feed(fd, *upload)
+                    print("Root verified in RAM; OS startup unconfirmed", flush=True)
+                    if args.feed_only:
+                        return 0
                 stage = "systemd status"
                 print("Waiting for systemd status", flush=True)
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
@@ -890,6 +968,25 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(volume), flush=True)
                     if volume["main"] != "same":
                         unavailable(stage, "volume metadata incomplete")
+                if args.installed_trial:
+                    stage = "installed trial endpoint"
+                    assert check is not None
+                    check()
+                    if args.persistence:
+                        stage = "persistence"
+                        assert callable(persistence)
+                        result = persistence(fd)
+                        check()
+                        if result not in (
+                            "written",
+                            "verified",
+                            "failed",
+                            "unavailable",
+                        ):
+                            raise ValueError("invalid persistence result")
+                        print(stage, result, flush=True)
+                        if result in ("failed", "unavailable"):
+                            incomplete.append(stage)
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None

@@ -28,6 +28,9 @@ def exercise_pty(trial: bool) -> None:
         feed(0, stream, "a" * 64)
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
+    if os.environ.get("FRICO_TEST_PERSISTENCE") == "true":
+        assert client.persistence(0) == "unavailable"
+        assert client.persistence(0) == "unavailable"
     assert client.aborts(0) == {
         "reports": 6,
         "missing": 1,

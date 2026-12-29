@@ -993,6 +993,14 @@ _PLATFORM = frozenset(
 )
 
 
+def persistence(fd: int, timeout: float = 4.5) -> str:
+    """Read the trial's boot-local result without starting a write or a return."""
+    data = _query(fd, timeout, False, b"PERSISTENCE", strict=True)
+    if data not in ("written", "verified", "failed", "unavailable"):
+        raise ValueError("invalid persistence result")
+    return data
+
+
 def volume_metadata(fd: int) -> dict[str, str | int | None]:
     """One final passive observation; only a stable sample carries counts."""
     data = _query(fd, 8, False, b"VOLUME", strict=True)
@@ -1489,6 +1497,7 @@ if __name__ == "__main__":
     parser.add_argument("--steamvr", action="store_true")
     parser.add_argument("--platform", action="store_true")
     parser.add_argument("--aborts", action="store_true")
+    parser.add_argument("--persistence", action="store_true")
     parser.add_argument(
         "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
     )
@@ -1511,6 +1520,7 @@ if __name__ == "__main__":
             or args.dxvk
             or args.platform
             or args.aborts
+            or args.persistence
             or args.xcpu
         )
         state = status(fd, args.timeout, strict=strict)
@@ -1551,11 +1561,18 @@ if __name__ == "__main__":
             if outcome not in ("paired", "connected"):
                 raise SystemExit(1)
             print(json.dumps(hands(fd)), flush=True)
+        persistence_failed = False
+        if args.persistence:
+            result = persistence(fd)
+            print(json.dumps({"persistence": result}), flush=True)
+            persistence_failed = result in ("failed", "unavailable")
         if args.reboot:
             reboot(fd)
             print("Normal reboot requested; verify the next boot separately.")
         if args.reboot_bootloader:
             reboot_bootloader(fd)
             print("Bootloader reboot requested; verify the next boot separately.")
+        if persistence_failed:
+            raise SystemExit(1)
     finally:
         os.close(fd)
