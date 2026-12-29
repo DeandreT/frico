@@ -177,3 +177,31 @@ the union of exact `BViewingPreLoginRoute` records for welcome, language,
 timezone and network. Report each role once. Missing or differently
 formatted records give no evidence. Neither a stored pathname nor color
 establishes focus, clickability, navigation or a visible network list.
+
+### Optional request evidence
+
+For the passive mismatch fixture, include `seat_progress.py` beside the
+observer and the matching `seat_capture.py` and `seat-capture` from this
+tree. Add `frico.progress=once` alongside the existing markers. Other
+callers keep the original client command and completion channel.
+
+The client reports entry, descriptor validation, binding, link creation,
+local type-3 submission and the following Wayland roundtrip on a separate
+nonblocking pipe. Submission dates the local call; synchronization proves
+protocol ordering only. The existing matched callback can precede the
+roundtrip's return. Keep missing observations as `None`, including a
+missing first positive size. Neither synchronization nor a timeout dates
+a render, proves consumption or cancels an outstanding request.
+
+The worker queues a private datagram at cleanup. Once packaged stop starts,
+the observer starts one snapshot of at most 64 current-boot journal entries
+as the same user with cleared groups. At stop exit, kill and reap any
+unfinished reader before handback and report incomplete coverage. Never
+wait for a snapshot to finish. Report up to 64 private records, suppressing
+save attribution for any reused path. Filter by verified Gamescope invocation,
+unit, PID and UID. Match the complete private path internally. `journal-received`
+dates journal receipt before, after or uncertain relative to the rename
+bracket. Logging can lag the write; a writer can also outlive retirement.
+Vulkan and allocation messages provide context only. Even a readable tail
+is partial: earlier, lost, filtered or later messages may be absent.
+Missing coverage and diagnostics never change capture or shutdown results.

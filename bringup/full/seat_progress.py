@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: MIT
+"""Optional evidence for the offline settled trial. Never feeds a verdict."""
+
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess as sp
+import time
+
+from seat_welcome import optional_log as log
+from welcome_observer import USER, Trial, run
+
+FIELDS = (
+    "request",
+    "entered",
+    "validated",
+    "bound",
+    "linked",
+    "submitted",
+    "synced",
+    "completion",
+    "retiring",
+    "retired",
+)
+LIMIT = 64
+
+
+def record(path: Path, info: dict) -> None:
+    # Private datagrams only. No journal work or waiting in the visual bracket.
+    payload = json.dumps([str(path), *(info[k] for k in FIELDS)]).encode()
+    if len(payload) <= 512:
+        os.write(int(os.environ["SEAT_PROGRESS_FD"]), payload)
+
+
+def receipts(reader: socket.socket) -> list:
+    records = []
+    for _ in range(LIMIT + 1):
+        try:
+            data = reader.recv(513, socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return records
+        if len(records) == LIMIT:
+            log("progress-coverage", "clipped")
+            break
+        try:
+            path, *values = json.loads(data)
+            if not isinstance(path, str) or not re.fullmatch(
+                r"/run/user/1000/tmp[a-z0-9_]{8}/live/frame\.png", path
+            ):
+                raise ValueError
+            if any(
+                v is not None
+                and (type(v) is not float or not math.isfinite(v) or v < 0)
+                for v in values
+            ):
+                raise ValueError
+            info = dict(zip(FIELDS, values, strict=True))
+            if info["request"] is None:
+                raise ValueError
+        except (ValueError, TypeError, RecursionError):
+            log("progress-coverage", "malformed")
+            continue
+        log("client-progress", *(f"{k}={v}" for k, v in info.items()))
+        records.append((path, info))
+    return records
+
+
+def snapshot(invocation: str, pid: int, fd: int) -> sp.Popen:
+    if not re.fullmatch("[0-9a-f]{32}", invocation) or pid <= 0:
+        raise ValueError
+    # JSON without --all caps each field at 4096 bytes. Never follow the journal.
+    return sp.Popen(
+        [
+            *USER,
+            "journalctl",
+            "-b",
+            "--no-pager",
+            "-q",
+            "-n",
+            str(LIMIT),
+            "-o",
+            "json",
+            "--output-fields=MESSAGE",
+            "_SYSTEMD_USER_UNIT=gamescope-session.service",
+            f"_SYSTEMD_INVOCATION_ID={invocation}",
+            f"_PID={pid}",
+            "_UID=1000",
+        ],
+        stdin=sp.DEVNULL,
+        stdout=fd,
+        stderr=sp.DEVNULL,
+    )
+
+
+class Journal:
+    """One direct child alongside packaged stop. Never wait for journal output."""
+
+    def __init__(self, reader: socket.socket) -> None:
+        self.reader = reader
+        self.fd: int | None = None
+        self.child: sp.Popen | None = None
+
+    def start(self, invocation: str, pid: int) -> None:
+        try:
+            self.fd = os.memfd_create("journal", os.MFD_CLOEXEC)
+            self.child = snapshot(invocation, pid, self.fd)
+        except (OSError, ValueError, sp.SubprocessError):
+            return
+
+    def finish(self) -> None:
+        try:
+            child = self.child
+            incomplete = child is not None and child.poll() is None
+            if incomplete:
+                child.kill()
+                child.wait()  # Reap only the killed direct child, before handback.
+            records = receipts(self.reader)
+            if incomplete:
+                log("journal-coverage", "incomplete")
+                return
+            if (
+                child is not None
+                and child.returncode == 0
+                and records
+                and self.fd is not None
+            ):
+                end = time.monotonic()
+                raw = os.pread(self.fd, 1048577, 0)
+                if len(raw) <= 1048576:
+                    classify(raw, records, end)
+                    return
+            log("journal-coverage", "unavailable")
+        finally:
+            if self.fd is not None:
+                os.close(self.fd)
+
+
+def classify(raw: bytes, records: list, end: float) -> None:
+    paths = [path for path, _ in records]
+    unique = [(path, info) for path, info in records if paths.count(path) == 1]
+    if len(unique) != len(records):
+        log("journal-coverage", "ambiguous-path")
+    rows = raw.splitlines()
+    coverage = "partial" if rows else "unavailable"
+    if len(rows) >= LIMIT:
+        coverage = "clipped"
+    for row in rows[-LIMIT:]:
+        try:
+            item = json.loads(row)
+            stamp = item["__MONOTONIC_TIMESTAMP"]
+            if not re.fullmatch("[0-9]{1,18}", stamp):
+                raise ValueError
+            us = int(stamp)
+            if us > end * 1e6:
+                raise ValueError
+            text = item["MESSAGE"]
+            if isinstance(text, list) and all(type(n) is int for n in text):
+                text = bytes(text).decode()
+            # ea3579ed log.cpp: colored severity and scope, or no prefix.
+            text = re.sub(
+                r"^\[gamescope\] \[(?:\x1b\[0;3[14]m)?(?:Info|Error)(?:\x1b\[0m)?\] +"
+                r"(?:\x1b\[0;37m)?(?:xwm|vulkan):(?:\x1b\[0m)? ",
+                "",
+                text,
+            )
+        except (KeyError, TypeError, ValueError, RecursionError):
+            coverage = "malformed"
+            continue
+        context = {
+            "vulkan_screenshot failed": "vulkan",
+            "Oh no, we ran out of screenshot images. Not actually writing a screenshot.": "images",
+            "Unable to acquire screenshot texture. Out of textures.": "textures",
+        }
+        if text in context and us + 1 > records[0][1]["request"] * 1e6:
+            log("journal-context", us / 1e6, context[text])
+        for path, info in unique:
+            if us + 1 <= info["request"] * 1e6:
+                continue
+            if text == "Screenshot saved to " + path:
+                label = "saved"
+            elif text == "Failed to save screenshot to " + path:
+                label = "save-failed"
+            else:
+                continue
+            # Receipt precision is microseconds; rename is bracketed, not atomic
+            # with either clock read. A late receipt need not mean a late write.
+            before, after = info["retiring"], info["retired"]
+            phase = "uncertain"
+            if before is not None and us + 1 <= before * 1e6:
+                phase = "before"
+            elif after is not None and us > after * 1e6:
+                phase = "after"
+            log("journal-received", us / 1e6, label, phase, "request", info["request"])
+    log("journal-coverage", coverage, "snapshot-end", end)
+
+
+def observe(trial: Trial, marker: str) -> int:
+    try:
+        reader, writer = socket.socketpair(
+            type=socket.SOCK_DGRAM | socket.SOCK_NONBLOCK
+        )
+    except OSError:
+        log("progress-coverage", "unavailable")
+        return run(trial, marker)
+    with reader, writer:
+        trial.evidence_fd = writer.fileno()
+        trial.journal = Journal(reader)
+        return run(trial, marker)

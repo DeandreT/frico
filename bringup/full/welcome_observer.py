@@ -530,6 +530,8 @@ def markers(roles: set[str] | None = None) -> list[int]:
 
 
 class Trial:
+    evidence_fd: int | None = None
+    journal = None
     settled = False
     roles: set[str] | None = None
     original = None
@@ -698,8 +700,11 @@ class Trial:
         script = "seat_settled.py" if self.settled else "seat_welcome.py"
         cutoff = min(clock() + 760, 2100) if self.roles is not None else None
         extra = [f"SEAT_MISMATCH_UNTIL={cutoff}"] if cutoff is not None else []
+        if self.evidence_fd is not None:
+            extra.append(f"SEAT_PROGRESS_FD={self.evidence_fd}")
         self.visual = sp.Popen(
             [*USER, display[0], *extra, "python3", "-Bu", "/usr/libexec/" + script],
+            pass_fds=() if self.evidence_fd is None else (self.evidence_fd,),
             stdin=sp.PIPE,
             stdout=sp.PIPE,
             stderr=sp.DEVNULL,
@@ -797,6 +802,8 @@ class Trial:
         )
         exit_status = None
         end = clock() + 50
+        if self.journal is not None and self.original:
+            self.journal.start(self.original[4], self.original[3][0])
         while proc.poll() is None and clock() < end:
             if self.helper and exit_status is None:
                 try:

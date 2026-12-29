@@ -4,6 +4,7 @@
 from collections.abc import Callable
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -39,15 +40,56 @@ def validate(data: bytes) -> None:
     raise RuntimeError("incomplete PNG")
 
 
+STAGES = {
+    "E": "entered",
+    "V": "validated",
+    "B": "bound",
+    "P": "linked",
+    "S": "submitted",
+    "R": "synced",
+}
+
+
+def milestones(raw: bytes, start: float, end: float) -> dict:
+    """Keep independently observed stages, including gaps from dropped writes."""
+    result = dict.fromkeys(STAGES.values())
+    last = start
+    index = -1
+    for line in raw.splitlines(keepends=True):
+        if not re.fullmatch(rb"[EVBPSR] [0-9]{10,19}\n", line):
+            continue
+        key = chr(line[0])
+        current = tuple(STAGES).index(key)
+        stamp = int(line[2:]) / 1_000_000_000
+        if current <= index or not last <= stamp <= end:
+            continue
+        index = current
+        result[STAGES[key]] = last = stamp
+    return result
+
+
 def capture(
-    runtime: Path, timeout: float = 38, *, report: Callable[[dict], None] | None = None
+    runtime: Path,
+    timeout: float = 38,
+    *,
+    report: Callable[[dict], None] | None = None,
+    progress: Callable[[Path, dict], None] | None = None,
 ) -> bytes:
     """Report once after cleanup. Times are absolute monotonic seconds, or None."""
     deadline = time.monotonic() + timeout
-    info = dict(request=None, first=None, completion=None, exit=None, cleanup=None,
-                returncode=None, forced=False, bytes=None, outcome="failed")
+    info = {
+        "request": None,
+        "first": None,
+        "completion": None,
+        "exit": None,
+        "cleanup": None,
+        "returncode": None,
+        "forced": False,
+        "bytes": None,
+        "outcome": "failed",
+    }
     try:
-        data = _capture(runtime, deadline, info)
+        data = _capture(runtime, deadline, info, progress is not None)
         if time.monotonic() > deadline:
             raise TimeoutError("composition", len(data))
         info["outcome"] = "ok"
@@ -57,23 +99,39 @@ def capture(
         raise
     finally:
         info["cleanup"] = time.monotonic()
+        path = info.pop("_path", None)
+        raw = info.pop("_progress", b"")
+        if progress is not None and path is not None:
+            info.update(
+                milestones(raw, info["request"], info["exit"] or info["cleanup"])
+            )
+            try:
+                progress(path, info.copy())
+            except Exception:  # noqa: BLE001 - preserve the original capture result
+                info["progress_lost"] = True
         if report is not None:
             report(info)
 
 
-def _capture(runtime: Path, deadline: float, info: dict) -> bytes:
+def _capture(runtime: Path, deadline: float, info: dict, diagnostic: bool) -> bytes:
     fd = os.memfd_create("seat-capture", os.MFD_CLOEXEC)
     try:
         os.fchmod(fd, 0o600)
         with tempfile.TemporaryDirectory(dir=runtime) as folder:
             live = Path(folder) / "live"
             live.mkdir(mode=0o700)
+            path = live / "frame.png"
+            if diagnostic:
+                info["_path"] = path
+                info.update(retiring=None, retired=None)
             info["request"] = time.monotonic()
             if info["request"] >= deadline:
                 raise TimeoutError("composition", 0)
             with subprocess.Popen(
-                [*CLIENT, live / "frame.png"],
-                stdin=fd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                [*CLIENT, path, *(["--progress"] if diagnostic else [])],
+                stdin=fd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE if diagnostic else subprocess.DEVNULL,
             ) as child:
                 try:
                     while child.poll() is None:
@@ -97,7 +155,11 @@ def _capture(runtime: Path, deadline: float, info: dict) -> bytes:
                     # fopen("wb") can create a file. Retire the whole parent
                     # before removing the link, killing the client or closing fd.
                     try:
+                        if diagnostic:
+                            info["retiring"] = time.monotonic()
                         live.rename(Path(folder) / "retired")
+                        if diagnostic:
+                            info["retired"] = time.monotonic()
                     finally:
                         if child.poll() is None:
                             info["forced"] = True
@@ -112,6 +174,12 @@ def _capture(runtime: Path, deadline: float, info: dict) -> bytes:
                                 info["completion"] = event
                                 if info["first"] is not None and info["first"] > event:
                                     info["first"] = None
+                        if diagnostic and child.stderr is not None:
+                            try:
+                                os.set_blocking(child.stderr.fileno(), False)
+                                info["_progress"] = os.read(child.stderr.fileno(), 160)
+                            except OSError:
+                                pass
         data = os.pread(fd, LIMIT + 1, 0)
         if len(data) > LIMIT:
             raise RuntimeError("oversized PNG")
