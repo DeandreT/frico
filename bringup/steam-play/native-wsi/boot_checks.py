@@ -44,7 +44,7 @@ def transaction(root: Path, unit: str) -> set[str]:
         capture_output=True,
         text=True,
     )
-    jobs = set(re.findall(r"Installed new job ([^/ ]+)/start as", run.stderr))
+    jobs: set[str] = set(re.findall(r"Installed new job ([^/ ]+)/start as", run.stderr))
     if run.returncode or unit not in jobs or "ordering cycle" in run.stderr:
         raise ValueError("unverified transaction")
     if any(FORBIDDEN.search(job) for job in jobs):

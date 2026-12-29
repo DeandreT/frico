@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Two cooperating observers: SteamRT owns the PE, the seat owns composition."""
+
 from concurrent import futures
 import importlib.util
 import os
@@ -11,6 +12,7 @@ import stat
 import subprocess as sp
 import sys
 import time
+from types import ModuleType
 
 from d3d12 import verify
 from seat_pixels import event, score
@@ -45,24 +47,30 @@ def record(path: Path) -> bytes:
         os.close(fd)
 
 
-def check_present(drive: Path, phase: int, run: bytes, previous: bytes | None, source: str) -> bytes:
+def check_present(
+    drive: Path, phase: int, run: bytes, previous: bytes | None, source: str
+) -> bytes:
     ready, _ = STAGES[phase]
     raw = record(drive / (ready + ".present"))
     match = re.fullmatch(
         rb"PRESENT fence=([12]) wrong=(0|[1-9][0-9]{0,5}) "
-        rb"adapter=(llvmpipe|lavapipe|other|unresolved) run=([0-9a-f]{32})\n", raw,
+        rb"adapter=(llvmpipe|lavapipe|other|unresolved) run=([0-9a-f]{32})\n",
+        raw,
     )
     if not match or match[4] != run or int(match[1]) != phase + 1:
         raise ValueError("invalid or stale " + ready + " receipt")
     event(source, raw.split(b" run=")[0].decode())
-    if match[2] != b"0" or match[3] not in (b"llvmpipe", b"lavapipe"):
+    adapter: bytes = match[3]
+    if match[2] != b"0" or adapter not in (b"llvmpipe", b"lavapipe"):
         raise ValueError("readback or software adapter failed")
-    if previous is not None and match[3] != previous:
+    if previous is not None and adapter != previous:
         raise ValueError("adapter evidence changed")
-    return match[3]
+    return adapter
 
 
-def launch(verifier: list[str], entry: list[str], observer: list[str], home: Path) -> int:
+def launch(
+    verifier: list[str], entry: list[str], observer: list[str], home: Path
+) -> int:
     """Record the two command statuses even when the observer also fails."""
     done = home / ".runtime-exit"
     success = home / ".inner-ok"
@@ -80,7 +88,7 @@ def launch(verifier: list[str], entry: list[str], observer: list[str], home: Pat
     event("ENTRY-ATTEMPT")
     with sp.Popen(entry, cwd=runtime_dir) as process:
         while not started.exists() and process.poll() is None:
-            time.sleep(.1)
+            time.sleep(0.1)
         seat_process = None
         if started.exists():
             event("SEAT-START")
@@ -101,10 +109,22 @@ def outer() -> int:
     namespace = os.readlink("/proc/self/ns/mnt")
     result = launch(
         ["timeout", "--verbose", "-k", "5", "90", "pressure-vessel/bin/pv-verify"],
-        ["timeout", "--verbose", "-k", "10", "1630", "./_v2-entry-point",
-         "--verb=waitforexitandrun", "--", "/usr/bin/bash", str(HOME / "seat_swap.sh"),
-         "inner", namespace],
-        [sys.executable, "-Bu", "seat_swap.py", "seat"], HOME,
+        [
+            "timeout",
+            "--verbose",
+            "-k",
+            "10",
+            "1630",
+            "./_v2-entry-point",
+            "--verb=waitforexitandrun",
+            "--",
+            "/usr/bin/bash",
+            str(HOME / "seat_swap.sh"),
+            "inner",
+            namespace,
+        ],
+        [sys.executable, "-Bu", "seat_swap.py", "seat"],
+        HOME,
     )
     event("APP-RETURN", result)
     return result
@@ -114,8 +134,10 @@ def sample(mode: str, timeout: float) -> bytes:
     return sp.check_output([sys.executable, "seat_pixels.py", mode], timeout=timeout)
 
 
-def load_capture():
+def load_capture() -> ModuleType:
     spec = importlib.util.spec_from_file_location("seat_capture", CAPTURE_MODULE)
+    if spec is None or spec.loader is None:
+        raise ImportError("missing seat capture loader")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -136,27 +158,51 @@ class Composition:
         budget = min(30, deadline - time.monotonic())
         if budget <= 0:
             raise TimeoutError("phase expired")
-        records = []
+        records: list[dict[str, object]] = []
+        info = None
         self.pending = True
         try:
             data = helper.capture(runtime, timeout=budget, report=records.append)
         finally:
             if len(records) == 1:
                 info = records[0]
-                self.pending = info["request"] is not None and info["completion"] is None
-                event("typed-transfer", info["outcome"], "request", info["request"],
-                      "first", info["first"], "completion", info["completion"],
-                      "exit", info["exit"], "cleanup", info["cleanup"],
-                      "returncode", info["returncode"], "forced", info["forced"],
-                      "bytes", info["bytes"])
-        if len(records) != 1 or info["outcome"] != "ok" or info["completion"] is None:
+                self.pending = (
+                    info["request"] is not None and info["completion"] is None
+                )
+                event(
+                    "typed-transfer",
+                    info["outcome"],
+                    "request",
+                    info["request"],
+                    "first",
+                    info["first"],
+                    "completion",
+                    info["completion"],
+                    "exit",
+                    info["exit"],
+                    "cleanup",
+                    info["cleanup"],
+                    "returncode",
+                    info["returncode"],
+                    "forced",
+                    info["forced"],
+                    "bytes",
+                    info["bytes"],
+                )
+        if (
+            len(records) != 1
+            or info is None
+            or info["outcome"] != "ok"
+            or info["completion"] is None
+        ):
             raise RuntimeError("missing successful composition receipt")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("decode deadline")
         # Only the decoder can be interrupted here. The requester is already reaped.
-        pixels = sp.check_output([sys.executable, "seat_pixels.py", "full"],
-                                 input=data, timeout=remaining)
+        pixels = sp.check_output(
+            [sys.executable, "seat_pixels.py", "full"], input=data, timeout=remaining
+        )
         if time.monotonic() > deadline:
             raise TimeoutError("late decode")
         return pixels
@@ -170,7 +216,9 @@ def runtime(tool: Path, target: str) -> None:
     with open("readback.log", "xb") as log:
         event("WRAPPER-START")
         (HOME / ".app-start").touch(exist_ok=False)
-        app = sp.Popen([tool / "proton", "waitforexitandrun", target], stdout=log, stderr=log)
+        app = sp.Popen(
+            [tool / "proton", "waitforexitandrun", target], stdout=log, stderr=log
+        )
         deadline = time.monotonic() + FIRST_WAIT
         for phase, (ready, ack) in enumerate(STAGES):
             while not (DRIVE / ready).exists():
@@ -178,7 +226,7 @@ def runtime(tool: Path, target: str) -> None:
                     event("missing", ready)
                     failed = True
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             if not (DRIVE / ready).exists():
                 break
             event("ready", ready)
@@ -196,12 +244,31 @@ def runtime(tool: Path, target: str) -> None:
                     elif select.select([child], [], [], 0)[0]:
                         raise RuntimeError("client replaced")
                     maps = Path(f"/proc/{pid}/maps").read_text()
-                    event("renderer", pid, "gamescope-wsi-mapped",
-                          "libVkLayer_FROG_gamescope_wsi" in maps)
+                    event(
+                        "renderer",
+                        pid,
+                        "gamescope-wsi-mapped",
+                        "libVkLayer_FROG_gamescope_wsi" in maps,
+                    )
                     environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-                    for key in ("GAMESCOPE_WAYLAND_DISPLAY", "ENABLE_GAMESCOPE_WSI",
-                                "DISABLE_GAMESCOPE_WSI", "DXVK_HDR", "ENABLE_HDR_WSI"):
-                        event(key, next((v for v in environ if v.startswith(key.encode() + b"=")), "unset"))
+                    for key in (
+                        "GAMESCOPE_WAYLAND_DISPLAY",
+                        "ENABLE_GAMESCOPE_WSI",
+                        "DISABLE_GAMESCOPE_WSI",
+                        "DXVK_HDR",
+                        "ENABLE_HDR_WSI",
+                    ):
+                        event(
+                            key,
+                            next(
+                                (
+                                    v
+                                    for v in environ
+                                    if v.startswith(key.encode() + b"=")
+                                ),
+                                "unset",
+                            ),
+                        )
                 except (Exception, SystemExit) as exc:  # noqa: BLE001 - still acknowledge both phases
                     event("renderer failure", exc)
                     failed = True
@@ -214,7 +281,7 @@ def runtime(tool: Path, target: str) -> None:
                             (DRIVE / (ready + ".xid")).write_bytes(xid)
                         except (OSError, sp.SubprocessError):
                             event("runtime focus unavailable")
-                    time.sleep(.5)
+                    time.sleep(0.5)
                 failed |= not xid or not (DRIVE / ack).exists()
             finally:
                 (DRIVE / ack).touch()
@@ -248,7 +315,7 @@ def seat() -> None:
             while not (DRIVE / ready).exists():
                 if (HOME / ".runtime-exit").exists() or time.monotonic() > limit:
                     raise RuntimeError("missing " + ready)
-                time.sleep(.1)
+                time.sleep(0.1)
             event("seat phase", ready)
             end = time.monotonic() + 127
             hits: set[str] = set()
@@ -266,8 +333,10 @@ def seat() -> None:
                     remaining = end - time.monotonic()
                     if remaining <= 0 or (DRIVE / ack).exists():
                         break
-                    jobs = {pool.submit(sample, mode, min(8, remaining)): mode
-                            for mode in ("window", "pixmap")}
+                    jobs = {
+                        pool.submit(sample, mode, min(8, remaining)): mode
+                        for mode in ("window", "pixmap")
+                    }
                     jobs[pool.submit(composition.capture, end)] = "full"
                     for job in futures.as_completed(jobs):
                         mode = jobs[job]
@@ -283,23 +352,47 @@ def seat() -> None:
                                     passed = False
                                     raise ValueError("XID changed")
                             ok, delta = score(pixels, phase, baseline.get(mode))
-                            event(ready, attempt, mode, xid, "match", ok, "changed", delta,
-                                  "duplicate", baseline.get(mode) == pixels)
+                            event(
+                                ready,
+                                attempt,
+                                mode,
+                                xid,
+                                "match",
+                                ok,
+                                "changed",
+                                delta,
+                                "duplicate",
+                                baseline.get(mode) == pixels,
+                            )
                             if ok and (mode == "full" or focused == b"1"):
                                 hits.add(mode)
                                 if not phase:
                                     baseline[mode] = pixels
                         except Exception as exc:  # noqa: BLE001 - record each independent delivery
-                            event(ready, attempt, mode, "unavailable",
-                                  type(exc).__name__ if mode == "full" else exc)
+                            event(
+                                ready,
+                                attempt,
+                                mode,
+                                "unavailable",
+                                type(exc).__name__ if mode == "full" else exc,
+                            )
                     if len(hits) == 3:
                         break
                 identity = DRIVE / (ready + ".xid")
-                while not identity.exists() and time.monotonic() < end and not (DRIVE / ack).exists():
-                    time.sleep(.2)
-                passed &= (not composition.pending and time.monotonic() <= end
-                           and len(hits) == 3 and identity.exists() and identity.read_bytes() == xid
-                           and not (DRIVE / ack).exists())
+                while (
+                    not identity.exists()
+                    and time.monotonic() < end
+                    and not (DRIVE / ack).exists()
+                ):
+                    time.sleep(0.2)
+                passed &= (
+                    not composition.pending
+                    and time.monotonic() <= end
+                    and len(hits) == 3
+                    and identity.exists()
+                    and identity.read_bytes() == xid
+                    and not (DRIVE / ack).exists()
+                )
             finally:
                 (DRIVE / ack).touch()
                 event("ack", ack)
@@ -309,7 +402,11 @@ def seat() -> None:
 
 
 if __name__ == "__main__":
-    if os.getuid() != 1000 or not (HOME / ".swap730").is_file() or os.getenv("DISPLAY") != ":1":
+    if (
+        os.getuid() != 1000
+        or not (HOME / ".swap730").is_file()
+        or os.getenv("DISPLAY") != ":1"
+    ):
         raise SystemExit("requires the disposable game Xwayland")
     if len(sys.argv) == 3:
         runtime(Path(sys.argv[1]), sys.argv[2])

@@ -487,7 +487,11 @@ def launch(
                 flush=True,
             )
             expected = route == "xcb" if mode == "clean" else route != "xcb"
-            return current and triple and expected and manifest == "1", provider
+            result: tuple[bool, str] = (
+                current and triple and expected and manifest == "1",
+                provider,
+            )
+            return result
         finally:
             if wrapper.poll() is None:
                 wrapper.stdin.close()

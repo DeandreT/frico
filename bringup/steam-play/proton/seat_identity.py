@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Read-only readiness snapshot for the installed guest's system observer."""
+
 import os
 from pathlib import Path
 import sys
@@ -9,13 +10,27 @@ import time
 def observation_status(application: int | None, observer: int) -> int:
     """Called by the system observer after its independent shutdown checks."""
     result = (1 if application is None else application) or observer
-    print(round(time.monotonic(), 3), "APP_EXIT", application, "OBSERVER_EXIT", observer,
-          "OBSERVE_RC", result, flush=True)
+    print(
+        round(time.monotonic(), 3),
+        "APP_EXIT",
+        application,
+        "OBSERVER_EXIT",
+        observer,
+        "OBSERVE_RC",
+        result,
+        flush=True,
+    )
     return result
 
 
-def snapshot(gamescope: int, steam: int, proc: Path, client: Path, compositor: Path,
-             uid: int = 1000) -> str:
+def snapshot(
+    gamescope: int,
+    steam: int,
+    proc: Path,
+    client: Path,
+    compositor: Path,
+    uid: int = 1000,
+) -> str:
     errors = []
 
     def identity(pid: int, executable: Path, name: str) -> str:
@@ -49,11 +64,18 @@ def snapshot(gamescope: int, steam: int, proc: Path, client: Path, compositor: P
             elif name == "steamwebhelper":
                 args = (exe.parent / "cmdline").read_bytes().split(b"\0")
                 if f"-steampid={steam}".encode() in args:
-                    print("linked helper", exe.parent.name, exe.readlink(), file=sys.stderr)
+                    print(
+                        "linked helper",
+                        exe.parent.name,
+                        exe.readlink(),
+                        file=sys.stderr,
+                    )
                     helper |= exe.samefile(client.with_name("steamwebhelper"))
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
-    print("Xwayland", sorted(servers), "linked helper verified", helper, file=sys.stderr)
+    print(
+        "Xwayland", sorted(servers), "linked helper verified", helper, file=sys.stderr
+    )
     if len(servers) != 2:
         errors.append(f"Xwayland count={len(servers)}")
     if not helper:
@@ -69,8 +91,14 @@ if __name__ == "__main__":
     ).read_bytes().split(b"\0"):
         raise SystemExit("guest system observer required")
     try:
-        print(snapshot(int(sys.argv[1]), int(sys.argv[2]), Path("/proc"),
-                       Path("/home/steamos/.local/share/Steam/steamrtarm64/steam"),
-                       Path("/usr/bin/gamescope")))
+        print(
+            snapshot(
+                int(sys.argv[1]),
+                int(sys.argv[2]),
+                Path("/proc"),
+                Path("/home/steamos/.local/share/Steam/steamrtarm64/steam"),
+                Path("/usr/bin/gamescope"),
+            )
+        )
     except (OSError, ValueError) as exc:
         raise SystemExit(f"seat identity unavailable: {exc}") from exc

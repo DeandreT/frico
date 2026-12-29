@@ -64,7 +64,7 @@ class Check:
         self.owner = "-"
         self.address = "-"
         self.pin = "none"
-        self.listed = "-"
+        self.listed: str = "-"
 
     def refusal(self, error: Exception) -> str:
         reason = next(

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Native seat observer adapted from #1007's seat_pixels.py."""
+
 import ctypes as c
 import os
 from pathlib import Path
@@ -30,8 +31,14 @@ def score(rgb: bytes, phase: int, baseline: bytes | None) -> tuple[bool, int]:
         if baseline == expected(0) and rgb == expected(1):
             changed = sum(a != b for a, b in zip(baseline[::3], rgb[::3], strict=True))
         else:
-            changed = sum(a != b for a, b in zip(struct.iter_unpack("3s", baseline),
-                                                struct.iter_unpack("3s", rgb), strict=True))
+            changed = sum(
+                a != b
+                for a, b in zip(
+                    struct.iter_unpack("3s", baseline),
+                    struct.iter_unpack("3s", rgb),
+                    strict=True,
+                )
+            )
     return rgb == expected(phase) and (not phase or changed == 120000), changed
 
 
@@ -46,11 +53,17 @@ def complete(data: bytearray) -> bool:
         end = pos + 12 + size
         if end > len(data):
             return False
-        if zlib.crc32(data[pos+4:end-4]) != struct.unpack_from(">I", data, end-4)[0]:
+        if (
+            zlib.crc32(data[pos + 4 : end - 4])
+            != struct.unpack_from(">I", data, end - 4)[0]
+        ):
             raise ValueError("CRC")
-        if pos == 8 and (kind != b"IHDR" or size != 13 or
-                         struct.unpack_from(">IIB", data, 16) != (W, H, 8)
-                         or data[25] not in (2, 6)):
+        if pos == 8 and (
+            kind != b"IHDR"
+            or size != 13
+            or struct.unpack_from(">IIB", data, 16) != (W, H, 8)
+            or data[25] not in (2, 6)
+        ):
             raise ValueError("IHDR")
         if kind == b"IEND":
             if size or end != len(data):
@@ -61,9 +74,17 @@ def complete(data: bytearray) -> bool:
 
 
 class Image(c.Structure):
-    _fields_ = [("opaque", c.c_void_p), ("version", c.c_uint), ("width", c.c_uint),
-                ("height", c.c_uint), ("format", c.c_uint), ("flags", c.c_uint),
-                ("entries", c.c_uint), ("error", c.c_uint), ("message", c.c_char * 64)]
+    _fields_ = [
+        ("opaque", c.c_void_p),
+        ("version", c.c_uint),
+        ("width", c.c_uint),
+        ("height", c.c_uint),
+        ("format", c.c_uint),
+        ("flags", c.c_uint),
+        ("entries", c.c_uint),
+        ("error", c.c_uint),
+        ("message", c.c_char * 64),
+    ]
 
 
 def decode(data: bytearray) -> bytes:
@@ -75,7 +96,9 @@ def decode(data: bytearray) -> bytes:
     source = (c.c_ubyte * len(data)).from_buffer(data)
     rgba = c.create_string_buffer(W * H * 4)
     try:
-        if not png.png_image_begin_read_from_memory(c.byref(image), source, c.c_size_t(len(data))):
+        if not png.png_image_begin_read_from_memory(
+            c.byref(image), source, c.c_size_t(len(data))
+        ):
             raise ValueError("PNG header")
         if (image.width, image.height) != (W, H):
             raise ValueError("size")
@@ -101,13 +124,18 @@ def composition() -> bytes:
         data = bytearray()
         try:
             event("request")
-            cmd = sp.run(["gamescopectl", "screenshot", fifo, "3"], timeout=8, check=False,
-                         stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            cmd = sp.run(
+                ["gamescopectl", "screenshot", fifo, "3"],
+                timeout=8,
+                check=False,
+                stdout=sp.DEVNULL,
+                stderr=sp.DEVNULL,
+            )
             event("command", cmd.returncode)
             cmd.check_returncode()
             end = time.monotonic() + 30
             while time.monotonic() < end:
-                if not select.select([fd], [], [], max(0, end-time.monotonic()))[0]:
+                if not select.select([fd], [], [], max(0, end - time.monotonic()))[0]:
                     break
                 data.extend(os.read(fd, 65536))
                 if len(data) > 6000000:
@@ -121,15 +149,26 @@ def composition() -> bytes:
 
 
 class XImage(c.Structure):
-    _fields_ = [(n, c.c_int) for n in ("w", "h", "offset", "format")] + [
-        ("data", c.c_void_p)] + [(n, c.c_int) for n in (
-            "order", "unit", "bitorder", "pad", "depth", "stride", "bpp")] + [
-        (n, c.c_ulong) for n in ("red", "green", "blue")]
+    _fields_ = (
+        [(n, c.c_int) for n in ("w", "h", "offset", "format")]
+        + [("data", c.c_void_p)]
+        + [
+            (n, c.c_int)
+            for n in ("order", "unit", "bitorder", "pad", "depth", "stride", "bpp")
+        ]
+        + [(n, c.c_ulong) for n in ("red", "green", "blue")]
+    )
 
 
 class Visual(c.Structure):
-    _fields_ = [("ext", c.c_void_p), ("id", c.c_ulong), ("kind", c.c_int),
-                ("red", c.c_ulong), ("green", c.c_ulong), ("blue", c.c_ulong)]
+    _fields_ = [
+        ("ext", c.c_void_p),
+        ("id", c.c_ulong),
+        ("kind", c.c_int),
+        ("red", c.c_ulong),
+        ("green", c.c_ulong),
+        ("blue", c.c_ulong),
+    ]
 
 
 def drawable(mode: str) -> bytes:
@@ -144,14 +183,19 @@ def drawable(mode: str) -> bytes:
     x.XGetInputFocus(d, c.byref(focus), c.byref(unused))
     children = c.POINTER(c.c_ulong)()
     parent, tree, count = c.c_ulong(), c.c_ulong(), c.c_uint()
-    if not x.XQueryTree(d, root, c.byref(tree), c.byref(parent), c.byref(children), c.byref(count)):
+    if not x.XQueryTree(
+        d, root, c.byref(tree), c.byref(parent), c.byref(children), c.byref(count)
+    ):
         raise ValueError("window tree")
     matches = []
-    for child_id in children[:count.value] if count.value else []:
+    for child_id in children[: count.value] if count.value else []:
         name = c.c_char_p()
-        if x.XFetchName(d, c.c_ulong(child_id), c.byref(name)) and name.value == b"FricoSwap":
+        if (
+            x.XFetchName(d, c.c_ulong(child_id), c.byref(name))
+            and name.value == b"FricoSwap"
+        ):
             matches.append(child_id)
-    win, = matches
+    (win,) = matches
     window = c.c_ulong(win)
     event(mode, "XID", win, "focused", focus.value == win)
     # XWindowAttributes: inspect only the ABI prefix through map_state.
@@ -159,10 +203,15 @@ def drawable(mode: str) -> bytes:
     if not x.XGetWindowAttributes(d, window, attrs):
         raise ValueError("window")
     raw = bytes(attrs)
-    if struct.unpack_from("ii", raw, 8) != (W, H) or struct.unpack_from("i", raw, 92)[0] != 2:
+    if (
+        struct.unpack_from("ii", raw, 8) != (W, H)
+        or struct.unpack_from("i", raw, 92)[0] != 2
+    ):
         raise ValueError("geometry/map state")
     tx, ty, child = c.c_int(), c.c_int(), c.c_ulong()
-    if not x.XTranslateCoordinates(d, window, root, 0, 0, c.byref(tx), c.byref(ty), c.byref(child)):
+    if not x.XTranslateCoordinates(
+        d, window, root, 0, 0, c.byref(tx), c.byref(ty), c.byref(child)
+    ):
         raise ValueError("translate")
     if tx.value or ty.value:
         raise ValueError("window offset")
@@ -171,7 +220,7 @@ def drawable(mode: str) -> bytes:
             raise ValueError("natural focus is not FricoSwap")
         return str(win).encode()
     visual = Visual.from_address(attrs[3])
-    masks = (0xff0000, 0xff00, 0xff)
+    masks = (0xFF0000, 0xFF00, 0xFF)
     depth = struct.unpack_from("i", raw, 20)[0]
     if depth not in (24, 32) or (visual.red, visual.green, visual.blue) != masks:
         raise ValueError("window visual")
@@ -183,21 +232,33 @@ def drawable(mode: str) -> bytes:
     image = x.XGetImage(d, c.c_ulong(win), 0, 0, W, H, c.c_ulong(-1), 2).contents
     # Pixmaps do not carry a visual. Xlib can leave all three masks zero.
     allowed = (masks, (0, 0, 0)) if mode == "pixmap" else (masks,)
-    if ((image.w, image.h, image.offset, image.format, image.order, image.depth, image.bpp)
-            != (W, H, 0, 2, 0, depth, 32)
-            or (image.red, image.green, image.blue) not in allowed
-            or not W*4 <= image.stride <= W*8):
+    if (
+        (
+            image.w,
+            image.h,
+            image.offset,
+            image.format,
+            image.order,
+            image.depth,
+            image.bpp,
+        )
+        != (W, H, 0, 2, 0, depth, 32)
+        or (image.red, image.green, image.blue) not in allowed
+        or not W * 4 <= image.stride <= W * 8
+    ):
         raise ValueError("XImage layout")
     buf = c.string_at(image.data, image.stride * H)
     rgb = bytearray(W * H * 3)
     for y in range(H):
-        row = buf[y*image.stride:y*image.stride+W*4]
+        row = buf[y * image.stride : y * image.stride + W * 4]
         for channel in range(3):
-            rgb[y*W*3+channel:(y+1)*W*3:3] = row[2-channel::4]
+            rgb[y * W * 3 + channel : (y + 1) * W * 3 : 3] = row[2 - channel :: 4]
     return f"{window.value} {int(focus.value == window.value)}\n".encode() + rgb
 
 
 if __name__ == "__main__":
     if os.getuid() != 1000 or not Path("/run/frico-proton-guest").is_file():
         raise SystemExit("private seat required")
-    sys.stdout.buffer.write(composition() if sys.argv[1] == "full" else drawable(sys.argv[1]))
+    sys.stdout.buffer.write(
+        composition() if sys.argv[1] == "full" else drawable(sys.argv[1])
+    )

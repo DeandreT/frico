@@ -203,7 +203,7 @@ def run() -> bool:
         and duration <= 60_000_000
         and finish - start <= 720_000_000
         and data == SUCCESS
-        and child.returncode == 0
+        and bool(child.returncode == 0)
     )
 
 
