@@ -17,11 +17,34 @@ header, clock and length) against the Python decoder.
 ```bash
 clang -O2 -Wall -Wextra -Werror -isystem "$SDK" "$tests/wake_control.c" -o "$work/control"
 (cd "$work" && ./control > packets)
+clang -O2 -Wall -Werror -isystem "$PICO_HEADERS" "$tests/wake_writer_control.c" -o "$work/writer"
+mkdir "$work"/{normal,gap}
+(cd "$work/normal" && ../writer)
+(cd "$work/gap" && ../writer gap)
 python3 -B "$tests/test_wake_score.py" "$work"
 (cd "$tests" && python3 -B -m unittest test_wake_score test_hand_score test_passive_exit)
 ```
 
+Use the same pinned PICO headers as the guest. The writer control supplies
+distinct counter and monotonic bases to the station and SSC writers. It
+checks reconnect counts, packet counters and the end window. The `gap`
+case omits the last six polls per hand. Require `terminal-gap` for both,
+with the independently generated raw and digital observations still visible.
+This demonstrates one failure mode; it cannot identify a lost trace's cause.
+
 ## One fresh guest
+
+Select [Phoenix 7.2-15](../../../native/src/frico_native/pins.py), ARM64
+`7.2.0-pico4` at `dc26a086d9744a3fbc6f0adedd0927ea4422a67f`.
+Verify the actual bytes before packing or launching:
+
+* `Image.gz`: `d6dd40013764f7bc4cbc510d892ce82aacc3ccad9a75fdb41df4c7925c80dc89`.
+* Decompress to the QEMU `Image`: `0a8024d8bec4719f307618d3ea1e2e97e5c6ff01734499c12abc1b87320175dc`.
+* Match its embedded IKCONFIG to the independent release `config`:
+  `1a11b02cfcce1f6b937b1b2958fd9e9a9c0b5c0b26cc0da6f2bb6323b0f981e3`.
+  Require built-in PCI generic host, NVMe, Btrfs, overlay, devtmpfs, tmpfs,
+  evdev, uinput, initramfs, PL011 console, GICv3 and ARM timer support.
+  The early init does not load modules.
 
 Use the direct-server [raw recipe](RAW_HANDS.md) and its fixed instruction
 clock, stopped barrier, read-only disk, isolated RAM home and deadlines.
@@ -83,13 +106,24 @@ match, index) and completion time. A skipped call has error −1. Calls are
 sequential; the bracket cannot establish simultaneous sampling. Compare
 the emitted 250 Hz records and radio polls with the common 19.2 MHz clock.
 Coverage checks include the endpoints, 50 ms maximum observation and
-transport gaps, 25 ms pair and delivery limits and 2 ms clock checks.
+transport gaps, 25 ms pair and 24 ms delivery limits and 2 ms clock checks.
+
+Read `origin`, `start`, `radio`, `transport`, `raw`, `digital` and `pair`
+separately. Counts refer to available epochs, validated polls, matching
+packets, raw queries, valid per-hand reads and timestamp joins respectively.
+`observed` describes only that stage. `unqualified` preserves partial
+evidence and fixed reason counts. `unavailable` supplies no measurement.
+Only LF closes a record. A rejected row breaks transition continuity;
+later attribution still needs an exact raw entry time and ordered brackets.
+An absent client epoch prevents phase assignment. A missing station epoch
+prevents stimulus verification. Never infer missing edges from held values.
 
 `WAKE` reports pass, phase and role (1 left, 2 right). Settled counts use
 raw `(connected, valid, result)` and action `(active, down, changed, source)`
 separately at 300–470 ms,
 or 150–330 ms for the three shortened pulses. Source 0 means absent, 1
-matches path and connected role index, 2 mismatches, 3 lookup failure.
+matches path and connected role index, 2 mismatches, 3 lookup failure,
+4 unavailable raw pairing.
 Before the first assigned role, raw `(-1, -1, -1)` means unknown. Missing
 fixed, resolved or locked slots invalidate the observation. Edges and
 transitions show entry and completion in milliseconds from the common epoch.
@@ -101,7 +135,7 @@ Phase edge counts include all binned changes with up to four examples.
 including releases. An attributed edge requires the matching path and index
 on that sample. State transitions span phase boundaries, including the
 action-set change at nine seconds; that change can itself affect state.
-An unavailable digital result uses −1 and fails paired coverage.
+Failed updates or reads contribute no digital state and fail paired coverage.
 
 Read `WAKE semantic gaps` (zero-based phase across both passes, zero-based
 hand, reason; phase −1 for unbinned changes) separately. Check ordinary press/release controls, attribution

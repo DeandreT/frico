@@ -11,7 +11,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef FRICO_WAKE_WRITER_CONTROL
+#define RUN ""
+#else
 #define RUN "/run/user/1000/"
+#endif
 #define HZ 19200000LL
 #ifdef FRICO_WAKE
 #include "wake_schedule.h"
@@ -39,11 +43,13 @@ void pico4_station_close(struct pico4_station *s) {
 }
 #endif
 
+#ifndef FRICO_WAKE_WRITER_CONTROL
 static int64_t ticks(void) {
     int64_t t;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
     return t;
 }
+#endif
 
 static int64_t epoch(void) {
     static _Thread_local int64_t start;
