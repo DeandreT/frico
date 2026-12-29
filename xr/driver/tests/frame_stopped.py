@@ -151,7 +151,20 @@ def controls(state: dict[str, Any]) -> None:
 
 def main() -> None:
     argv = sys.argv[1:]
-    request_errors = compare(PROFILE, b"\0".join(map(os.fsencode, argv)) + b"\0")
+    measured = argv[:1] == ["--measure"]
+    expected = PROFILE.copy()
+    if measured:
+        argv = argv[1:]
+        expected[-3:-3] = [
+            "-kernel",
+            str(Path.cwd().parent / "Image"),
+            "-initrd",
+            "initrd",
+            "-append",
+            "rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 loglevel=5",
+        ]
+        check(Path("isolated").is_file(), "missing isolation preflight")
+    request_errors = compare(expected, b"\0".join(map(os.fsencode, argv)) + b"\0")
     check(not request_errors, "requested fixed profile: " + "; ".join(request_errors))
     check(Path(shutil.which(argv[0]) or "").resolve() == QEMU, "PATH executable")
     print("Resolved", QEMU, "argv fields", len(argv), flush=True)
@@ -162,13 +175,14 @@ def main() -> None:
             server.listen(1)
             server.settimeout(15)
             with (
-                open("control.log", "xb") as log,
+                open("result.25" if measured else "control.log", "xb") as log,
                 subprocess.Popen(
                     argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
                 ) as guest,
             ):
                 try:
-                    observe(guest.pid, argv, "early diagnostic")
+                    if not measured:
+                        observe(guest.pid, argv, "early diagnostic")
                     conn, _ = server.accept()
                     with conn:
                         q = Monitor(conn)
@@ -186,11 +200,21 @@ def main() -> None:
                                 and final["status"] == "prelaunch",
                                 "unexpected resume",
                             )
-                        finally:
+                        except BaseException:
                             q.call("quit")
-                            q.stream.close()
-                    check(guest.wait(timeout=10) == 0, "QEMU exit")
-                    print("Stopped control quit and reaped")
+                            raise
+                        if measured:
+                            q.call("cont")
+                            print("QMP cont acknowledged", flush=True)
+                            check(guest.wait(timeout=190) == 0, "system exit")
+                            print(
+                                "System reaped; checking guest shutdown in serial capture"
+                            )
+                        else:
+                            q.call("quit")
+                            check(guest.wait(timeout=10) == 0, "QEMU exit")
+                            print("Stopped control quit and reaped")
+                        q.stream.close()
                 finally:
                     if guest.poll() is None:
                         guest.kill()

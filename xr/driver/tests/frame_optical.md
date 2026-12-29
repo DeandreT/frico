@@ -29,7 +29,14 @@ Use the complete maps and loader snapshots for residency.
 This comparison keeps [the primed fixture](https://github.com/DeandreT/frico/pull/945)
 and uses `-accel tcg,thread=single -icount shift=0,align=off,sleep=off`.
 Keep four `max` CPUs, `cntfrq=19200000`, GICv3, 1536 MiB and no NIC.
-The launcher reads back the running QEMU argument vector. It bounds one
+`frame_stopped.sh` takes an empty private directory and checks a
+kernel-free control. Its early argument read is diagnostic only. The
+measured launcher adds the exact boot arguments and starts paused with
+`-S`. After QMP negotiation it checks the resolved executable, every
+argument byte, CPU topology, counter frequency, memory and stopped state.
+Only the measured mode sends one `cont` after successful checks. A failed
+launch leaves its exclusive capture in place to prevent a retry.
+The launcher bounds one
 boot through power-off at 200 host seconds. After the settled snapshot
 the guest reports its online CPU count, CNTFRQ, the original counter
 bracket and a second bracket. Compare elapsed converted counter time
