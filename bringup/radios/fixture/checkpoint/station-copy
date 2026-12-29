@@ -50,7 +50,7 @@ def fields(row: object, **schema: Predicate) -> bool:
 def blocks(x: object) -> bool:
     return (
         isinstance(x, list)
-        and len(x) <= 16
+        and 1 <= len(x) <= 16
         and all(
             isinstance(pair, list) and len(pair) == 2 and all(map(flag, pair))
             for pair in x

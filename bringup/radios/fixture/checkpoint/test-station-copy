@@ -111,6 +111,24 @@ class Copy(unittest.TestCase):
             + b"WELCOME-EXIT 0\n"
         )
 
+    def test_rfkill_values(self) -> None:
+        for stream, prefix, raw, missing in (
+            ("S", b"STATION ", sample(1)[8:], "unknown"),
+            ("T", b"", SNAP, "no-wlan"),
+        ):
+            row = json.loads(raw)
+            for value in ([], missing):
+                with self.subTest(stream=stream, rfkill=value):
+                    row["rfkill"] = value
+                    payload = prefix + json.dumps(row, separators=(",", ":")).encode()
+                    self.collect(frame(stream, 1, payload))
+                    if value == []:
+                        self.assertEqual(self.receipts, [])
+                        with self.assertRaises(ValueError):
+                            api["canonical"](stream, payload)
+                    else:
+                        self.assertEqual(self.receipts, [(stream, 1, payload)])
+
     def test_caller_interrupted_before_report(self) -> None:
         with (
             patch("time.sleep", side_effect=InterruptedError),
