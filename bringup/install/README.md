@@ -135,9 +135,31 @@ file identity, size and change times across inspection, again after endpoint
 selection and immediately before write authorization. These checks cannot
 freeze files or establish physical headset identity. During delivery the
 feeder still checks each transmitted chunk; a failure after authorization
-may leave partial state. Only `Verified on target: userdata` reports
-authenticated stage readback. It establishes neither final boot installation
-nor [Android data recovery](../ufs/BACKUP.md#what-the-five-images-cover).
+may leave partial state. Authenticated userdata readback establishes neither
+final boot installation nor [Android data recovery](../ufs/BACKUP.md#what-the-five-images-cover).
+
+### Read the feeder result
+
+For `feed-verified` and `feed`, `<role>` is `userdata` or `boot` and
+`<digest>` is the plan SHA-256. Check the role, digest and exit status.
+
+- **Success (exit 0):** `Verified on target: <role> <digest>` means the
+  host authenticated the readback receipt, completed the ACK write and
+  cleaned up the terminal.
+- **Late cleanup failure (nonzero):**
+  `Terminal cleanup failed after verified readback and ACK: <role> <digest>; do not retry automatically`
+  means the same receipt check and host ACK write completed, but restoring
+  the tty or closing the port failed. The feeder prints no success line.
+  Keep the diagnostic and stop to assess the disconnect.
+- **Transfer failure (nonzero):** The original error remains primary, even
+  if followed by `Terminal cleanup also failed: <error>`. A missing or
+  invalid receipt leaves readback unconfirmed. An ACK write failure after
+  a valid receipt leaves the acknowledgment incomplete. Neither case
+  produces a success line or the late cleanup diagnostic.
+
+A completed host write proves neither that the peer received the ACK nor
+that it powered off. Confirm poweroff separately. **Never retry automatically
+on uncertainty:** the target may already have been written.
 
 ## Operator sequence
 
@@ -156,7 +178,8 @@ selects the current ACM endpoint; do not have a second reader on it.
      --erase-userdata --acm "$ACM"
    ```
 
-   Look for `Verified on target: userdata` and wait for poweroff. This
+   Check the [feeder result](#read-the-feeder-result) for `userdata`.
+   Stop on a nonzero exit. Confirm poweroff before the trial. This
    operation replaces the state image extent from byte zero, leaving stock
    `boot` unchanged. The remaining partition tail is untouched, so this
    does not securely erase old data. No filesystem was mounted by the installer.
@@ -185,12 +208,15 @@ selects the current ACM endpoint; do not have a second reader on it.
    This replaces the normal Android kernel and ramdisk with `$MEDIA/boot.img`.
    The installer checks the ext4 UUID on `userdata`, receives the entire boot
    image in memory and verifies its chunks before writing. It does not
-   reinstall state. `Verified on target: boot` reports byte integrity only.
+   reinstall state. Check the [feeder result](#read-the-feeder-result) for
+   `boot`. Stop on a nonzero exit and confirm poweroff separately.
+   Authenticated boot readback reports byte integrity only.
    Loader verification, placement and autonomous startup can still fail.
-    Neither operation changes GPT, `recovery`, `dtbo`, `vbmeta` or firmware.
-    Keep the digest printed after `Verified on target: boot` privately with
-    the paired `$MEDIA/boot.img` and `$MEDIA/state.spec` for restoration.
-    These files come from the pair, outside the temporary installer directory.
+   Neither operation changes GPT, `recovery`, `dtbo`, `vbmeta` or firmware.
+   Keep the boot plan digest from the success line or late cleanup
+   diagnostic privately with the paired `$MEDIA/boot.img` and
+   `$MEDIA/state.spec` for restoration. These files come from the pair,
+   outside the temporary installer directory.
 
 ## Transfer and failure semantics
 
@@ -211,9 +237,9 @@ This path uses no Fastboot large-file or sparse support.
 
 Disconnect, timeouts, bad data and storage errors can leave a partial
 installation. The gadget allows 25 seconds of input inactivity. No authenticated
-receipt means the outcome is unknown, even if poweroff followed. Check the
-target and repeat the complete intended operation from a fresh temporary
-launch when appropriate. Repeating state staging **erases later Linux
+receipt means the outcome is unknown, even if poweroff followed. Stop and
+check the target before deciding whether a fresh temporary launch and a
+complete repeat are necessary. Repeating state staging **erases later Linux
 changes too**. A failed boot write may need independent loader recovery.
 Power loss during a write is not atomic and there is no automatic rollback.
 
