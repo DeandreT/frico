@@ -9,7 +9,7 @@ use std::fs;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -124,7 +124,9 @@ fn stock_interop() -> io::Result<()> {
 }
 
 fn cases(script: &str, cases: &[&str]) -> io::Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let dir = root.path();
     fs::write(dir.join(".generated-measurement"), [])?;
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(script);
