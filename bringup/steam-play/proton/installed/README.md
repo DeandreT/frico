@@ -26,7 +26,7 @@ python3 -B "$P/sources.py" "$W/deps"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$W/deps:$R/bringup/full:$R/xr/session:$R/vm:$R/native/src:$R/system/src:$R/board:$R/target/src:$R/steamframe/src:$R/src:$R"
 cd "$P"
-timeout -k 2 45 python3 -B -m unittest -v test_comparison
+timeout -k 2 45 python3 -B -m unittest -v test_comparison test_handback test_early.Transport
 ```
 
 These controls use generated files, including an inert client placeholder
@@ -109,6 +109,19 @@ and at first verity construction. Resume only after the paused check.
 Verify the live four vCPUs share one thread with inherited affinity, 7680 MiB,
 single-thread TCG, shift 1, sleep off and no NIC. No immediate post-spawn
 argument-count heuristic or retry.
+
+The export instruments a separate copy of the pinned host client. Each
+30-second STATUS exchange (admission and normal reboot) reports no data,
+unmatched bytes or a matching challenge, plus any write timeout. A challenge
+alone does not establish that the reboot command was sent or acted on.
+Keep the first error even if the final request also fails.
+
+Only the disposable offline `-no-reboot` comparison arms the [#805](https://github.com/DeandreT/frico/pull/805)
+guest handler. A rejected or expired 300-second gate exits 78 before the
+observer starts. Its failure unit checks the monitored service, exit and
+virtual machine identity before requesting normal systemd reboot. Once the
+host observes gate failure it skips further serial queries. This path cannot
+earn a successful comparison or replace the serial challenge.
 
 Placement after stock home creation and before sessions has 300 guest
 seconds. After the serial gate, allow an empty seat or local SDDM greeter

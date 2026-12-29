@@ -13,7 +13,7 @@ import threading
 from time import monotonic, sleep
 from uuid import UUID
 
-import client
+import installed_client as client
 import early
 import installed_release as release
 import installed_witness as witness
@@ -32,13 +32,32 @@ def graphical_command(fd):
         tokens.remove(item)
     args[ix] = " ".join(tokens + ["systemd.wants=seat-journal.service", "frico.swap=once"])
     args[ix+1:ix+1] = ["-serial", "pty"]
-    return seat_serial.reserve_console(args)
+    args = seat_serial.reserve_console(args)
+    if ("-no-reboot" in args and "-no-shutdown" not in args and "-action" not in args
+            and "rdinit=/guest-start" in tokens):
+        args[ix] += " frico.seat_gate=once"
+    return args
+
+
+def handshake(fd, phase, query):
+    evidence = set()
+    try:
+        return query(fd, timeout=30, evidence=evidence)
+    except client.WriteTimeout:
+        evidence.add("write-timeout")
+        raise
+    finally:
+        received = ("challenge" if "challenge" in evidence else
+                    "unmatched" if "data" in evidence else "no-data")
+        print("handshake", phase, received,
+              "write-timeout" if "write-timeout" in evidence else "-", flush=True)
 
 
 def serial(vm, path, observe, finish, reserve, marks):
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), "r+b", buffering=0) as port:
         fd = port.fileno()
         phase = "gate"
+        failed = False
         try:
             if not observe.wait(max(0, reserve - monotonic())):
                 marks.append("reserve")
@@ -46,10 +65,16 @@ def serial(vm, path, observe, finish, reserve, marks):
             if finish.is_set():
                 return
             phase = "status"
-            client.status(fd, timeout=30)
+            handshake(fd, phase, client.status)
+            if "gate-failed" in marks:
+                return
             phase = "login-1"
             client.login(fd, timeout=40)
+            if "gate-failed" in marks:
+                return
             sleep(30)
+            if "gate-failed" in marks:
+                return
             phase = "login-2"
             client.login(fd, timeout=40)
             phase = "console"
@@ -59,19 +84,25 @@ def serial(vm, path, observe, finish, reserve, marks):
                 marks.append("login")
             if not finish.wait(max(0, reserve - monotonic())):
                 marks.append("reserve")
+            if "gate-failed" in marks:
+                return
             phase = "final-login"
             client.login(fd, timeout=30)
             marks.append("final-login")
         except Exception as exc:
+            failed = True
             early.failure(phase, exc)
             raise
         finally:
-            try:
-                client.reboot(fd, timeout=30)
-            except Exception as exc:
-                early.failure("reboot", exc)
-                raise
-            marks.append("requested")
+            if "gate-failed" not in marks:
+                try:
+                    handshake(fd, "reboot", client.reboot)
+                except Exception as exc:
+                    early.failure("reboot", exc)
+                    if not failed:
+                        raise
+                else:
+                    marks.append("requested")
 
 
 class Outcome:
@@ -159,6 +190,9 @@ def boot(identity):
                     observe.set()
                 if b"LOGIN_GATE_PASSED" in line:
                     marks.append("gate")
+                if b"LOGIN_GATE_FAILED" in line:
+                    marks.append("gate-failed")
+                    finish.set()
                 if b"SEAT_FINISH" in line:
                     marks.append("finish")
                     finish.set()
@@ -192,6 +226,8 @@ def boot(identity):
             timer.cancel()
             reader.join()
     errors = witness.boundary_errors(first, ready) + witness.handback_errors(marks, events, status)
+    if "gate-failed" in marks:
+        errors.append("gate-failed")
     if not trace.report():
         errors.append("early-evidence")
     if not profile:
