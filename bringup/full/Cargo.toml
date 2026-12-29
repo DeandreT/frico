@@ -9,6 +9,7 @@ publish = false
 [features]
 display-test = []
 trial-stream-return = []
+installed-trial = []
 
 [dependencies]
 phoenix-ram-cooling = { path = "../power/ram" }
