@@ -142,6 +142,167 @@ def pico_init(text: str) -> PicoInit:
     return result
 
 
+class PollWindow(TypedDict):
+    other_ms: int | None
+    rt_ms: int | None
+
+
+class PollSlot(TypedDict):
+    state: str
+    budget: str
+    first_wait: str | None
+    first_counter: str | None
+    flags: list[str]
+    equal: PollWindow | None
+    poll: PollWindow | None
+    mixed: PollWindow | None
+
+
+class PresentPoll(TypedDict):
+    order: Literal["claim-only"]
+    first: PollSlot
+    replacement: PollSlot
+
+
+_POLL_FLAGS = [
+    "wait",
+    "returned",
+    "zero",
+    "timeout",
+    "error",
+    "entryrt",
+    "returnrt",
+    "interrupted",
+    "cpu10",
+    "cpu50",
+    "cpu90",
+    "counter",
+    "read",
+    "changed",
+    "broken",
+    "switch",
+    "policy",
+    "equal",
+    "poll",
+    "rt",
+    "other",
+]
+
+
+def _poll_slot(text: str) -> PollSlot:
+    slot: PollSlot = {
+        "state": "unknown",
+        "budget": "unknown",
+        "first_wait": None,
+        "first_counter": None,
+        "flags": [],
+        "equal": None,
+        "poll": None,
+        "mixed": None,
+    }
+    if text in ("missing", "invalid", "unstable", "unknown", "lost", "overlap"):
+        slot["state"] = text
+        return slot
+    if text in ("unknown/time", "unknown/unknown"):
+        slot["budget"] = text.split("/")[1]
+        return slot
+    state, budget, names, *levels = text.split("/")
+    flags = names.split("-")
+    f = set(flags)
+    if (
+        state != "observed"
+        or budget not in ("unknown", "time", "reads", "waits")
+        or flags != [name for name in _POLL_FLAGS if name in f]
+        or len(levels) != 6
+        or any(x not in ("?", "10", "50", "90") for x in levels)
+    ):
+        raise ValueError("invalid PRESENT2 slot")
+    waiting = "wait" in f and "returned" not in f
+    reading = "counter" in f and "read" not in f
+    groups = bool(f & {"equal", "poll"})
+    if (
+        "wait" not in f
+        and f & {"returned", "zero", "entryrt"}
+        or "returned" not in f
+        and (
+            budget == "waits"
+            or f
+            & {
+                "timeout",
+                "error",
+                "returnrt",
+                "interrupted",
+                "cpu10",
+                "cpu50",
+                "cpu90",
+                "poll",
+            }
+        )
+        or {"timeout", "error"} <= f
+        or {"zero", "timeout"} <= f
+        and "poll" not in f
+        or "cpu90" in f
+        and "cpu50" not in f
+        or "cpu50" in f
+        and "cpu10" not in f
+        or "read" in f
+        and "counter" not in f
+        or "read" not in f
+        and (budget == "reads" or f & {"changed", "broken", "equal"})
+        or waiting
+        and reading
+        or (waiting or reading)
+        and budget in ("waits", "reads")
+        or groups != bool(f & {"rt", "other"})
+        or "switch" in f
+        and not groups
+        or "policy" in f
+        and not {"rt", "other"} <= f
+    ):
+        raise ValueError("inconsistent PRESENT2 flags")
+
+    def window(index: int, required: set[str]) -> PollWindow:
+        other, rt = levels[index : index + 2]
+        for value, policy in ((other, "other"), (rt, "rt")):
+            if value != "?" and (policy not in f or not required <= f):
+                raise ValueError("inconsistent PRESENT2 milestone")
+        return {
+            "other_ms": None if other == "?" else int(other),
+            "rt_ms": None if rt == "?" else int(rt),
+        }
+
+    if "wait" in f:
+        slot["first_wait"] = (
+            "entered"
+            if waiting
+            else "timeout"
+            if "timeout" in f
+            else "error"
+            if "error" in f
+            else "ok"
+        )
+    if "counter" in f:
+        slot["first_counter"] = "entered" if reading else "returned"
+    slot.update(
+        state=state,
+        budget=budget,
+        flags=flags,
+        equal=window(0, {"equal"}),
+        poll=window(2, {"poll"}),
+        mixed=window(4, {"equal", "poll"}),
+    )
+    return slot
+
+
+def present_poll(text: str) -> PresentPoll:
+    first, replacement = text.split(" ")
+    return {
+        "order": "claim-only",
+        "first": _poll_slot(first),
+        "replacement": _poll_slot(replacement),
+    }
+
+
 class PresentSlot(TypedDict):
     state: str
     budget: str

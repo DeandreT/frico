@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: MIT
-//! Untrusted claim-order hints from xr/driver/tests/present/present.h (v1).
+//! Untrusted claim-order hints from xr/driver/tests/present/present.h.
 use std::ffi::CStr;
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 
-#[cfg(test)]
+#[cfg(feature = "present-poll")]
+pub(crate) mod poll;
+#[cfg(all(test, feature = "present-summary"))]
 pub(crate) mod tests;
 
+#[cfg(feature = "present-summary")]
 const VERSION: u64 = 0xa1 << 56;
+#[cfg(feature = "present-summary")]
 const CLOSED: u64 = 1 << 55;
+#[cfg(feature = "present-summary")]
 const FAILED: u64 = 1 << 54;
+#[cfg(feature = "present-summary")]
 const RACE: u64 = 1 << 53;
+#[cfg(feature = "present-summary")]
 const MASK: u64 = (1 << 23) - 1;
+#[cfg(feature = "present-summary")]
 const FLAGS: [&str; 23] = [
     "ok",
     "timeout",
@@ -40,6 +48,7 @@ const FLAGS: [&str; 23] = [
     "nextunknown",
 ];
 
+#[cfg(feature = "present-summary")]
 fn phase(bits: u64) -> String {
     if bits == 0 {
         return "unknown".into();
@@ -52,6 +61,7 @@ fn phase(bits: u64) -> String {
         .join("-")
 }
 
+#[cfg(feature = "present-summary")]
 fn valid_phase(bits: u64) -> bool {
     // Every wait and every first equal sample includes a policy. Run
     // thresholds accumulate; the joint RT thresholds also imply CPU time.
@@ -77,6 +87,7 @@ fn valid_phase(bits: u64) -> bool {
         && (!has(22) || bits & 0xc8 != 0)
 }
 
+#[cfg(feature = "present-summary")]
 fn classify(word: u64) -> String {
     let before = word & MASK;
     let after = (word >> 24) & MASK;
@@ -161,7 +172,7 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
         && a.nlink() == b.nlink()
 }
 
-fn slot(dir: &File, name: &CStr, uid: u32) -> Result<String> {
+fn slot(dir: &File, name: &CStr, uid: u32) -> Result<u64> {
     let pinned = pin(dir, name)?;
     let meta = pinned.metadata().map_err(error)?;
     if !meta.is_file()
@@ -188,11 +199,16 @@ fn slot(dir: &File, name: &CStr, uid: u32) -> Result<String> {
     {
         return Err("unstable");
     }
-    Ok(classify(u64::from_le_bytes(first)))
+    Ok(u64::from_le_bytes(first))
 }
 
-fn read(run: &File, uid: u32) -> Result<String> {
-    let dir = pin(run, c"frico-present-v1")?;
+fn read_slots(
+    run: &File,
+    uid: u32,
+    path: &CStr,
+    classify: impl Fn(u64) -> String,
+) -> Result<String> {
+    let dir = pin(run, path)?;
     let meta = dir.metadata().map_err(error)?;
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o7777 != 0o700 {
         return Err("invalid");
@@ -206,24 +222,35 @@ fn read(run: &File, uid: u32) -> Result<String> {
     if i128::from(unsafe { fs.assume_init() }.f_type) != i128::from(libc::TMPFS_MAGIC) {
         return Err("invalid");
     }
-    let project = |name| slot(&dir, name, uid).unwrap_or_else(String::from);
+    let project = |name| {
+        slot(&dir, name, uid)
+            .map(&classify)
+            .unwrap_or_else(String::from)
+    };
     let first = project(c"first");
     let replacement = project(c"replacement");
-    if !same(
-        &meta,
-        &pin(run, c"frico-present-v1")?.metadata().map_err(error)?,
-    ) {
+    if !same(&meta, &pin(run, path)?.metadata().map_err(error)?) {
         return Err("unstable");
     }
     Ok(format!("{first} {replacement}"))
 }
 
+#[cfg(feature = "present-summary")]
+fn read(run: &File, uid: u32) -> Result<String> {
+    read_slots(run, uid, c"frico-present-v1", classify)
+}
+
+#[cfg(feature = "present-summary")]
 pub(super) fn snapshot() -> String {
+    capture(read)
+}
+
+fn capture(reader: fn(&File, u32) -> Result<String>) -> String {
     File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open("/run")
         .map_err(error)
-        .and_then(|run| read(&run, 1000))
+        .and_then(|run| reader(&run, 1000))
         .unwrap_or_else(|status| format!("{status} {status}"))
 }

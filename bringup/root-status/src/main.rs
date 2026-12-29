@@ -12,7 +12,10 @@ mod persistence;
 mod pico_init;
 mod platform;
 mod power;
-#[cfg(all(feature = "present-summary", not(feature = "display-test")))]
+#[cfg(all(
+    any(feature = "present-summary", feature = "present-poll"),
+    not(feature = "display-test")
+))]
 mod present;
 mod probes;
 #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
@@ -218,6 +221,8 @@ fn serve(
     xcpu: fn() -> String,
     #[cfg(all(feature = "pico-init", not(feature = "display-test")))] pico_init: fn() -> String,
     #[cfg(all(feature = "present-summary", not(feature = "display-test")))] present: fn() -> String,
+    #[cfg(all(feature = "present-poll", not(feature = "display-test")))] present_poll: fn()
+        -> String,
     #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
@@ -266,6 +271,11 @@ fn serve(
                     "FRICO_OS_PRESENT" if allow_bootloader => {
                         pending = None;
                         writeln!(tty, "FRICO_PRESENT_V1 {id} {}", present())?;
+                    }
+                    #[cfg(all(feature = "present-poll", not(feature = "display-test")))]
+                    "FRICO_OS_PRESENT2" if allow_bootloader => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PRESENT2_V1 {id} {}", present_poll())?;
                     }
                     #[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
                     "FRICO_OS_PERSISTENCE" => {
@@ -521,6 +531,8 @@ fn main() -> io::Result<()> {
         pico_init::snapshot,
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
         present::snapshot,
+        #[cfg(all(feature = "present-poll", not(feature = "display-test")))]
+        present::poll::snapshot,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::snapshot,
     )?;

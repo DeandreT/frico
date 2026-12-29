@@ -86,16 +86,10 @@ def _query(
     if not trial and kind != b"STATUS":
         body = rb" ([a-z0-9? /:-]+)" if kind == b"TRACKING3" else rb" ([a-z0-9? /-]+)"
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + body)
-    absolute_reply = kind in (
-        b"PSI",
-        b"PSI2",
-        b"PRESENT",
-        b"PICOINIT",
-        b"TRACKING2",
-        b"TRACKING3",
-        b"STOCK",
-        b"STOCK2",
-        b"XCPU",
+    absolute_reply = (
+        kind in (b"PSI", b"PSI2", b"XCPU")
+        or kind in (b"PRESENT", b"PRESENT2", b"PICOINIT")
+        or kind in (b"TRACKING2", b"TRACKING3", b"STOCK", b"STOCK2")
     )
     deadline = time.monotonic() + timeout
     retry = 0
@@ -581,6 +575,11 @@ _PLATFORM = frozenset(
 def pico_init(fd: int) -> "observations.PicoInit":
     _require_observations()
     return observations.pico_init(_query(fd, 8, False, b"PICOINIT", strict=True))
+
+
+def present_poll(fd: int) -> "observations.PresentPoll":
+    _require_observations()
+    return observations.present_poll(_query(fd, 1.0, False, b"PRESENT2", strict=True))
 
 
 def present_summary(fd: int) -> "observations.PresentSummary":
