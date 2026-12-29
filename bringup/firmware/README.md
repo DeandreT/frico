@@ -76,6 +76,34 @@ executed from the OTA. This check does not validate per-unit calibration,
 host services or tracking performance. It leaves the default Basalt path
 unchanged.
 
+### Separate private tracker assembly
+
+For offline integration checks, use the same inputs and tools with a new
+absolute output path under a private, owner-only local directory outside the
+checkout. The parent also holds the temporary reconstruction. Keep the
+output and its manifest private. Use the result only after a successful exit.
+
+```bash
+python3 -B bringup/firmware/assemble_tracker.py --ota "$OTA" \
+  --phoenix "$PHOENIX" --overpressure "$OVERPRESSURE" --output "$OUTPUT"
+```
+
+The first inventory pass streams selected files into `root/`. The second
+compares every staged byte with the source image. The sibling `manifest.json`
+(`frico.stock_tracker.v1`) records `build` and a sorted `files` array with
+root-relative `path`, integer `mode`, `size` and `sha256`. Its hashes are
+private. Existing destinations are refused.
+
+The tree follows [Phoenix's runtime layout](https://github.com/overpressure/phoenix/blob/169450331e82f1b1ace576a5bbea493fa1e5df18/tooling/stock/stockfiles.py#L53-L73).
+`usr/lib/firmware` holds the CDSP image, segments and domain map. Compare
+overlapping files with baseline firmware separately; never overwrite it.
+`usr/lib/pico4-stock-slam` holds the Bionic `system` and `vendor` trees.
+The DSP subtree is physical at `vendor/dsp/cdsp` for offline checks.
+Directories, the bootstrap linker and the vendor listener use 0755; other
+files use 0644. The pinned selection requires no links. The checker refuses
+source symlinks and leaves `system/lib64/libandroid.so`, `pico4/`, calibration,
+mounts and services to separate integration. It does not install or start anything.
+
 ## Runtime image
 
 For a private runtime image, preserve the paths under `usr/lib/firmware`,
