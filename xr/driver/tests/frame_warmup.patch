@@ -1,0 +1,68 @@
+--- a/driver_callbacks.cpp
++++ b/driver_callbacks.cpp
+@@ -28,0 +29 @@
++    int64_t radio_ns;
+@@ -30 +31 @@
+-static_assert(sizeof(Sample) == 288 && offsetof(vr::DriverPose_t, result) == 272);
++static_assert(sizeof(Sample) == 296 && offsetof(vr::DriverPose_t, result) == 272);
+@@ -56,0 +58,2 @@
++    int64_t tick;
++    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(tick));
+@@ -66 +69 @@
+-    s.data[n] = {time, pose};
++    s.data[n] = {time, pose, tick};
+--- a/driver_callbacks.sh
++++ b/driver_callbacks.sh
+@@ -60 +60 @@
+-tr -d '\r' <result | grep -E '^(UNLOAD |LEVEL )|Power down'
++tr -d '\r' <result | grep -E '^(UNLOAD |LEVEL |WARM )|Power down'
+--- a/driver_unload.cpp
++++ b/driver_unload.cpp
+@@ -4,0 +5 @@
++#include "frame_warmup.hpp"
+@@ -94 +95 @@
+-    long ready[500]{}, peak = 0;
++    long ready[750]{}, peak = 0;
+@@ -96 +97 @@
+-    for (int n = 0; n < 500; ++n) {
++    for (int n = 0; n < 750; ++n) {
+@@ -114 +115 @@
+-    printf("LEVEL epoch=%ld bracket_ns=%ld packets=%d left=500 right=375 peak_ns=%ld\n",
++    printf("LEVEL epoch=%ld bracket_ns=%ld packets=%d left=750 right=625 peak_ns=%ld\n",
+@@ -118,0 +120 @@
++    bool original = ok;
+@@ -120 +122,6 @@
+-        const Stream &s = trace->streams[i];
++        Stream &s = trace->streams[i];
++        if (s.completed > capacity) return false;
++        for (unsigned j = 0; j < s.completed; ++j)
++            s.data[j].radio_ns = (s.data[j].radio_ns - epoch) * 625 / 12;
++        ok &= warmup::score(s, expected_role[i], start, ready, 750, true);
++        original &= s.role == expected_role[i];
+@@ -148,3 +155,4 @@
+-            ok &= seen && !bad && gap <= 100000000;
+-        }
+-    }
++            original &= seen && !bad && gap <= 100000000;
++        }
++    }
++    printf("WARM original905=%d warmup=%d\n", original, ok);
+@@ -166 +174 @@
+-    while (now() < start + 6100000000L) {
++    while (now() < start + 7100000000L) {
+@@ -183,0 +192 @@
++    assert(!setenv("PICO4_LOG", "info", 1));
+@@ -235,0 +245,2 @@
++        if (strstr(line, " IMU samples (") && strstr(line, " out of order)"))
++            printf("WARM driver %s", line);
+--- a/hand_transport.c
++++ b/hand_transport.c
+@@ -79 +79 @@
+-static struct { int64_t tick, ready; uint8_t raw[55]; } sent[500];
++static struct { int64_t tick, ready; uint8_t raw[55]; } sent[750];
+@@ -81 +81 @@
+-    if (n >= 500 || !sent[n].ready) return 0;
++    if (n >= 750 || !sent[n].ready) return 0;
+@@ -108 +108 @@
+-    while (sample < 500 && n < count) {
++    while (sample < 750 && n < count) {
