@@ -83,7 +83,8 @@ def _query(
                     or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
-                now = time.monotonic()
+                if kind == b"PSI":
+                    now = time.monotonic()
             left = min(deadline, retry) - now
             if left <= 0 or not select.select([fd], [], [], left)[0]:
                 continue
