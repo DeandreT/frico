@@ -44,6 +44,40 @@ the aggregate summary on success or a generic refusal. It never repairs or insta
 Pass the stage root, including its manifest, to the [native `compare-base` gate](../../native/firmware-stage.md)
 to check structure and conflicts with the selected base and overlays.
 
+## Optional stock head tracker inventory
+
+`stock_tracker.py` checks only the global 5.13.8 b10102 full OTA. Use the
+same trusted Rust engine as above, Python 3.11+, `/usr/bin/brotli`, and
+an existing private local scratch directory outside the checkout with
+14 GiB free. Supply local checkouts of
+[Phoenix](https://github.com/overpressure/phoenix/tree/169450331e82f1b1ace576a5bbea493fa1e5df18)
+and [Overpressure](https://github.com/overpressure/overpressure/tree/a02545a41a1c06eed9cf39d11200d30c3414ed14).
+The checker pins the catalog, selection lists and standalone filesystem
+readers by SHA-256. Keep the source stationary.
+
+```bash
+python3 -B bringup/firmware/stock_tracker.py --ota "$OTA" --scratch "$WORK" \
+  --phoenix "$PHOENIX" --overpressure "$OVERPRESSURE"
+```
+
+The Rust component inventory runs on a private copy. The additional check
+matches modem, DSP and reconstructed vendor and system images to Phoenix's
+exact lengths and SHA-256 values before the stock tracker walk. It follows
+the [stock selection](https://github.com/overpressure/phoenix/blob/169450331e82f1b1ace576a5bbea493fa1e5df18/tooling/stock/assets.py#L258-L301),
+including the CDSP domain map, process shells, Bionic dependencies, tracker,
+exposure, listener and depth mesh assets. It checks regular files and
+directories without following links, compares names, FAT start clusters or
+ext4 inode numbers, lengths and file SHA-256 values across two reads, and
+prints only aggregate file counts on success. File hashes check repeatability;
+the published partition pins establish identity. Keep diagnostics local.
+
+Temporary copies are removed on exit. Nothing is mounted, installed or
+executed from the OTA. This check does not validate per-unit calibration,
+host services or tracking performance. It leaves the default Basalt path
+unchanged.
+
+## Runtime image
+
 For a private runtime image, preserve the paths under `usr/lib/firmware`,
 `usr/share/qcom/pico4/sensors` and `usr/share/qcom/pico4-audio`. Keep the manifest
 with the stage. Make `/lib/firmware` resolve to the firmware tree at request time,
