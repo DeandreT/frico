@@ -63,6 +63,25 @@ mod transport;
 #[path = "../src/wire.rs"]
 mod wire;
 
+// The stock operation exists only in this generated AF_UNIX harness.
+#[path = "../../install/src/plan.rs"]
+mod plan;
+#[path = "../../install/src/protocol.rs"]
+mod protocol;
+mod stock_prefix;
+#[path = "../../install/src/stock_return.rs"]
+mod stock_return;
+#[path = "../../install/src/whole_return.rs"]
+mod whole_return;
+
+fn require(ok: bool, why: &'static str) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::other(why))
+    }
+}
+
 const ROLES: [&str; 6] = ["boot", "recovery", "dtbo", "vbmeta", "userdata", "other"];
 const BLOCK: u64 = 4 << 20;
 const PREFIX: u64 = 3 * BLOCK;
