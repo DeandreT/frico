@@ -377,10 +377,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
     )
-    parser.add_argument(
+    tracking_mode = parser.add_mutually_exclusive_group()
+    tracking_mode.add_argument(
         "--tracking2",
         action="store_true",
         help="replace --tracking with interval evidence from a tracking2 responder",
+    )
+    tracking_mode.add_argument(
+        "--stock-tracking",
+        action="store_true",
+        help="replace --tracking with stock feed metadata from a stock-tracking responder",
     )
     parser.add_argument(
         "--capture-ufs",
@@ -457,6 +463,10 @@ def main(argv: list[str] | None = None) -> int:
         not args.tracking or not callable(getattr(client, "tracking2", None))
     ):
         parser.error("--tracking2 requires --tracking and the matching client")
+    if args.stock_tracking and (
+        not args.tracking or not callable(getattr(client, "stock_tracking", None))
+    ):
+        parser.error("--stock-tracking requires --tracking and the matching client")
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
@@ -722,7 +732,9 @@ def main(argv: list[str] | None = None) -> int:
                                             print(stage, "skipped_budget", flush=True)
                                             break
                                         observation: dict[str, Any] = dict(
-                                            client.tracking2(fd, previous_ms)
+                                            client.stock_tracking(fd, previous_ms)
+                                            if args.stock_tracking
+                                            else client.tracking2(fd, previous_ms)
                                             if args.tracking2
                                             else client.tracking(fd, previous_ms)
                                         )
@@ -750,7 +762,10 @@ def main(argv: list[str] | None = None) -> int:
                                             observation.get("tail"),
                                         ):
                                             unavailable(
-                                                stage, "tracking journal incomplete"
+                                                stage,
+                                                "stock observation incomplete"
+                                                if args.stock_tracking
+                                                else "tracking journal incomplete",
                                             )
                                     if (
                                         pending

@@ -12,6 +12,7 @@ psi = []
 startup2 = []
 volume-probe = []
 tracking2 = []
+stock-tracking = []
 
 [dependencies]
 libc = "=0.2.191"
