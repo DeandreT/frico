@@ -42,7 +42,7 @@ def delivery(a: argparse.Namespace) -> tuple[bytes, bytes]:
 def run(a: argparse.Namespace) -> None:
     kit = a.installer
     payload = kit / "boot.payload"
-    sources = [
+    sources: list[Path] = [
         a.root,
         a.images / "geometry.txt",
         a.images / "installed.json",
@@ -65,7 +65,7 @@ def run(a: argparse.Namespace) -> None:
         )
 
     def snapshot() -> list[tuple[int, int, int, int]]:
-        result = []
+        result: list[tuple[int, int, int, int]] = []
         for path in sources:
             s = path.lstat()
             if not stat.S_ISREG(s.st_mode):
