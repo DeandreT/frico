@@ -10,6 +10,7 @@ publish = false
 display-test = []
 startup2 = []
 volume-probe = []
+persistence-probe = []
 
 [dependencies]
 libc = "=0.2.191"

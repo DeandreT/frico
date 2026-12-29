@@ -48,6 +48,14 @@ fn session(trial: bool) {
         )
         .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
         .env(
+            "FRICO_TEST_PERSISTENCE",
+            cfg!(all(
+                feature = "persistence-probe",
+                not(feature = "display-test")
+            ))
+            .to_string(),
+        )
+        .env(
             "FRICO_TEST_VOLUME",
             if cfg!(all(feature = "volume-probe", not(feature = "display-test"))) {
                 "1"
