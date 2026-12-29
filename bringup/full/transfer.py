@@ -55,6 +55,44 @@ def _psi_window(
     }
 
 
+def _interface_window(
+    slot: int, current: dict[str, int], previous: tuple[int, dict[str, int]] | None
+) -> dict[str, object]:
+    start, end = current["start_us"], current["end_us"]
+    result: dict[str, object] = {
+        "start_us": start,
+        "end_us": end,
+        "carrier": current.get("carrier"),
+        "carrier_changes": current["carrier_changes"],
+        "delta": None,
+        "clock_step_us": None,
+    }
+    if previous is None:
+        return {**result, "interval": "baseline"}
+    index, old = previous
+    low, high = start - old["end_us"], end - old["start_us"]
+    if slot != index + 1 or high > 10_000_000:
+        return {**result, "interval": "gap"}
+    if low <= 0:
+        return {**result, "interval": "clock"}
+    result.update(elapsed_min_us=low, elapsed_max_us=high)
+    shift = current["shift_us"] - old["shift_us"]
+    # Allow both sequential clock-read brackets and subsecond corrections.
+    result["clock_step_us"] = shift if abs(shift) > 1_000_000 + high - low else 0
+    delta = {
+        key: current[key] - old[key] for key in client.observations.INTERFACE_TOTALS
+    }
+    if current["replaced"] or min(delta.values()) < 0:
+        return {**result, "interval": "reset"}
+    if delta["carrier_changes"]:
+        return {**result, "interval": "carrier-change"}
+    if "carrier" not in current or "carrier" not in old:
+        return {**result, "interval": "unknown"}
+    if current["carrier"] != old["carrier"]:
+        return {**result, "interval": "carrier-change"}
+    return {**result, "interval": "adjacent", "delta": delta}
+
+
 def _rejections(report: dict[str, Any]) -> set[int]:
     # Only SteamVR service stdout can also be in PLATFORM's selection.
     return {
@@ -392,6 +430,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="sample system pressure after --startup when time permits",
     )
+    parser.add_argument(
+        "--interface-progress",
+        action="store_true",
+        help="include passive interface counters in the existing --psi slot",
+    )
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
@@ -473,6 +516,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.psi and (not args.startup or not callable(getattr(client, "psi", None))):
         parser.error("--psi requires --startup and the matching client")
+    if args.interface_progress and (
+        not args.psi
+        or not callable(getattr(client, "psi2", None))
+        or not callable(
+            getattr(getattr(client, "observations", None), "interface_sample", None)
+        )
+    ):
+        parser.error("--interface-progress requires --psi and the matching host kit")
     if args.xcpu and not callable(getattr(client, "xcpu", None)):
         parser.error("--xcpu requires the matching client")
     if args.startup2 and (
@@ -743,6 +794,7 @@ def main(argv: list[str] | None = None) -> int:
                     seen: set[int] = set()
                     pending: set[int] = set()
                     previous_psi: tuple[int, dict[str, int]] | None = None
+                    previous_interface: tuple[int, dict[str, int]] | None = None
                     for sample in range(1, count + 1):
                         early_sent = False
                         if sample > 1:
@@ -885,6 +937,7 @@ def main(argv: list[str] | None = None) -> int:
                                             )
                                     if args.psi:
                                         stage = f"psi {sample}.{slot}"
+                                        label = f"interface {sample}.{slot}"
                                         # Never reserve time ahead of another probe or catch up.
                                         deadline = started + (
                                             30 if sample == count else (slot + 1) * 5
@@ -894,22 +947,52 @@ def main(argv: list[str] | None = None) -> int:
                                             >= deadline
                                         ):
                                             print(stage, "skipped_budget", flush=True)
+                                            if args.interface_progress:
+                                                print(
+                                                    label, "skipped_budget", flush=True
+                                                )
                                             previous_psi = None
+                                            previous_interface = None
                                             continue
-                                        current = client.psi(fd)
+                                        index = (sample - 1) * 6 + slot
+                                        network = None
+                                        if args.interface_progress:
+                                            current, network = client.psi2(fd)
+                                            if network is None:
+                                                print(label, "unavailable", flush=True)
+                                                previous_interface = None
+                                            else:
+                                                net_window = _interface_window(
+                                                    index, network, previous_interface
+                                                )
+                                                print(
+                                                    label,
+                                                    json.dumps(net_window),
+                                                    flush=True,
+                                                )
+                                                previous_interface = index, network
+                                        else:
+                                            current = client.psi(fd)
                                         if current is None:
                                             print(stage, "unavailable", flush=True)
                                             previous_psi = None
                                             unavailable(
                                                 stage, "system pressure unavailable"
                                             )
-                                            continue
-                                        index = (sample - 1) * 6 + slot
-                                        window_psi = _psi_window(
-                                            index, current, previous_psi
-                                        )
-                                        print(stage, json.dumps(window_psi), flush=True)
-                                        previous_psi = index, current
+                                        else:
+                                            window_psi = _psi_window(
+                                                index, current, previous_psi
+                                            )
+                                            print(
+                                                stage,
+                                                json.dumps(window_psi),
+                                                flush=True,
+                                            )
+                                            previous_psi = index, current
+                                        if args.interface_progress and network is None:
+                                            unavailable(
+                                                label, "interface counters unavailable"
+                                            )
                             delay = max(0.0, 30 - (time.monotonic() - started))
                     if pending:
                         print(

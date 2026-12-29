@@ -155,6 +155,16 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_tracking_detail_in_stock_schedule(self) -> None:
         self.schedule(volume=True, paired=True, stock=True, psi=True, optical=True)
 
+    def test_interface_uses_existing_pressure_slot(self) -> None:
+        self.schedule(
+            volume=True,
+            paired=True,
+            interval=True,
+            psi=True,
+            optical=True,
+            progress=True,
+        )
+
     def schedule(
         self,
         volume: bool,
@@ -163,6 +173,7 @@ class EarlyPlatformTests(RootAcmFixture):
         psi: bool = False,
         stock: bool = False,
         optical: bool = False,
+        progress: bool = False,
     ) -> None:
         (self.device / "devnum").write_text("17\n")
         combined = (interval or stock) and psi
@@ -188,6 +199,7 @@ class EarlyPlatformTests(RootAcmFixture):
             *(["--xcpu"] if paired else []),
             *(["--volume-metadata"] if volume else []),
             *(["--psi"] if psi else []),
+            *(["--interface-progress"] if progress else []),
             "--return-on-unavailable",
             "--reboot-bootloader",
         )
@@ -296,11 +308,15 @@ class EarlyPlatformTests(RootAcmFixture):
                     if psi and (sample, slot) != (9, 2):
                         stamp = int(now[0] * 1_000_000)
                         payload = f"{stamp} {stamp + 30} {stamp // 2} 8 3 7 0".encode()
-                        answer(
-                            b"PSI",
-                            b"unavailable" if (sample, slot) == (10, 3) else payload,
-                            0.25,
-                        )
+                        if (sample, slot) == (10, 3):
+                            payload = b"unavailable"
+                        if progress:
+                            payload += b" / " + (
+                                b"unavailable"
+                                if (sample, slot) == (10, 5)
+                                else f"{stamp + 40} {stamp + 50} 0 0 1 2 {stamp} 5 0 0 0 0".encode()
+                            )
+                        answer(b"PSI2" if progress else b"PSI", payload, 0.25)
             if combined:
                 answer(b"POWER", b"? ? ? ? ? ???")
                 answer(b"SERVICES", b"missing/unknown/unknown/? " * 17 + b"0?")
@@ -378,6 +394,19 @@ class EarlyPlatformTests(RootAcmFixture):
                 errors.getvalue(),
             )
         pressure = dict(s.split(" ", 2)[1:] for s in lines if s.startswith("psi "))
+        network = dict(s.split(" ", 2)[1:] for s in lines if s.startswith("interface "))
+        if progress:
+            self.assertEqual(network.keys(), pressure.keys())
+            self.assertEqual(network["9.2"], "skipped_budget")
+            self.assertEqual(json.loads(network["9.4"])["interval"], "baseline")
+            self.assertEqual(
+                json.loads(network["10.3"])["delta"]["rx_bytes"], 5_000_000
+            )
+            self.assertEqual(network["10.5"], "unavailable")
+            self.assertEqual(json.loads(network["11.0"])["interval"], "baseline")
+            self.assertIn("interface 10.5", errors.getvalue())
+        else:
+            self.assertFalse(network)
         if psi:
             self.assertEqual(len(pressure), 60)
             self.assertEqual(pressure["9.2"], "skipped_budget")

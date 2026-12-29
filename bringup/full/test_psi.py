@@ -13,6 +13,69 @@ client = transfer.client
 
 
 class PressureTests(unittest.TestCase):
+    def test_interface_request_is_single_shot(self) -> None:
+        payload = "1 2 3 4 0 5 0 / 3 4 -5 0 ? 1 2 3 4 5 6 7"
+        with patch.object(client, "_query", return_value=payload) as query:
+            psi, net = client.psi2(7)
+            query.assert_called_once_with(7, 0.5, False, b"PSI2", strict=True)
+            assert psi and net
+            self.assertNotIn("carrier", net)
+            self.assertEqual(net["tx_dropped"], 7)
+        for bad in (
+            payload.split(" / ")[0],
+            payload + " 0",
+            payload[:-2],
+            payload.replace("?", "2"),
+            payload.replace("-5", "-0"),
+            payload.replace("3 4 -5", "1 4 -5"),
+            payload.replace("3 4 -5", "5 4 -5"),
+            payload + "private",
+            payload.replace("7", str(2**64)),
+        ):
+            with (
+                self.subTest(bad=bad),
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaises(ValueError),
+            ):
+                client.psi2(7)
+        with patch.object(client, "_query", side_effect=TimeoutError) as query:
+            with self.assertRaises(TimeoutError):
+                client.psi2(7)
+            query.assert_called_once()
+
+    def test_interface_intervals(self) -> None:
+        old = client.observations.interface_sample("100 110 0 0 1 9 8 7 6 5 4 3")
+        assert old
+        now = dict(old, start_us=5_000_100, end_us=5_000_120, rx_bytes=1008)
+        window = transfer._interface_window
+        self.assertIsNone(window(1, old, None)["delta"])
+        adjacent = window(2, now, (1, old))
+        self.assertEqual(adjacent["elapsed_min_us"], 4_999_990)
+        self.assertEqual(adjacent["elapsed_max_us"], 5_000_020)
+        self.assertEqual(adjacent["clock_step_us"], 0)
+        self.assertEqual(
+            adjacent["delta"],
+            dict.fromkeys(client.observations.INTERFACE_TOTALS, 0) | {"rx_bytes": 1000},
+        )
+        for shift in (-3_000_000, 26_633_182_000_000):
+            stepped = window(2, dict(now, shift_us=shift), (1, old))
+            self.assertEqual(stepped["clock_step_us"], shift)
+            self.assertEqual(stepped["delta"], adjacent["delta"])
+        for index, row, reason in (
+            (3, now, "gap"),
+            (2, dict(now, end_us=10_000_101), "gap"),
+            (2, dict(now, start_us=110), "clock"),
+            (2, dict(now, tx_errors=1), "reset"),
+            (2, dict(now, replaced=1), "reset"),
+            (2, dict(now, carrier_changes=11), "carrier-change"),
+            (2, dict(now, carrier=0), "carrier-change"),
+        ):
+            result = window(index, row, (1, old))
+            self.assertEqual(result["interval"], reason)
+            self.assertIsNone(result["delta"])
+        del old["carrier"]
+        self.assertEqual(window(2, now, (1, old))["interval"], "unknown")
+
     def test_status_reads_ready_reply_before_retry_after_slow_send(self) -> None:
         with (
             patch.object(client, "_raw"),
@@ -80,6 +143,10 @@ class PressureTests(unittest.TestCase):
                 transfer.main(args)
             with patch.object(client, "psi", None), self.assertRaises(SystemExit):
                 transfer.main([*args, "--startup"])
+            with self.assertRaises(SystemExit):
+                transfer.main([*args[:-1], "--startup", "--interface-progress"])
+            with patch.object(client, "psi2", None), self.assertRaises(SystemExit):
+                transfer.main([*args, "--startup", "--interface-progress"])
             opened.assert_not_called()
 
     def test_strict_transport(self) -> None:

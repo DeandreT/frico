@@ -98,7 +98,7 @@ def exercise_pty(trial: bool) -> None:
         or os.environ.get("FRICO_TEST_STOCK") != "1"
     ):
         os.write(0, b"FRICO_OS_STOCK2 1234567890abcdef\n")
-    for kind in ("STARTUP2", "VOLUME", "PSI", "TRACKING2", "STOCK"):
+    for kind in ("STARTUP2", "VOLUME", "PSI", "PSI2", "TRACKING2", "STOCK"):
         if os.environ[f"FRICO_TEST_{kind}"] == "0":
             os.write(0, f"FRICO_OS_{kind} {client.secrets.token_hex(8)}\n".encode())
     early = client.startup(0)
@@ -252,6 +252,12 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_PSI2") == "1":
+        arm(a)
+        pressure, interface = client.psi2(fd)
+        assert pressure and pressure["end_us"] == 110
+        assert interface and interface["rx_bytes"] == 100
+        os.write(fd, request)
     if os.environ.get("FRICO_TEST_PSI") == "1":
         arm(a)
         assert client.psi(fd) == {

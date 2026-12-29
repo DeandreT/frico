@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::Read;
 
-fn decimal(s: &str) -> Option<u64> {
+pub(super) fn decimal(s: &str) -> Option<u64> {
     if s.is_empty() || (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
@@ -65,12 +65,16 @@ fn project<R: Read>(
 }
 
 fn monotonic_us() -> Option<u64> {
+    clock_us(libc::CLOCK_MONOTONIC)
+}
+
+pub(super) fn clock_us(clock: libc::clockid_t) -> Option<u64> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: ts is writable and only consumed on success.
-    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+    if unsafe { libc::clock_gettime(clock, &mut ts) } != 0 {
         return None;
     }
     u64::try_from(ts.tv_sec)
