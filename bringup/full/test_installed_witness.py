@@ -41,7 +41,7 @@ class InstalledWitness(unittest.TestCase):
             b"phoenix-root: stopped: PRIVATE\n"
             b"PRIVATE phoenix-root: exec systemd\n"
         )
-        console.read(stream, lambda _: None)
+        console.read(stream, lambda _: None, release.FAILURES, self.fail)
         self.assertEqual(
             console.first,
             {
@@ -59,7 +59,7 @@ class InstalledWitness(unittest.TestCase):
 
     def test_console_boundaries(self) -> None:
         class Broken(BytesIO):
-            def readline(self, size: int = -1) -> bytes:
+            def readline(self, size: int | None = -1, /) -> bytes:
                 raise OSError("PRIVATE")
 
         for stream, end in (
@@ -68,7 +68,7 @@ class InstalledWitness(unittest.TestCase):
             (BytesIO(b"phoenix-root: exec systemd"), "partial"),
         ):
             console = witness.Console(lambda: 1.0)
-            console.read(stream, lambda _: None)
+            console.read(stream, lambda _: None, release.FAILURES, self.fail)
             self.assertEqual(
                 (console.end, console.ended, console.last_line), (end, 1, None)
             )
@@ -88,10 +88,38 @@ class InstalledWitness(unittest.TestCase):
                 b"mixed FRICO_STATE_WRITTEN\nFRICO_STATE_LOOP\r\nFRICO_STATE_BINDS"
             ),
             consume,
+            release.FAILURES,
+            self.fail,
         )
         self.assertEqual(seen, ["loop"])
         self.assertEqual(console.first, {"oversize": 2, "handler-error": 2})
         self.assertEqual(console.end, "partial")
+
+    def test_discarded_failures(self) -> None:
+        oom = b"Out of memory: Killed process"
+        for data, expected, end in (
+            (b"Kernel panic", ["panic"], "partial"),
+            (b"x" * 9000 + oom + b" FRICO_STATE_LOOP\n", ["oom"], "eof"),
+            (b"x" * 4094 + oom + b"Kernel panic", ["oom", "panic"], "partial"),
+            (b"FRICO_STATE_LOOP Kernel panic " + oom + b"\n", ["panic", "oom"], "eof"),
+            (b"Kernel pan\nic\n", [], "eof"),
+        ):
+            marks = MARKERS.copy()
+            rows: list[bytes] = []
+            console = witness.Console(lambda: 1.0)
+            console.read(BytesIO(data), rows.append, release.FAILURES, marks.append)
+            self.assertEqual(console.end, end)
+            self.assertCountEqual(witness.handback_errors(marks, [RESET], 0), expected)
+            self.assertFalse(
+                [
+                    row
+                    for row in rows
+                    if not release.reference_fragment(row)
+                    and release.marker(row, IDENTITY)
+                ]
+            )
+            if len(data) > 4096 or end == "partial":
+                self.assertFalse(rows)
 
     def test_original_journal_is_independent(self) -> None:
         sb = bytearray(1024)

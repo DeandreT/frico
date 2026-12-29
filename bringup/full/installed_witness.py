@@ -44,26 +44,40 @@ class Console:
         ):
             self.first.setdefault(match[1].decode("ascii") + "-failed", stamp)
 
-    def read(self, stream: BinaryIO, consume: Callable[[bytes], None]) -> None:
-        """Drain oversized lines without treating their tails as fresh records."""
+    def read(
+        self,
+        stream: BinaryIO,
+        consume: Callable[[bytes], None],
+        failures: dict[bytes, str],
+        reject: Callable[[str], None],
+    ) -> None:
+        """Scan every chunk for failures. Only deliver complete bounded records."""
+        pending = failures.copy()
+        overlap = max(map(len, pending), default=1) - 1
+        tail = b""
+        draining = False
         try:
             while True:
                 line = stream.readline(4097)
                 if not line:
-                    self.end = "eof"
+                    self.end = "partial" if draining else "eof"
                     return
                 stamp = self.elapsed()
-                if len(line) > 4096:
+                window = tail + line
+                for text, tag in list(pending.items()):
+                    if text in window:
+                        del pending[text]
+                        self.first.setdefault(tag, stamp)
+                        reject(tag)
+                complete = line.endswith(b"\n")
+                tail = window[-overlap:] if overlap and not complete else b""
+                if draining or len(line) > 4096:
                     self.first.setdefault("oversize", stamp)
-                    while line and not line.endswith(b"\n"):
-                        line = stream.readline(4097)
-                    if not line:
-                        self.end = "partial"
-                        return
+                    draining = not complete
                     continue
-                if not line.endswith(b"\n"):
-                    self.end = "partial"
-                    return
+                if not complete:
+                    draining = True
+                    continue
                 self.last_line = stamp
                 row = line[:-1].removesuffix(b"\r")
                 self._observe(row, stamp)

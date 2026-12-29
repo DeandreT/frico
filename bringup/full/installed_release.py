@@ -38,6 +38,11 @@ MARKS = {
     b"Out of memory: Killed process": "oom",
     b"over core_pipe_limit": "overflow",
 }
+FAILURES = {
+    text: tag
+    for text, tag in MARKS.items()
+    if tag in {"service-failed", "poweroff", "panic", "oom", "overflow"}
+}
 
 
 def command(fd: int) -> list[str]:
@@ -238,7 +243,7 @@ def boot(identity: UUID) -> list[str]:
                 console.uncertain()
                 if tag in ("binds", "loop", "written"):
                     return
-            if tag:
+            if tag and tag not in FAILURES.values():
                 marks.append(tag)
                 if tag == "tree" and ready is None:
                     ready = witness.observe(vm.pid, argv, cpus, image)
@@ -246,7 +251,9 @@ def boot(identity: UUID) -> list[str]:
                 print(tag, flush=True)
 
         timer = threading.Timer(7500, expire)
-        reader = threading.Thread(target=console.read, args=(vm.stdout, consume))
+        reader = threading.Thread(
+            target=console.read, args=(vm.stdout, consume, FAILURES, marks.append)
+        )
         timer.start()
         reader.start()
         profile = False
