@@ -115,3 +115,58 @@ prints the scheduled epoch and status changes at query start with call
 duration; these are observations, not exact internal transition times.
 If the session ends during server wait, tmpfs traces can disappear before
 scoring. Client completion alone cannot qualify any phase.
+
+### Retain diagnostics across the outer timeout
+
+For the fixed-clock no-daemon arm only, add `-DFRICO_HAND_SEAL` when
+compiling `hand_transport.c`. Stage `hand_recovery.py` beside
+`hand_score.py` in `/run` and include both in the guest checksum list.
+Use the matching init, session, passive wrapper, observer and `raw_hands.c`
+with `hand_writer.h`. The recovery dispatch already calls `/run/raw_clock`
+after verification; omit the separate insertion above. Keep the same
+clock preflight, QMP barrier and 600 host-second limit
+through poweroff. Use fresh RAM filesystems; never reuse receipts.
+
+Use the standard `sha256sum` format (two spaces before each absolute path).
+Require all nine `/run` payloads, the driver and the three stock runtime
+files. The session checks the complete list with `--strict` before creating
+`hand-manifest-verified` in the fresh runtime directory. PID 1 rejects a
+pre-existing marker and skips recovery without the new directory. A
+checksum failure cannot dispatch the unverified reader.
+
+`timeout -k 2 95` starts around Python dispatch after X and environment
+setup. Compare the pre-exec uptime (centisecond resolution), passive Python
+entry, selector launch and session return. The first two observations
+bound dispatch; neither reports the exact instant the timer was armed.
+The extra two seconds are kill grace only. The readiness loop sleeps up to
+150 × 0.1 s, then one second. After client launch the observer polls for
+35 s, then allows 2 s for the client and 40 s for the selector child.
+Those allowances total 93 s before Python startup, scheduling, scans,
+diagnostics or scoring. The client's five-second HMD acquisition limit
+after initialization, 250 ms lead and 18 s window run inside the observer
+budget. Never restart a timer at selector launch or infer a server exit
+from the wrapper's status.
+
+The client checks both the stream error indicator and close result for
+the epoch and pose writers. A lost line can leave a sticky write error
+even when close succeeds. Pose write or close failure returns 7 and
+prevents the client receipt. `start.tick` is published by rename.
+A matched client wait of zero after
+identity checks records the closed `hands.txt` length in `client.closed`.
+The server can still hold both input streams open. Each sequential writer
+closes its log on its first callback at or beyond the exclusive end tick
+and atomically publishes the epoch, observed tick and byte count. A stalled
+writer without that callback leaves no receipt. A flush, newline or stable
+file size alone cannot substitute for closure.
+
+Keep the original normal scoring and lifecycle checks. On nonzero session
+return, PID 1 reports that status first, then gives an unprivileged offline
+Python reader up to 90 guest seconds (2 s kill grace) before poweroff,
+within the same host bound. It checks receipts, lengths and final newlines
+before invoking the same scorer. Require the provisional completion line
+and diagnostic status 0 for a usable provisional score. Status 1 rejects
+the score; 2 means missing or invalid evidence. A diagnostic timeout or
+incomplete console report leaves the score unavailable. `FINISH` always
+retains the session status. No provisional outcome qualifies the session:
+require the matched server wait of zero, original cleanup and scoring
+success, `FINISH 0`, poweroff and clean QEMU exit together.
