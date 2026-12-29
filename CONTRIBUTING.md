@@ -28,7 +28,8 @@ Public GitHub issues and focused pull requests are the normal workflow for chang
 ### Portable CI
 
 [Portable CI](.github/workflows/ci.yml) runs on pull requests and pushes to
-`main`. To reproduce it on x86-64 Linux with GNU Make, mold, libbz2-dev, AOSP
+`main`. To reproduce it on x86-64 Linux with GNU Make, mold, libbz2-dev,
+`bzip2`, `brotli`, AOSP
 `mkbootimg` and `unpack_bootimg`, Rust nightly, cargo-nextest and the `uv`
 version in `pyproject.toml`, run:
 
