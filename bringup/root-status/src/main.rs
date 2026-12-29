@@ -16,6 +16,7 @@ mod steamvr;
 mod turnip;
 #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
 mod volume;
+mod xcpu;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -190,6 +191,7 @@ fn serve(
     panel: fn() -> String,
     platform: fn() -> String,
     aborts: fn() -> String,
+    xcpu: fn() -> String,
     #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
@@ -232,6 +234,10 @@ fn serve(
                     "FRICO_OS_ABORTS" => {
                         pending = None;
                         writeln!(tty, "FRICO_ABORTS_V1 {id} {}", aborts())?;
+                    }
+                    "FRICO_OS_XCPU" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_XCPU_V1 {id} {}", xcpu())?;
                     }
                     "FRICO_OS_PLATFORM" => {
                         pending = None;
@@ -399,6 +405,7 @@ fn main() -> io::Result<()> {
         panel::snapshot,
         platform::snapshot,
         aborts::snapshot,
+        xcpu::snapshot,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::snapshot,
     )?;

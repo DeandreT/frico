@@ -62,7 +62,7 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
-    absolute_reply = kind in (b"PSI", b"TRACKING2")
+    absolute_reply = kind in (b"PSI", b"TRACKING2", b"XCPU")
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -993,6 +993,55 @@ def aborts(fd: int) -> dict[str, int] | None:
     return dict(zip(names, counts, strict=True))
 
 
+def xcpu(fd: int) -> dict | None:
+    """One bounded current-boot tail. Only a single verified candidate has details."""
+    data = _query(fd, 8, False, b"XCPU", strict=True)
+    if data == "unavailable":
+        return None
+    invalid = "invalid compositor limits"
+
+    def number(s: str, maximum: int) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,19}", s) or int(s) > maximum:
+            raise ValueError(invalid)
+        return int(s)
+
+    def pair(s: str) -> dict | str:
+        if s in ("absent", "unusable", "ambiguous"):
+            return s
+        values = s.split("/")
+        if len(values) != 2:
+            raise ValueError(invalid)
+        return {
+            key: v if v == "unlimited" else number(v, 2**64 - 2)
+            for key, v in zip(("soft", "hard"), values, strict=True)
+        }
+
+    fields = data.split(" ")
+    if len(fields) not in (2, 5):
+        raise ValueError(invalid)
+    total = number(fields[0], 8)
+    verified = number(fields[1], total)
+    if (total == verified == 1) != (len(fields) == 5):
+        raise ValueError(invalid)
+    result = {
+        "coverage": "capped" if total == 8 else "tail",
+        "candidates": total,
+        "verified": verified,
+        "unverified": total - verified,
+        "selection": "none" if total == 0 else "ambiguous",
+    }
+    if len(fields) == 5:
+        result.update(
+            selection="single",
+            reported_us=None
+            if fields[2] == "unknown"
+            else number(fields[2], 2**64 - 1),
+            cpu_seconds=pair(fields[3]),
+            rt_us=pair(fields[4]),
+        )
+    return result
+
+
 def platform(fd: int) -> dict:
     """Independent responder views and bounded service stdout endpoints."""
     fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
@@ -1387,6 +1436,9 @@ if __name__ == "__main__":
     parser.add_argument("--steamvr", action="store_true")
     parser.add_argument("--platform", action="store_true")
     parser.add_argument("--aborts", action="store_true")
+    parser.add_argument(
+        "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
+    )
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
@@ -1406,6 +1458,7 @@ if __name__ == "__main__":
             or args.dxvk
             or args.platform
             or args.aborts
+            or args.xcpu
         )
         state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
@@ -1437,6 +1490,8 @@ if __name__ == "__main__":
             print(json.dumps(audio(fd)), flush=True)
         if args.hands:
             print(json.dumps(hands(fd)), flush=True)
+        if args.xcpu:
+            print(json.dumps(xcpu(fd)), flush=True)
         if args.pair_missing:
             outcome = pair_missing(fd, args.pair_missing)
             print(f"{args.pair_missing}: {outcome}", flush=True)

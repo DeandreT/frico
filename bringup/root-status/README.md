@@ -688,6 +688,34 @@ No ordering, latest attempt or live state is implied. All nulls can also
 mean an empty journal. Silence never establishes platform acceptance.
 Even a reported swapchain does not establish a present or panel scanout.
 
+### Compositor SIGXCPU limits
+
+`client.xcpu(fd)` or `client.py "$ACM" --xcpu` requests one current-boot
+journal tail. The strict `FRICO_OS_XCPU <id>` request clears any pending
+return challenge. Allow eight seconds. The helper has a four-second timeout,
+one second to terminate, a 256 MiB address-space ceiling, 64 KiB output
+and 8 KiB per row. No message, core, environment or command line is requested.
+
+`FRICO_XCPU_V1 <id>` carries `unavailable` (query or framing failure), or
+`candidates verified` followed **only for `1 1`** by
+`reported_us cpu_seconds rt_us`. Counts cover at most eight retained rows;
+eight means capped. Zero says nothing about lost or delayed reports.
+The fixed filter selects native coredump journal reports for UID 1000,
+`steamvr.service`, the packaged ARM64 `vrcompositor` executable and comm,
+and signal 24. Verification rechecks these fields, the collector executable
+and its socket service instance. Repeated or non-scalar fields, missing
+sender evidence or conflicting matches prevent selection. Multiple candidates
+remain ambiguous even if only one verifies.
+
+Time is the journal's device monotonic report time in microseconds or
+`unknown`. Each pair is `soft/hard` with decimal values or `unlimited`;
+`absent` means missing metadata or row, `unusable` means elided or malformed
+data, and `ambiguous` means repeated limit rows. The CPU pair uses seconds,
+the real-time pair microseconds. These are report-time snapshots: the kernel
+can advance a soft limit before collection, even past hard. They establish
+neither earlier limits, scheduling grants, signal source, invocation nor
+cause. No RT promotion is attributed.
+
 ### Compositor abort callers (matched images only)
 
 `client.aborts(fd)` or `client.py "$ACM" --aborts` requests one anonymous

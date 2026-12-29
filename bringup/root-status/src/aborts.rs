@@ -46,7 +46,7 @@ pub(super) fn snapshot() -> String {
 
 // Reject repeated JSON keys and journalctl's arrays (binary or repeated fields)
 // without constructing a potentially enormous Value for every byte.
-struct Row;
+pub(super) struct Row;
 impl<'de> Visitor<'de> for Row {
     type Value = BTreeMap<&'de str, Option<String>>;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
