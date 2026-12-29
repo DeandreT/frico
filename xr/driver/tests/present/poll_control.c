@@ -248,13 +248,53 @@ static void *other_caller(void *unused)
     return NULL;
 }
 
+static void foreign_call(void)
+{
+    pthread_t t;
+    assert(!pthread_create(&t, NULL, other_caller, NULL));
+    assert(!pthread_join(t, NULL));
+}
+
+static void late_caller(void)
+{
+    read_tick(chain);
+    read_tick(chain);
+    /* Generate a deterministic ordinary-policy checkpoint before expiry. */
+    struct sample end = window.origin;
+    end.cpu += 90000000;
+    window.length = 8;
+    publish(checkpoint(end));
+    uint64_t prefix = atomic_load(record);
+    assert(HAS(EQUAL90 | SEEN_EQUAL) && !(prefix & (CLOSED | OVERLAP)));
+    deadline = now_ns();
+    foreign_call();
+    assert(atomic_load(record) == (prefix | CLOSED | TIME_CAP));
+}
+
+static void recursion(void)
+{
+    assert(begin_call(false, true));
+    publish(POLL10);
+    errno = ERANGE;
+    assert(!begin_call(true, false) && errno == ERANGE);
+    finish_call(device, chain, VK_TIMEOUT, false, true, NULL);
+    assert(HAS(OVERLAP | CLOSED) && !(atomic_load(record) & WINDOWS));
+}
+
+static void missing_clock(void)
+{
+    read_tick(chain);
+    publish(EQUAL90);
+    deadline = 0;
+    foreign_call();
+    assert(HAS(LOST | CLOSED) && !(atomic_load(record) & (WINDOWS | OVERLAP | TIME_CAP)));
+}
+
 static void overlap(void)
 {
     assert(begin_call(false, true));
     publish(POLL10);
-    pthread_t t;
-    assert(!pthread_create(&t, NULL, other_caller, NULL));
-    assert(!pthread_join(t, NULL));
+    foreign_call();
     finish_call(device, chain, VK_TIMEOUT, false, true, NULL);
     assert(HAS(OVERLAP | CLOSED) && !(atomic_load(record) & WINDOWS));
 }
@@ -297,7 +337,8 @@ static void controls(void)
 {
     assert(!pipe(witness));
     void (*cases[])(void) = {tight, sleeping, zero_polls, interrupted_polls, blocked_wait, boundaries,
-                             mixed, expired, unavailable, overlap, generated, abrupt};
+                             mixed, expired, unavailable, late_caller, recursion, missing_clock,
+                             overlap, generated, abrupt};
     for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
         pid_t child = fork();
         assert(child >= 0);

@@ -66,11 +66,12 @@ carry no identifiers and establish no service or crash identity.
 | 21 | Unavailable or regressing accounting, or unavailable clock |
 | 24–29, 30–35, 36–41 | Equal-only, poll-only, mixed prefixes respectively. Each six-bit field: ≥10, 50, 90 ms sampled other, then ≥10, 50, 90 ms sampled RT, all with unchanged voluntary count |
 | 42–44 | Time, wait or counter cap reached |
-| 53, 55 | Another caller or recursion; observation closed |
+| 53, 55 | Another caller or recursion within the window; observation closed |
 | 56–63 | `0xa2` |
 
 All other bits are zero. Discard a claim with bit 21 or 53; either closes
-the slot and clears group milestones. A cap preserves only the observed prefix.
+the slot and clears group milestones. A caller rejected at or after the
+deadline instead sets bits 42 and 55 and preserves the observed prefix.
 
 The [Phoenix watchdog](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/kernel/sched/rt.c#L2504-L2526)
 charges scheduler ticks and [resets on RT wakeup](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/kernel/sched/rt.c#L1436-L1442).

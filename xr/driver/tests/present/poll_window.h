@@ -120,7 +120,10 @@ static bool begin_call(bool counter, bool zero)
     if (atomic_load(record) & CLOSED)
         return false;
     if (busy || (!owner && atomic_flag_test_and_set(&claimed))) {
-        publish(OVERLAP);
+        int saved = errno;
+        if (in_time())
+            publish(OVERLAP);
+        errno = saved;
         return false;
     }
     owner = busy = true;
