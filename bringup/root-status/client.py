@@ -12,7 +12,7 @@ import select
 import termios
 import time
 import tty
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 
 @contextmanager
@@ -62,6 +62,7 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
+    absolute_reply = kind in (b"PSI", b"TRACKING2")
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -83,12 +84,12 @@ def _query(
                     or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
-                if kind == b"PSI":
+                if absolute_reply:
                     now = time.monotonic()
             left = min(deadline, retry) - now
             if left <= 0 or not select.select([fd], [], [], left)[0]:
                 continue
-            if kind == b"PSI" and time.monotonic() >= deadline:
+            if absolute_reply and time.monotonic() >= deadline:
                 break
             data = os.read(fd, 512)
             if not data:
@@ -129,8 +130,8 @@ def _query(
                             if before_return is not None:
                                 before_return()
                             _send(fd, command + token + b"\n", deadline)
-                        if kind == b"PSI" and time.monotonic() >= deadline:
-                            raise TimeoutError("late PSI reply")
+                        if absolute_reply and time.monotonic() >= deadline:
+                            raise TimeoutError(f"late {kind.decode()} reply")
                         return str(value, "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
@@ -685,6 +686,135 @@ def tracking(fd: int, previous_ms: int | None = None) -> Tracking:
     return {"sample_ms": sample, "head": head, "tail": tail, "events": events}
 
 
+_LIFE = {
+    "ir": "imu-request",
+    "il": "imu-lost",
+    "ib": "imu-back",
+    "sw": "sensor-worn",
+    "so": "sensor-off",
+    "aw": "adapter-worn",
+    "ao": "adapter-off",
+    "ts": "tracker-start",
+    "pt": "pose-thread",
+    "fsu": "fusion-start",
+    "fg": "stale-correction",
+    "ph": "runaway-hold",
+    "rr": "reset-request",
+    "rt": "test-reset",
+    "ra": "re-anchor",
+    "rf": "reset-failure",
+}
+_CAMERA = {
+    "ex": "exposure-mismatch",
+    "co": "counter-mismatch",
+    "ca": "counter-adopted",
+    "ct": "camera-timeout",
+    "cs": "scene-stall",
+    "sc": "restart-silent-camera",
+    "nc": "restart-incomplete",
+    "nt": "restart-no-tracking-frames",
+    "nf": "restart-no-frames",
+    "ns": "restart-capture-start",
+    "ef": "restart-all-failed",
+    "sl": "restart-sleep",
+    "te": "restart-test",
+    "di": "basalt-imu-drop",
+    "rp": "basalt-frame-replacement",
+}
+
+
+def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
+    """Two fresh tails for [start_ms, sample_ms); tied times have no ordering."""
+    payload = _query(fd, 4.5, False, b"TRACKING2", strict=True)
+    if payload == "unavailable":
+        return {"sample_ms": None, "incomplete": True, "gap": True}
+    fields = payload.split(" ")
+
+    def number(text: str) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,12}", text):
+            raise ValueError("invalid tracking interval number")
+        return int(text)
+
+    def take() -> str:
+        if not fields:
+            raise ValueError("truncated tracking interval")
+        return fields.pop(0)
+
+    start, end = number(take()), number(take())
+    if start >= end or (previous_ms is not None and end <= previous_ms):
+        raise ValueError("invalid tracking interval")
+    gap = start != (previous_ms or 0)
+    result: dict[str, Any] = {
+        "start_ms": start,
+        "sample_ms": end,
+        "baseline": previous_ms is None,
+    }
+    times: set[int] = set()
+    ties = starts = False
+    for key, names in (("lifecycle", _LIFE), ("camera", _CAMERA)):
+        header = take()
+        if header == "unavailable":
+            result[key] = {"coverage": "unavailable"}
+            gap = True
+            continue
+        coverage, size = header.split("/")
+        count = number(size)
+        if (
+            coverage not in ("ok", "limited", "gap")
+            or count > 128
+            or (coverage in ("ok", "limited") and count == 128)
+            or (coverage == "limited" and not start)
+        ):
+            raise ValueError("invalid tracking interval coverage")
+        events = []
+        last = start
+        for _ in range(min(count, 24)):
+            code, stamp = take().split("/")
+            ms = number(stamp)
+            scene = key == "camera" and re.fullmatch("[fm][begn][slu]", code)
+            if (not scene and code not in names) or not last <= ms < end:
+                raise ValueError("invalid tracking interval event")
+            last = ms
+            ties |= ms in times
+            times.add(ms)
+            if scene:
+                starts |= code[0] == "f"
+                events.append(
+                    {
+                        "event": "first-set" if code[0] == "f" else "mailbox-milestone",
+                        "ms": ms,
+                        "at_default_exposure_limit": code[1] in "be",
+                        "at_analog_gain_limit": code[1] in "bg",
+                        "submission_age": {
+                            "s": "below-period",
+                            "l": "at-least-period",
+                            "u": "unknown",
+                        }[code[2]],
+                    }
+                )
+            else:
+                starts |= code in ("ts", "pt", "ir", "fsu")
+                events.append({"event": names[code], "ms": ms})
+        result[key] = {
+            "coverage": coverage,
+            "observed": count,
+            "omitted": count - len(events),
+            "events": events,
+        }
+        gap |= coverage == "gap" or count > len(events)
+    if fields:
+        raise ValueError("extra tracking interval fields")
+    result.update(
+        gap=gap,
+        ties=ties,
+        start_marker=starts,
+        incomplete=any(
+            result[k]["coverage"] == "unavailable" for k in ("lifecycle", "camera")
+        ),
+    )
+    return result
+
+
 class PanelEvent(TypedDict):
     source_us: int
     received_us: int
@@ -863,14 +993,14 @@ def aborts(fd: int) -> dict[str, int] | None:
     return dict(zip(names, counts, strict=True))
 
 
-def platform(fd: int) -> dict:
+def platform(fd: int) -> dict[str, Any]:
     """Independent responder views and bounded service stdout endpoints."""
     fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
     invalid = "invalid platform evidence"
     if len(fields) != 11:
         raise ValueError(invalid)
 
-    def tree(compatible: str, model: str) -> dict:
+    def tree(compatible: str, model: str) -> dict[str, Any]:
         special = {"empty", "malformed", "unavailable"}
         values = compatible.split("/")
         if model not in _PLATFORM | special or (
@@ -917,7 +1047,7 @@ def platform(fd: int) -> dict:
     }:
         raise ValueError(invalid)
 
-    def event(word: str) -> dict:
+    def event(word: str) -> dict[str, Any]:
         parts = word.split("/")
         if (
             len(parts) != 3

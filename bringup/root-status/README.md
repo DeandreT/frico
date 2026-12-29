@@ -601,6 +601,55 @@ the pose callback. Neither thread start nor presence establishes position
 tracking. Even an accepted fusion event cannot establish continuity or
 tracking quality. The responder exports no message text or sensor values.
 
+## Tracking intervals
+
+Build the normal responder with `--features tracking2` and select
+`--tracking --tracking2` in the [transfer](../full/README.md). Default
+and `display-test` builds ignore `FRICO_OS_TRACKING2 <id>`. The new request
+clears the reboot challenge and uses the same deadline, sources and helper
+limits as TRACKING. Both searches take the newest candidates, separately
+for lifecycle and camera events, so rejection bursts cannot evict wear or
+fusion markers.
+
+`FRICO_TRACKING2_V1 <id> <start_ms> <sample_ms> <lifecycle> <camera>`
+uses device monotonic journal times in `[start_ms, sample_ms)`. The first
+interval starts at boot. The responder cuts each interval before searching
+and advances even if a helper fails. A clock failure returns `unavailable`
+instead of an interval. A changed boundary (including a responder restart)
+flags a gap. `ties` and `start_marker` describe only retained events.
+Repeated start markers may span launches; no process identity
+or continuous wear is inferred.
+
+Each search returns `unavailable` or `coverage/observed` followed by up to
+24 newest `code/ms` entries. `ok` means fewer than 128 candidates, `limited`
+means 128 reach back before the interval, and `gap` means the cap may hide
+its beginning, including ties. `observed` counts recognized rows in the
+interval before reply clipping. The client reports `omitted` and flags gaps
+on clipping or unavailable evidence. Equal milliseconds have no implied
+order. Even `ok` cannot rule out missing, buffered or rotated messages.
+
+The client distinguishes sensor and adapter transitions, IMU recovery,
+runaway hold, correction after a gap, re-anchor, automatic and test reset
+requests and VIT reset failure. A request cannot confirm success. Camera
+events distinguish inconsistent exposure or analog gain across cameras,
+counter mismatch, adopted offset, timeout, scene stall and capture restart
+reason. Basalt's throttled IMU and frame replacement notices indicate
+queue pressure; their frequency cannot quantify losses.
+
+In the pinned `pico4_slam.c`, `push_group` reports Basalt scene mailbox submission
+1 and every 250 thereafter. The client compares the driver's current scene
+settings to the default exposure limit (400 lines of 19,069 ns) and analog
+gain limit (248, or 15.5×). These fields cannot verify applied settings or
+runtime limits. The stock tracker returns after `stock_publish` before this
+summary. Its separate `to pico4-slamd` message is excluded, so stock settings
+and submission age are unknown through this observation.
+`submission_age` compares the rounded `latency` in ms (monotonic time minus
+the first scene frame's grouping key, SOF less half exposure) to one nominal
+25 Hz scene period (40 ms); negative values are unknown. This excludes the
+controller LED stream, digital gain and IMU offset. Neither these categories
+nor synchronization errors establish darkness, texture, pose age or
+motion-to-photon latency.
+
 ## SteamVR startup evidence on a dark display
 
 On a new image with this responder, use `client.steamvr(fd)` or

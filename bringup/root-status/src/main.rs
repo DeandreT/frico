@@ -185,6 +185,8 @@ fn serve(
     early: fn() -> String,
     #[cfg(all(feature = "startup2", not(feature = "display-test")))] early2: fn() -> String,
     tracking: fn() -> String,
+    #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+    mut tracking2: impl FnMut() -> String,
     panel: fn() -> String,
     platform: fn() -> String,
     aborts: fn() -> String,
@@ -238,6 +240,11 @@ fn serve(
                     "FRICO_OS_PANEL" => {
                         pending = None;
                         writeln!(tty, "FRICO_PANEL_V1 {id} {}", panel())?;
+                    }
+                    #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+                    "FRICO_OS_TRACKING2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_TRACKING2_V1 {id} {}", tracking2())?;
                     }
                     "FRICO_OS_TRACKING" => {
                         pending = None;
@@ -387,6 +394,8 @@ fn main() -> io::Result<()> {
         #[cfg(all(feature = "startup2", not(feature = "display-test")))]
         startup::named::snapshot,
         startup::tracking::snapshot,
+        #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+        startup::tracking::interval::sampler(),
         panel::snapshot,
         platform::snapshot,
         aborts::snapshot,

@@ -239,6 +239,14 @@ Partial coverage retains usable evidence. Any unavailable window requires
 `--return-on-unavailable` to continue and leaves an incomplete result.
 A malformed reply, timeout or disconnect stops transfer before return.
 
+With a normal responder built with `tracking2`, add `--tracking2` to
+`--display --startup --tracking` to replace that request in the same slot.
+The `tracking N` line then reports [interval events](../root-status/README.md#tracking-intervals)
+and coverage separately for lifecycle and camera messages. Compare scene
+settings and submission age with camera rejection, hold and recovery times.
+Missing scene summaries leave the settings unknown. The same skip, failure
+and return rules apply.
+
 For a normal diagnostic with the matching PLATFORM responder, add
 `--early-platform` to `--display --startup`. Only new SteamVR service
 `platform_rejection` markers in the first or last STARTUP journal window

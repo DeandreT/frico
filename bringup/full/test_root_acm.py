@@ -217,7 +217,16 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_psi_with_legacy_startup(self) -> None:
         self.schedule(volume=False, psi=True)
 
-    def schedule(self, volume: bool, paired: bool = False, psi: bool = False) -> None:
+    def test_tracking2_replaces_tracking_in_combined_schedule(self) -> None:
+        self.schedule(volume=True, paired=True, interval=True)
+
+    def schedule(
+        self,
+        volume: bool,
+        paired: bool = False,
+        interval: bool = False,
+        psi: bool = False,
+    ) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--display",
@@ -229,6 +238,7 @@ class EarlyPlatformTests(RootAcmFixture):
             "--hands",
             "--hands-on-display",
             "--tracking",
+            *(["--tracking2"] if interval else []),
             "--steamvr",
             "--platform",
             "--sharp-panel",
@@ -293,7 +303,11 @@ class EarlyPlatformTests(RootAcmFixture):
                     if slot == 0:
                         if sample == 2:
                             answer(b"HANDS", b"unknown unknown", 1)
-                        answer(b"TRACKING", b"550000 ok ok", 1)
+                        if interval:
+                            data = f"{start * 1000} {(start + 30) * 1000} ok/0 ok/0".encode()
+                            answer(b"TRACKING2", data, 1)
+                        else:
+                            answer(b"TRACKING", b"550000 ok ok", 1)
                     if (sample, slot) == (2, 0):
                         answer(
                             b"PLATFORM",
@@ -489,7 +503,7 @@ class EarlyPlatformTests(RootAcmFixture):
 
 
 class HandsWindowTests(RootAcmFixture):
-    def trial(self, case: str, paired: bool = False) -> None:
+    def trial(self, case: str, paired: bool = False, interval: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         tracking = case.startswith("tracking")
         startup = tracking or case in ("early", "unavailable")
@@ -517,6 +531,8 @@ class HandsWindowTests(RootAcmFixture):
             args.append("--startup2")
         if tracking:
             args.append("--tracking")
+            if interval:
+                args.append("--tracking2")
             windows[1] = (b"1011", 24)
         if case == "tracking-panel":
             args.extend(["--steamvr", "--platform", "--sharp-panel"])
@@ -582,7 +598,8 @@ class HandsWindowTests(RootAcmFixture):
                         if i == 2 and offset == 1:
                             hands()
                         if tracking and offset == latency and i != 1:
-                            token = self.token(b"TRACKING")
+                            kind = b"TRACKING2" if interval else b"TRACKING"
+                            token = self.token(kind)
                             if case == "tracking-disconnect":
                                 self.master_file.close()
                                 return
@@ -593,9 +610,17 @@ class HandsWindowTests(RootAcmFixture):
                                 2: b"unavailable",
                                 3: b"500 ok ok imu-request/90/90 pose-thread/490/490",
                             }[i]
+                            if interval:
+                                payload = {
+                                    0: b"0 100 ok/1 ir/90 ok/0",
+                                    2: b"unavailable",
+                                    3: b"100 500 ok/1 pt/490 ok/0",
+                                }[i]
                             if case == "tracking-bad":
                                 payload = b"100 ok ok imu-request/90/101"
-                            self.reply(b"FRICO_TRACKING_V1 " + token + b" " + payload)
+                            self.reply(
+                                b"FRICO_" + kind + b"_V1 " + token + b" " + payload
+                            )
                             if fatal:
                                 return
                 elif not fallback and i == 0:
@@ -669,21 +694,23 @@ class HandsWindowTests(RootAcmFixture):
             baseline, skip, missing, final = [
                 s for s in lines if s.startswith("tracking ")
             ]
-            self.assertEqual(
-                json.loads(baseline.split(" ", 2)[2])["events"]["imu-request"][
-                    "latest"
-                ],
-                "baseline",
-            )
+            first = json.loads(baseline.split(" ", 2)[2])
             self.assertEqual(skip, "tracking 2 skipped_budget")
             self.assertIsNone(json.loads(missing.split(" ", 2)[2])["sample_ms"])
             result = json.loads(final.split(" ", 2)[2])
             self.assertTrue(result["gap"])
             self.assertEqual(result["previous_sample"], 1)
-            self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
-            self.assertEqual(
-                result["events"]["pose-thread"]["latest"], "since_previous"
-            )
+            if interval:
+                self.assertTrue(first["baseline"])
+                self.assertEqual(
+                    result["lifecycle"]["events"], [{"event": "pose-thread", "ms": 490}]
+                )
+            else:
+                self.assertEqual(first["events"]["imu-request"]["latest"], "baseline")
+                self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
+                self.assertEqual(
+                    result["events"]["pose-thread"]["latest"], "since_previous"
+                )
             self.assertIn("Incomplete observations: tracking 3", errors.getvalue())
         (record,) = [line for line in lines if line.startswith("hands-window ")]
         self.assertEqual(
@@ -707,6 +734,12 @@ class HandsWindowTests(RootAcmFixture):
 
     def test_tracking_after_hands_and_budget_gap(self) -> None:
         self.trial("tracking")
+
+    def test_interval_budget_gap_and_return(self) -> None:
+        self.trial("tracking", interval=True)
+
+    def test_interval_timeout_stops(self) -> None:
+        self.trial("tracking-timeout", interval=True)
 
     def test_panel_after_timed_hands_tracking_and_platform(self) -> None:
         self.trial("tracking-panel")

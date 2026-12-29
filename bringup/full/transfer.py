@@ -14,6 +14,7 @@ import sys
 import termios
 import time
 import tty
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -53,7 +54,7 @@ def _psi_window(
     }
 
 
-def _rejections(report: dict) -> set[int]:
+def _rejections(report: dict[str, Any]) -> set[int]:
     # Only SteamVR service stdout can also be in PLATFORM's selection.
     return {
         event["ms"]
@@ -63,7 +64,7 @@ def _rejections(report: dict) -> set[int]:
     }
 
 
-def _early_window(markers: set[int], evidence: dict) -> dict:
+def _early_window(markers: set[int], evidence: dict[str, Any]) -> dict[str, Any]:
     """Compare window bounds only. A shared millisecond cannot identify a row."""
     count = evidence["matches"]
     first = evidence["first"]
@@ -377,6 +378,11 @@ def main(argv: list[str] | None = None) -> int:
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
     )
     parser.add_argument(
+        "--tracking2",
+        action="store_true",
+        help="replace --tracking with interval evidence from a tracking2 responder",
+    )
+    parser.add_argument(
         "--capture-ufs",
         type=Path,
         metavar="DIRECTORY",
@@ -441,6 +447,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.tracking and (not args.startup or not hasattr(client, "tracking")):
         parser.error("--tracking requires --display --startup and the matching client")
+    if args.tracking2 and (
+        not args.tracking or not callable(getattr(client, "tracking2", None))
+    ):
+        parser.error("--tracking2 requires --tracking and the matching client")
     if args.wait_root is not None and not 1 <= args.wait_root <= 300:
         parser.error("--wait-root requires 1–300 seconds")
     if args.login_samples is not None and not 2 <= args.login_samples <= 11:
@@ -701,14 +711,20 @@ def main(argv: list[str] | None = None) -> int:
                                         if time.monotonic() + 4.5 > started + 30:
                                             print(stage, "skipped_budget", flush=True)
                                             break
-                                        observation = client.tracking(fd, previous_ms)
+                                        observation: dict[str, Any] = dict(
+                                            client.tracking2(fd, previous_ms)
+                                            if args.tracking2
+                                            else client.tracking(fd, previous_ms)
+                                        )
+                                        interval_gap = observation.pop("gap", False)
                                         print(
                                             stage,
                                             json.dumps(
                                                 {
                                                     "previous_sample": previous_sample
                                                     or None,
-                                                    "gap": sample > previous_sample + 1,
+                                                    "gap": sample > previous_sample + 1
+                                                    or interval_gap,
                                                     **observation,
                                                 }
                                             ),
@@ -717,9 +733,11 @@ def main(argv: list[str] | None = None) -> int:
                                         if observation["sample_ms"] is not None:
                                             previous_ms = observation["sample_ms"]
                                             previous_sample = sample
-                                        if "unavailable" in (
-                                            observation["head"],
-                                            observation["tail"],
+                                        if observation.get(
+                                            "incomplete"
+                                        ) or "unavailable" in (
+                                            observation.get("head"),
+                                            observation.get("tail"),
                                         ):
                                             unavailable(
                                                 stage, "tracking journal incomplete"
