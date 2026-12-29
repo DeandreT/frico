@@ -229,9 +229,9 @@ def runtime(tool: Path, target: str) -> None:
                 time.sleep(0.1)
             if not (DRIVE / ready).exists():
                 break
-            event("ready", ready)
             end = time.monotonic() + 136
             try:
+                event("ready", ready)
                 try:
                     adapter = check_present(DRIVE, phase, run, adapter, "runtime")
                 except (OSError, ValueError) as exc:
@@ -316,10 +316,10 @@ def seat() -> None:
                 if (HOME / ".runtime-exit").exists() or time.monotonic() > limit:
                     raise RuntimeError("missing " + ready)
                 time.sleep(0.1)
-            event("seat phase", ready)
             end = time.monotonic() + 127
             hits: set[str] = set()
             try:
+                event("seat phase", ready)
                 try:
                     adapter = check_present(DRIVE, phase, run, adapter, "seat")
                 except (OSError, ValueError) as exc:
@@ -394,8 +394,13 @@ def seat() -> None:
                     and not (DRIVE / ack).exists()
                 )
             finally:
+                # Sample the monotonic timestamp immediately before touch as the
+                # publication attempt start (not exact filesystem visibility).
+                # Touch still releases the reached phase if logging is unavailable;
+                # emit the saved timestamp only after touch succeeds.
+                published = time.monotonic()
                 (DRIVE / ack).touch()
-                event("ack", ack)
+                event("ack", ack, timestamp=published)
     if not passed:
         raise SystemExit("incomplete seat evidence")
     event("SEAT-PIXELS-PASS")

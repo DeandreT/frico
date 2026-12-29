@@ -13,6 +13,7 @@ CAPTURE = "44987bc32d6a3ad7c9fe2ce61196cb685ca3a556"
 OBSERVE = "75edcc3207843746cfc9772167392396776e3011"
 PAUSED = "4fc0aeac4978aea3f8ab813950053d39e3f79783"
 CALLER = "9be05e89db5953fbd941f7eb9257db3cf292fceb"
+EVENTS = "5ce679e17f4679e8875a2f136ef8d0ddd737fe4f"
 GATE = "834ef8f09b76364522036fd8db31171c63265c25"
 
 
@@ -141,11 +142,17 @@ def export(dest: Path) -> None:
             "steam-play/proton",
             (
                 "seat_identity.py",
+                "seat_swap.sh",
+                "swap12.c",
+            ),
+        ),
+        (
+            EVENTS,
+            "steam-play/proton",
+            (
                 "seat_swap.py",
                 "seat_pixels.py",
-                "seat_swap.sh",
                 "d3d12.py",
-                "swap12.c",
             ),
         ),
     ):
