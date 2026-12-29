@@ -198,7 +198,11 @@ def installed_trial_profile(
     if (
         responder is None
         or responder.mode != stat.S_IFREG | 0o755
-        or b"--allow-bootloader" not in responder.data
+        # Optimized argument comparisons need not retain the flag as data.
+        # Check the exact flag in trial.conf above and the physical paths here.
+        or b"/sys/class/reboot-mode/qcom-pon/reboot_modes" not in responder.data
+        or b"/sys/kernel/config/usb_gadget/frico-root/functions/acm.root/port_num"
+        not in responder.data
         or b"FRICO_OS_BOOTLOADER_V1" not in responder.data
     ):
         raise ValueError("installed trial needs the physical trial responder")

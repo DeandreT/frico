@@ -26,7 +26,11 @@ class InstalledTrial(unittest.TestCase):
         self.work = Path(tmp.name)
         self.overlay = self.work / "status"
         self.responder = self.work / "responder"
-        self.responder.write_bytes(b"--allow-bootloader FRICO_OS_BOOTLOADER_V1")
+        self.responder.write_bytes(
+            b"/sys/class/reboot-mode/qcom-pon/reboot_modes\0"
+            b"/sys/kernel/config/usb_gadget/frico-root/functions/acm.root/port_num\0"
+            b"FRICO_OS_BOOTLOADER_V1"
+        )
         subprocess.run(
             ["sh", STATUS / "stage.sh", self.responder, self.overlay], check=True
         )
@@ -79,6 +83,10 @@ class InstalledTrial(unittest.TestCase):
             reject()
             path.unlink()
             saved.rename(path)
+        exe = self.overlay / "usr/lib/frico/root-status"
+        exe.write_bytes(b"--allow-bootloader FRICO_OS_BOOTLOADER_V1")
+        reject()
+        exe.write_bytes(self.responder.read_bytes())
         self.drop.with_name("guest.conf").write_text("[Unit]\nConditionPathExists=\n")
         reject()
 
