@@ -44,6 +44,11 @@ def exercise_pty(trial: bool) -> None:
     assert termios.tcgetattr(0) == original
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
+    limits = client.xcpu(0)
+    assert limits["reported_us"] == 1234000
+    assert limits["cpu_seconds"] == {"soft": "unlimited", "hard": "unlimited"}
+    assert limits["rt_us"] == {"soft": 1100000, "hard": 200000}
+    os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     os.write(0, b"FRICO_OS_PANEL 1234567890abcdef extra\n")
     assert client.panel(0)["journal"] == "tail"
     assert client.platform(0)["first"] == {
@@ -422,8 +427,90 @@ class ClientTests(unittest.TestCase):
                     guest.recv(512), b"\nFRICO_OS_ABORTS aaaaaaaaaaaaaaaa\n"
                 )
 
+    def test_xcpu_absolute_deadline(self) -> None:
+        for send, ready, read in (
+            (3, 4, 7),
+            (8, 8, 8),
+            (9, 9, 9),
+            (3, 8, 8),
+            (3, 7, 9),
+        ):
+            # Deadline origin, loop entry, send completion, readiness, acceptance.
+            with (
+                self.subTest(send=send, ready=ready, read=read),
+                socket.socket(socket.AF_UNIX) as host,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+                patch.object(
+                    client.time, "monotonic", side_effect=[0, 0, send, ready, read]
+                ),
+                patch.object(client, "_send") as sent,
+                patch.object(
+                    client.select, "select", return_value=([host.fileno()], [], [])
+                ) as waited,
+                patch.object(
+                    client.os,
+                    "read",
+                    return_value=b"FRICO_XCPU_V1 aaaaaaaaaaaaaaaa 0 0\n",
+                ) as received,
+            ):
+                if read < 8:
+                    self.assertEqual(client.xcpu(host.fileno())["selection"], "none")
+                else:
+                    with self.assertRaises(TimeoutError):
+                        client.xcpu(host.fileno())
+                sent.assert_called_once_with(
+                    host.fileno(), b"\nFRICO_OS_XCPU aaaaaaaaaaaaaaaa\n", 8
+                )
+                if send < 8:
+                    waited.assert_called_once_with([host.fileno()], [], [], 8 - send)
+                else:
+                    waited.assert_not_called()
+                self.assertEqual(received.call_count, int(ready < 8))
+
+    def test_xcpu(self) -> None:
+        def read(payload: str) -> dict | None:
+            with patch.object(client, "_query", return_value=payload) as query:
+                result = client.xcpu(7)
+                query.assert_called_once_with(7, 8, False, b"XCPU", strict=True)
+                return result
+
+        self.assertIsNone(read("unavailable"))
+        self.assertEqual(
+            read("8 3"),
+            {
+                "coverage": "capped",
+                "candidates": 8,
+                "verified": 3,
+                "unverified": 5,
+                "selection": "ambiguous",
+            },
+        )
+        self.assertEqual(read("1 0")["selection"], "ambiguous")
+        self.assertIsNone(read("1 1 unknown absent unusable")["reported_us"])
+        self.assertEqual(read("1 1 0 ambiguous 0/unlimited")["rt_us"]["soft"], 0)
+        for bad in (
+            "9 9",
+            "2 3",
+            "01 0",
+            "1 1",
+            "1 0 1 absent absent",
+            "2 1 123 1/2 2/3",
+            "1 1 0 0/01 absent",
+            "1 1 -1 absent absent",
+            "1 1 0 18446744073709551615/0 absent",
+            "1 1 0 private absent",
+            "1 1 0 1/2 3/4 extra",
+            "1 1 0 absent  3/4",
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "^invalid compositor limits$"),
+            ):
+                read(bad)
+
     def test_cli_drains_delayed_status(self) -> None:
         for option, extra in (
+            ("--xcpu", []),
             ("--aborts", []),
             ("--sharp-panel", []),
             ("--sharp-panel", ["--login"]),
@@ -482,7 +569,10 @@ class ClientTests(unittest.TestCase):
                             + b"active/running/success/? " * 4
                             + b"111111\n",
                         )
-                    if option == "--aborts":
+                    if option == "--xcpu":
+                        token = request(b"XCPU")
+                        os.write(master, b"FRICO_XCPU_V1 " + token + b" 0 0\n")
+                    elif option == "--aborts":
                         token = request(b"ABORTS")
                         os.write(
                             master, b"FRICO_ABORTS_V1 " + token + b" 0 0 0 0 0 0 0 0\n"
@@ -507,7 +597,9 @@ class ClientTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, err)
                     self.assertEqual(len(out.splitlines()), 2 + len(extra))
                     last = json.loads(out.splitlines()[-1])
-                    if option == "--aborts":
+                    if option == "--xcpu":
+                        self.assertEqual(last["selection"], "none")
+                    elif option == "--aborts":
                         self.assertEqual(last["reports"], 0)
                     elif option == "--dxvk":
                         self.assertEqual(last["dxvk"], "unknown")

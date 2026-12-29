@@ -296,6 +296,13 @@ or return. It adds no login samples and excludes `--direct` and `--feed-only`.
 Allow eight additional seconds before the fresh return challenge. An all-zero
 reply is a successful empty window; `null` means unavailable.
 
+`--xcpu` requests [compositor SIGXCPU limits](../root-status/README.md#compositor-sigxcpu-limits)
+once after sampling and any ABORTS, before volume metadata, capture or
+return. Allow eight seconds. It adds no login samples and excludes `--direct`
+and `--feed-only`. Empty, ambiguous and missing-field results describe
+coverage. Only an explicit `unavailable` yields `null` and follows the
+optional return policy.
+
 For a matched normal engineering build, [passive split-key metadata](../root-status/volume.md)
 adds one optional `--volume-metadata` query after ABORTS and before capture
 or a fresh return challenge. Allow eight seconds outside the sampling windows.
@@ -320,7 +327,7 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--display --steamvr --sharp-panel --aborts --turnip --vkd3d --hands`. A display journal
+more of `--display --steamvr --sharp-panel --aborts --xcpu --turnip --vkd3d --hands`. A display journal
 `unavailable` or unavailable startup helper then permits later samples.
 An explicit early PLATFORM or terminal ABORTS `unavailable` also permits
 continuation under this policy. After all login samples,
