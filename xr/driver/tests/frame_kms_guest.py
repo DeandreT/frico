@@ -255,6 +255,9 @@ def boot(
     if steamrt and (not server or direct or not (inputs / "home.ext4").is_file()):
         raise ValueError("SteamRT needs a disposable server-only home image")
     prestop = direct == "pico-trace" and (inputs / "board/run/frame-prestop").exists()
+    late = direct == "pico-trace" and (inputs / "board/run/frame-late").exists()
+    if late and not prestop:
+        raise ValueError("Late observation requires pre-stop mode")
     archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico, haptics)
     cmd = [
         "qemu-system-aarch64",
@@ -337,7 +340,8 @@ def boot(
                 out.write(raw)
                 if colors and raw.strip() == f"FRAME-SCANOUT {colors[0]}".encode():
                     scanout(temp, colors.pop(0))
-            if child.wait() or colors:
+            incomplete = child.wait() or colors
+            if incomplete and not late:
                 raise RuntimeError("Incomplete guest boot or scanout")
         finally:
             if child.poll() is None:
@@ -348,8 +352,15 @@ def boot(
             import runpy
 
             trace = runpy.run_path(str(HERE / "frame_trace.py"))
-            trace["report"](lines)
-            if prestop:
+            if late:
+                if incomplete:
+                    print("Incomplete guest boot; diagnostic evidence only")
+                trace["report_late"](lines)
+                if incomplete:
+                    raise RuntimeError("Incomplete guest boot")
+            else:
+                trace["report"](lines)
+            if prestop and not late:
                 trace["check_prestop"](lines)
         check_selection(lines)
         print(

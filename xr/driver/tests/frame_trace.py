@@ -76,13 +76,61 @@ def decode(lines: list[bytes]) -> list[Event]:
     return records
 
 
-def check_prestop(lines: list[bytes]) -> None:
+def report_late(lines: list[bytes]) -> None:
+    """Print the independent observations before applying qualification gates."""
+
+    def raw_slots(label: str) -> None:
+        for line in lines:
+            if line.startswith(b"TRACE-SLOT "):
+                fields = line.decode("ascii", "replace").split()
+                print(label, *fields[1:4], *fields[5:])
+
+    for line in lines:
+        if line.startswith(
+            (
+                b"BOOT-",
+                b"FRAME-STARTUP ",
+                b"FRAME-SHUTDOWN ",
+                b"FRAME-REAP ",
+                b"FRAME-WINDOW ",
+                b"FRAME-PRESTOP ",
+                b"FRAME-SKIP ",
+                b"TRACE-SLOTS ",
+                b"TRACE-END ",
+            )
+        ):
+            print(line.decode("ascii", "replace"))
+        elif line.startswith(b"FRAME-LIVE "):
+            print(*line.decode().split()[:4])
+    for marker in (b"FRAME finish", b"FRAME-SELECTION-END"):
+        outcomes = [s for s in lines if s == marker or s.startswith(marker + b" ")]
+        for outcome in outcomes or [marker + b" missing"]:
+            print(outcome.decode("ascii", "replace"))
+    slots = [line.split() for line in lines if line.startswith(b"TRACE-SLOTS ")]
+    if len(slots) == 1 and slots[0][1] == b"0":
+        print("Zero reservations; no recorded calls, recorder activity unconfirmed")
+    if len(slots) == 1 and int(slots[0][1]) > 128:
+        print("Overflow: retained prefix only; terminal outcomes unknown")
+        raw_slots("prefix")
+        raise ValueError("Trace overflow")
+    try:
+        report(lines)
+    except ValueError:
+        print("Unqualified trace; raw slots without writer IDs:")
+        raw_slots("slot")
+        raise
+    check_prestop(lines, late=True)
+
+
+def check_prestop(lines: list[bytes], *, late: bool = False) -> None:
     """Qualify only the marked, single-swapchain PICO arm."""
     events = decode(lines)
 
     def one(prefix: bytes) -> list[bytes]:
-        (fields,) = [line.split() for line in lines if line.startswith(prefix + b" ")]
-        return fields
+        matches = [line.split() for line in lines if line.startswith(prefix + b" ")]
+        if len(matches) != 1:
+            raise ValueError(f"Missing or duplicate {prefix.decode()}")
+        return matches[0]
 
     clocks = {}
     for line in lines:
@@ -95,6 +143,35 @@ def check_prestop(lines: list[bytes]) -> None:
         {k.decode(): v for k, v in clocks.items()}
     )
     start = clocks[b"returned"][2]
+    failures = []
+    if late:
+        _, begin, code = one(b"FRAME-WINDOW")
+        if code != one(b"FRAME-STARTUP")[1] or code not in (b"0", b"255"):
+            raise ValueError("Unexpected launch result")
+        if code == b"255":
+            failures.append("startup 255 remains failed")
+        if any(line.startswith(b"FRAME-SKIP ") for line in lines):
+            raise ValueError("No live observation window")
+        for child in (b"vrserver", b"vrcompositor"):
+            before = one(b"FRAME-LIVE begin " + child)[3:]
+            after = one(b"FRAME-LIVE end " + child)[3:]
+            reaped = [
+                s.split()[-1]
+                for s in lines
+                if s.startswith(b"FRAME-CHILD " + child + b" ")
+            ]
+            if (
+                len(before) != 3
+                or before[0] != b"live"
+                or before != after
+                or reaped != [b"pid=" + before[1]]
+            ):
+                failures.append("missing or changed " + child.decode())
+        if int(begin) < start:
+            raise ValueError("Observation before launch return")
+        print("Window elapsed (ns):", int(one(b"FRAME-PRESTOP")[1]) - int(begin))
+        if int(one(b"FRAME-PRESTOP")[1]) - int(begin) < 15_000_000_000:
+            failures.append("short live window")
     end = int(one(b"FRAME-PRESTOP")[1])
     stop = clocks.get(b"shutdown", (end,))[0]
     if int(one(b"TRACE-SLOTS")[2]) < clocks[b"snapshot"][2]:
@@ -107,7 +184,47 @@ def check_prestop(lines: list[bytes]) -> None:
         end,
         stop if b"shutdown" in clocks else "absent",
     )
-    failures = []
+    if late:
+        if lines.count(b"BOOT-END") != 1:
+            failures.append("missing or duplicate BOOT-END")
+        quits = []
+        for s in lines:
+            if s.startswith(b"BOOT-EVENT vrserver runtime launcher-quit "):
+                quits.append(s)
+            if s.startswith(
+                (
+                    b"BOOT-EVENT vrserver runtime compositor-quit ",
+                    b"BOOT-EVENT vrserver runtime monitor-quit ",
+                )
+            ):
+                failures.append("early or unattributed quit")
+        if (
+            len(quits) != 1
+            or not quits[0].endswith(b" origin=stop")
+            or b"shutdown" not in clocks
+            or int(quits[0].split()[4]) < clocks[b"shutdown"][2]
+        ):
+            failures.append("early or unattributed quit")
+        complete = [
+            s.split()
+            for s in lines
+            if s.startswith(b"BOOT-EVENT vrcompositor runtime startup-complete ")
+        ]
+        if len(complete) != 1 or int(complete[0][5]) >= stop:
+            failures.append("no confirmed compositor startup before stop")
+        if any(
+            s.startswith(
+                (
+                    b"BOOT-UNKNOWN",
+                    b"BOOT-EVENT vrstartup start ipc-307 ",
+                    b"BOOT-EVENT vrclient_vrstartup start response-timeout ",
+                    b"BOOT-EVENT vrclient_vrstartup start response-read-failed ",
+                    b"BOOT-EVENT vrclient_vrstartup start invalid-response ",
+                )
+            )
+            for s in lines
+        ):
+            failures.append("ambiguous clocks or IPC failure")
     for marker in (
         b"FRAME-PACKAGE selected tools executable; cv absent or empty; settings false",
         b"MOTION-VALUE before false",
@@ -119,11 +236,15 @@ def check_prestop(lines: list[bytes]) -> None:
     ):
         if lines.count(marker) != 1:
             failures.append(marker.decode())
-    if b"shutdown" not in clocks or any(
-        int(one(b"BOOT-REAP " + child)[2]) < clocks[b"shutdown"][2]
-        for child in (b"vrserver", b"vrcompositor")
-    ):
-        failures.append("missing shutdown or early reap")
+    for child in (b"vrserver", b"vrcompositor"):
+        reaps = [s.split() for s in lines if s.startswith(b"BOOT-REAP " + child + b" ")]
+        if (
+            b"shutdown" not in clocks
+            or len(reaps) != 1
+            or int(reaps[0][2]) < clocks[b"shutdown"][2]
+            or (late and int(reaps[0][2]) > clocks[b"snapshot"][0])
+        ):
+            failures.append("missing shutdown or early/missing reap")
     acquired = {}
     acquisitions = presents = paired = 0
     chain_results = {}
@@ -158,7 +279,8 @@ def check_prestop(lines: list[bytes]) -> None:
         if e.kind == 6:
             if e.x != 1 or not 0 <= e.y < entry.x or e.y in acquired:
                 failures.append("invalid acquisition")
-            if e.result == 0 and e.x:
+                acquired.pop(e.y, None)
+            elif e.result == 0:
                 acquired[e.y] = (entry.ns, e.ns)
                 acquisitions += start <= entry.ns <= e.ns < stop
         if e.kind == 9:
@@ -182,6 +304,21 @@ def check_prestop(lines: list[bytes]) -> None:
         "unpresented indices:",
         sorted(acquired),
     )
+    if late:
+        for kind, label in ((5, "acquire"), (7, "present")):
+            entries = [e for e in events if e.kind == kind and e.ns < stop]
+            returned = {
+                e.call
+                for e in events
+                if e.kind == (6 if kind == 5 else 9) and e.ns < stop
+            }
+            print(
+                label,
+                "entries before stop:",
+                len(entries),
+                "open at boundary:",
+                [e.call for e in entries if e.call not in returned],
+            )
     if calls or paired < 2 or failures:
         raise ValueError(f"Incomplete or failed pre-stop trial: {failures}")
 
