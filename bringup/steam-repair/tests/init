@@ -21,6 +21,11 @@ if [ -d /layer ]; then
     mkdir -p /root
 fi
 mount -t overlay -o lowerdir=$lower,upperdir=/run/upper,workdir=/run/work overlay /root
+if [ -e /ordering ]; then
+    # A generated archive stream gives the user manager test a deterministic
+    # barrier inside the pinned helper's tar command. Only the RAM upper changes.
+    ln -sf /run/user/1000/test-archive /root/usr/lib/steam/steam.tar.zst
+fi
 opts=nodev,nosuid
 if [ -e /noexec ]; then
     opts=$opts,noexec

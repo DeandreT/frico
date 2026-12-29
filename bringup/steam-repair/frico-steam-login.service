@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Check for pending Steam repair once per graphical session
+Requisite=graphical-session.target
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=frico-steam-login
+ExecStart=/bin/sh -ec 'if test -e "%h/.local/share/.frico-steam-repair/pending"; then mkdir "%t/frico-steam-login/armed"; fi'
