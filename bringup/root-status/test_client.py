@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -507,7 +508,7 @@ class ClientTests(unittest.TestCase):
                         proc.communicate()
 
     def test_platform(self) -> None:
-        def read(payload: str) -> dict:
+        def read(payload: str) -> dict[str, Any]:
             with patch.object(client, "_query", return_value=payload) as query:
                 result = client.platform(7)
                 query.assert_called_once_with(7, 8, False, b"PLATFORM", strict=True)

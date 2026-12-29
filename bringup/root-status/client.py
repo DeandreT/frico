@@ -12,7 +12,7 @@ import select
 import termios
 import time
 import tty
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 
 @contextmanager
@@ -695,7 +695,7 @@ _CAMERA = {
 }
 
 
-def tracking2(fd: int, previous_ms: int | None = None) -> dict:
+def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
     """Two fresh tails for [start_ms, sample_ms); tied times have no ordering."""
     payload = _query(fd, 4.5, False, b"TRACKING2", strict=True)
     if payload == "unavailable":
@@ -716,7 +716,7 @@ def tracking2(fd: int, previous_ms: int | None = None) -> dict:
     if start >= end or (previous_ms is not None and end <= previous_ms):
         raise ValueError("invalid tracking interval")
     gap = start != (previous_ms or 0)
-    result: dict = {
+    result: dict[str, Any] = {
         "start_ms": start,
         "sample_ms": end,
         "baseline": previous_ms is None,
@@ -965,14 +965,14 @@ def aborts(fd: int) -> dict[str, int] | None:
     return dict(zip(names, counts, strict=True))
 
 
-def platform(fd: int) -> dict:
+def platform(fd: int) -> dict[str, Any]:
     """Independent responder views and bounded service stdout endpoints."""
     fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
     invalid = "invalid platform evidence"
     if len(fields) != 11:
         raise ValueError(invalid)
 
-    def tree(compatible: str, model: str) -> dict:
+    def tree(compatible: str, model: str) -> dict[str, Any]:
         special = {"empty", "malformed", "unavailable"}
         values = compatible.split("/")
         if model not in _PLATFORM | special or (
@@ -1019,7 +1019,7 @@ def platform(fd: int) -> dict:
     }:
         raise ValueError(invalid)
 
-    def event(word: str) -> dict:
+    def event(word: str) -> dict[str, Any]:
         parts = word.split("/")
         if (
             len(parts) != 3

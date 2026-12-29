@@ -14,6 +14,7 @@ import sys
 import termios
 import time
 import tty
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -30,7 +31,7 @@ _HANDS_SECONDS = 12.0
 _PLATFORM_SECONDS = 8.0
 
 
-def _rejections(report: dict) -> set[int]:
+def _rejections(report: dict[str, Any]) -> set[int]:
     # Only SteamVR service stdout can also be in PLATFORM's selection.
     return {
         event["ms"]
@@ -40,7 +41,7 @@ def _rejections(report: dict) -> set[int]:
     }
 
 
-def _early_window(markers: set[int], evidence: dict) -> dict:
+def _early_window(markers: set[int], evidence: dict[str, Any]) -> dict[str, Any]:
     """Compare window bounds only. A shared millisecond cannot identify a row."""
     count = evidence["matches"]
     first = evidence["first"]
@@ -679,7 +680,7 @@ def main(argv: list[str] | None = None) -> int:
                                         if time.monotonic() + 4.5 > started + 30:
                                             print(stage, "skipped_budget", flush=True)
                                             break
-                                        observation: dict = dict(
+                                        observation: dict[str, Any] = dict(
                                             client.tracking2(fd, previous_ms)
                                             if args.tracking2
                                             else client.tracking(fd, previous_ms)
