@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 from time import monotonic, sleep
+from typing import ClassVar
 from uuid import UUID
 
 import early
@@ -147,7 +148,7 @@ def serial(
 class Details:
     """Keep only unique, complete diagnostics. These never qualify the run."""
 
-    schema = {
+    schema: ClassVar[dict[bytes, bytes]] = {
         b"samples": rb"[MDU?]{18}",
         b"wine": rb"(?:zero|nonzero|unknown) (?:zero|nonzero|unknown)",
         b"steamvr": rb"active|failed|inactive|unknown",
