@@ -10,6 +10,8 @@ mod panel;
 mod persistence;
 mod platform;
 mod power;
+#[cfg(all(feature = "present-summary", not(feature = "display-test")))]
+mod present;
 mod probes;
 #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
 mod progress;
@@ -210,6 +212,7 @@ fn serve(
     platform: fn() -> String,
     aborts: fn() -> String,
     xcpu: fn() -> String,
+    #[cfg(all(feature = "present-summary", not(feature = "display-test")))] present: fn() -> String,
     #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
     raw(&tty)?;
@@ -241,6 +244,11 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
+                    "FRICO_OS_PRESENT" if allow_bootloader => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PRESENT_V1 {id} {}", present())?;
+                    }
                     #[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
                     "FRICO_OS_PERSISTENCE" => {
                         pending = None;
@@ -479,6 +487,8 @@ fn main() -> io::Result<()> {
         platform::snapshot,
         aborts::snapshot,
         xcpu::snapshot,
+        #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
+        present::snapshot,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::snapshot,
     )?;

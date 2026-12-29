@@ -87,6 +87,7 @@ def _query(
     absolute_reply = kind in (
         b"PSI",
         b"PSI2",
+        b"PRESENT",
         b"TRACKING2",
         b"TRACKING3",
         b"STOCK",
@@ -571,6 +572,11 @@ _PLATFORM = frozenset(
         "other",
     ]
 )
+
+
+def present_summary(fd: int) -> "observations.PresentSummary":
+    _require_observations()
+    return observations.present_summary(_query(fd, 1.0, False, b"PRESENT", strict=True))
 
 
 def persistence(fd: int, timeout: float = 4.5) -> str:
