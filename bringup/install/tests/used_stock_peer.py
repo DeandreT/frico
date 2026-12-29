@@ -49,11 +49,24 @@ def read_file(image: Path, name: str) -> bytes:
 @dataclass(frozen=True)
 class Trial:
     # Created from the detached generator output, never from an MSR1 report.
-    snapshot: Path
+    capture: Path
+    manifest: str
     prefix: bytes
     context: bytes
     original: bytes
     links: bytes
+
+
+def checkpoint(image: Path, context: bytes, original: bytes) -> Trial:
+    # Compose the closed fixture before the working file exists. Retain the
+    # writer's manifest pin separately, never recompute it from a candidate.
+    source = Path("closed")
+    shutil.copyfile(SAVED, source)
+    with source.open("r+b") as disk, image.open("rb") as body:
+        shutil.copyfileobj(body, disk)
+    directory, pin = fixture.capture(source, p.ROOT / (image.name + "-backup"))
+    source.unlink()
+    return Trial(directory, pin, bytes.fromhex(p.pin(image)), context, original, LINKS)
 
 
 def prepare(
@@ -68,12 +81,21 @@ def prepare(
     if fields["whole"] == trial.original:
         # Preserve the original operation's ambiguity checks and verify-only path.
         return stock_return.prepare(args, path, pin, trial.links)
-    if not (
-        fields["prefix"] == trial.prefix
-        and fields["page"] == installer.sha(GUARD)
-        and stock_measure.matches(fields, trial.snapshot, prefix, SAVED, prefix)
-    ):
-        raise ValueError("not the selected trial")
+    comparison = Namespace(
+        **vars(args),
+        report=path,
+        report_sha256=pin,
+        capture=trial.capture,
+        capture_manifest_sha256=trial.manifest,
+    )
+    assert stock_measure.compare(comparison, geometry, context, prefix) == "unknown"
+    try:
+        stock_measure.compare_capture(comparison, geometry, context, prefix)
+    except ValueError as exc:
+        raise ValueError("not the selected trial") from exc
+    measure.check(
+        fields["prefix"] == trial.prefix and fields["page"] == installer.sha(GUARD)
+    )
     return prefix_transfer(geometry, evidence, trial.original, prefix, unchanged)
 
 
@@ -121,29 +143,27 @@ def run(case: str) -> None:
     edit(FIRST, SECOND, "second-data", os.urandom(65536))
     assert read_file(SECOND, "first-data") == first_data
     original = bytes.fromhex(p.pin(SAVED))
-    first, second = (
-        Trial(image, bytes.fromhex(p.pin(image)), context, original, LINKS)
-        for image in (FIRST, SECOND)
-    )
-    assert first.prefix != second.prefix
+    first, second = (checkpoint(image, context, original) for image in (FIRST, SECOND))
+    assert first.prefix != second.prefix and first.manifest != second.manifest
     selected = first if case in ("used-one", "expired") else second
+    candidate = first if case == "used-one" else second
+    if case == "foreign":
+        image = Path("unrelated")
+        edit(fixture.DISK, image, "unrelated-data", os.urandom(65536))
+        candidate = checkpoint(image, context, original)
     receive.prepare(p.ROOT)
     plan = os.urandom(16) + context
     Path(measure.PLAN).write_bytes(plan)
     # The Rust owner retains both checkpoints before the candidate exists.
     os.write(1, b"SEAL!")
     assert os.read(0, 1) == b"+"
-    image = FIRST if case == "used-one" else SECOND
-    if case == "foreign":
-        image = Path("unrelated")
-        edit(fixture.DISK, image, "unrelated-data", os.urandom(65536))
-    shutil.copyfile(SAVED, p.CURRENT)
-    if case != "original":
+    shutil.copyfile(
+        SAVED if case == "original" else candidate.capture / "userdata.img", p.CURRENT
+    )
+    if case == "tail":
         with p.CURRENT.open("r+b") as target:
-            target.write(image.read_bytes())
-            if case == "tail":
-                target.seek(p.TOTAL - 1)
-                target.write(b"?")
+            target.seek(p.TOTAL - 1)
+            target.write(b"?")
     if case == "boot":
         Path("bad-padding").write_bytes(Path("paired").read_bytes()[:-1] + b"?")
     os.write(1, b"SCAN!")
@@ -154,6 +174,21 @@ def run(case: str) -> None:
     def admit(request: bytes, result: bytes, name: str) -> stock_return.Prepared:
         path = p.ROOT / name
         path.write_bytes(request + result)
+        if name == "observation" and case in ("expired", "foreign"):
+            # Even genuine agreement with a different full capture cannot
+            # substitute that capture for the earlier selection.
+            stock_measure.compare_capture(
+                Namespace(
+                    **vars(args),
+                    report=path,
+                    report_sha256=p.pin(path),
+                    capture=candidate.capture,
+                    capture_manifest_sha256=candidate.manifest,
+                ),
+                geometry,
+                context,
+                prefix,
+            )
         return prepare(args, selected, path, p.pin(path))
 
     try:

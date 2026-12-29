@@ -130,6 +130,10 @@ roots = ["bringup/client-lifetime"]
 include = ["bringup/controller-models/**/*.py"]
 roots = ["bringup/controller-models"]
 
+[tool.frico.python-quality.groups.bringup-controller-controls]
+include = ["bringup/controllers/controls/**/*.py"]
+roots = ["bringup/controllers/controls"]
+
 [tool.frico.python-quality.groups.bringup-firmware]
 include = ["bringup/firmware/**/*.py"]
 roots = ["bringup/firmware", "src", "native/src", "target/src", "system/src"]

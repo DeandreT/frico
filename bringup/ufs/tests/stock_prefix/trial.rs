@@ -9,6 +9,7 @@ pub(super) struct Checkpoints {
     links: [u8; 6],
     fresh: [u8; 32],
     prefixes: [[u8; 32]; 2],
+    retained: Vec<(String, [u8; 32])>,
     selected: usize,
 }
 
@@ -28,10 +29,40 @@ impl Checkpoints {
             assert!(image[..end] != fresh[..end]);
         }
         assert!(one[..end] != two[..end]);
+        let original = fs::read(dir.join("preserved/userdata.img"))?;
+        assert_eq!(original.len(), TOTAL as usize);
+        let mut retained = Vec::new();
+        for (name, prefix) in [("trial-one", &one), ("trial-two", &two)] {
+            let root = format!("{name}-backup/preserved");
+            let full = fs::read(dir.join(&root).join("userdata.img"))?;
+            let p = PREFIX as usize;
+            assert!(full[..p] == prefix[..] && full[p..] == original[p..]);
+            retained.push((format!("{root}/userdata.img"), hash(&full)));
+            for file in ["manifest.json", "geometry.txt"] {
+                let path = format!("{root}/{file}");
+                retained.push((path.clone(), hash(&fs::read(dir.join(path))?)));
+            }
+        }
+        for path in [
+            "paired",
+            "images/boot.img",
+            "images/recovery.img",
+            "images/dtbo.img",
+            "images/vbmeta.img",
+            "images/installed.json",
+            "images/geometry.txt",
+            "preserved/geometry.txt",
+            "preserved/manifest.json",
+            "stage/install.plan",
+        ] {
+            retained.push((path.into(), hash(&fs::read(dir.join(path))?)));
+        }
+        assert!(fs::read(dir.join("paired"))? == fs::read(dir.join("images/boot.img"))?);
         Ok(Self {
             request: fs::read(dir.join("measure.plan"))?,
             spec: hash(&fs::read(dir.join("media/state.spec"))?),
-            original: hash(&fs::read(dir.join("preserved/userdata.img"))?),
+            original: hash(&original),
+            retained,
             links: LINKS,
             fresh: hash(&fresh),
             prefixes: [hash(&one), hash(&two)],
@@ -46,6 +77,11 @@ impl Checkpoints {
     pub(super) fn verify(&self, dir: &Path, request: &[u8], original: &[u8]) -> io::Result<()> {
         assert_eq!(request, self.request);
         assert_eq!(hash(original), self.original);
+        assert!(fs::read(dir.join("preserved/userdata.img"))? == original);
+        assert_eq!(hash(&fs::read(dir.join("media/state.ext4"))?), self.fresh);
+        for (path, pin) in &self.retained {
+            assert_eq!(hash(&fs::read(dir.join(path))?), *pin, "{path}");
+        }
         assert_eq!(hash(&fs::read(dir.join("media/state.spec"))?), self.spec);
         assert_eq!(
             inventory_at(dir).links.into_values().collect::<Vec<_>>(),
@@ -66,6 +102,8 @@ impl Checkpoints {
         if fresh {
             ("media/state.ext4", self.fresh)
         } else {
+            // Exact-length prefix checked against its full backup at seal.
+            // The bounded reader checks EOF here and on both full volumes.
             (
                 ["trial-one", "trial-two"][self.selected],
                 self.prefixes[self.selected],

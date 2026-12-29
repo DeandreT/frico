@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=PICO controller and lens dashboard tab
+ConditionUser=steamos
+PartOf=steamvr.service
+Requisite=steamvr.service
+After=steamvr.service
+
+[Service]
+Environment=PATH=/usr/bin
+ExecStart=/usr/bin/python3 -IB /usr/libexec/frico/controls/dashboard.py
+NoNewPrivileges=yes
+# Let an already-dispatched helper finish its bounded operation and readback.
+KillMode=mixed
+TimeoutStopSec=130
+Restart=on-failure
+RestartSec=10

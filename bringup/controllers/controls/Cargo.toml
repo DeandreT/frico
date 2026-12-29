@@ -1,0 +1,16 @@
+[package]
+name = "pico-panel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
+
+[profile.release]
+panic = "abort"
+strip = true

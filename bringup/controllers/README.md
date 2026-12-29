@@ -31,6 +31,9 @@ driver's private `$XDG_RUNTIME_DIR/pico4-station` socket and the user's
 `~/.local/share/pico4/paired-controllers` record. Preserve that home across
 boots. This overlay supplies neither calibration nor pairing state.
 
+For the optional local [PICO Controls dashboard tab](controls/README.md),
+stage the additional user layer. The rules here supply its device access.
+
 Run `bash bringup/controllers/test.sh "$FRAME_ROOT"` on Linux with
 `qemu-aarch64`, bubblewrap and subordinate UID/GID mappings. The test uses
 Frame's ARM64 rule engine on a synthetic sysfs tree, then exercises group

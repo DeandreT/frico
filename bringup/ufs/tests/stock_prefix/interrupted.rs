@@ -149,11 +149,17 @@ fn check(dir: &Path, seal: &trial::Checkpoints, case: &str) -> io::Result<()> {
     assert_eq!(&signal, b"READY");
     trial::rescan(dir, &request, geometry.clone())?;
     out.read_exact(&mut signal)?;
-    assert_eq!(&signal, b"CHECK");
+    assert_eq!(&signal, if case == "tail" { b"TAIL!" } else { b"CHECK" });
     let evidence: [u8; 562] = fs::read(dir.join("new-observation"))?.try_into().unwrap();
     assert_eq!(&evidence[..224], fs::read(dir.join("rescan"))?);
     assert_ne!(&evidence[..16], &fs::read(dir.join("after"))?[..16]);
     assert_eq!(&evidence[16..224], &request[16..]);
+    let nonce = evidence[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let later = dir.join(nonce).join("preserved/userdata.img");
+    assert!(fs::read(&later)? == start);
     whole_return::used(
         &File::open(&current)?,
         TOTAL,
@@ -174,8 +180,9 @@ fn check(dir: &Path, seal: &trial::Checkpoints, case: &str) -> io::Result<()> {
         assert!(!dir.join("new-receipt").exists());
         assert_eq!(stamp(&File::open(&current)?)?, before);
         assert!(fs::read(current)? == start);
+        assert!(fs::read(later)? == start);
         assert_eq!(stamp(&File::open(dir.join("paired"))?)?, boot);
-        return Ok(());
+        return seal.verify(dir, &request, &original);
     }
     let bounds = decision?;
     // The injected cuts serve only as the test oracle.
@@ -223,6 +230,7 @@ fn check(dir: &Path, seal: &trial::Checkpoints, case: &str) -> io::Result<()> {
     drop(socket);
     assert!(child.wait()?.success());
     let reopened = fs::read(&current)?;
+    assert!(fs::read(later)? == start);
     if case == "drift" {
         assert_eq!(result.unwrap_err().to_string(), "used measurement changed");
         assert_eq!(files.opens.get(), 0);
