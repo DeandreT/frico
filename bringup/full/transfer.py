@@ -329,6 +329,11 @@ def main(argv: list[str] | None = None) -> int:
         "--aborts", action="store_true", help="request terminal compositor abort counts"
     )
     parser.add_argument(
+        "--volume-metadata",
+        action="store_true",
+        help="request final passive split-key metadata on a matched engineering build",
+    )
+    parser.add_argument(
         "--sharp-panel",
         action="store_true",
         help="read Sharp panel history once after other normal probes",
@@ -354,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     strict = args.return_on_unavailable
+    if args.volume_metadata and not callable(getattr(client, "volume_metadata", None)):
+        parser.error("--volume-metadata requires the matching client")
     if args.early_platform and (not args.startup or not hasattr(client, "platform")):
         parser.error("--early-platform requires --startup and the matching client")
     if args.aborts and not hasattr(client, "aborts"):
@@ -366,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         args.reboot_bootloader
         and (
             args.direct
+            or args.volume_metadata
             or args.aborts
             or args.display
             or args.steamvr
@@ -376,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --turnip, --vkd3d or --hands (or --direct)"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --volume-metadata, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -417,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(
             (
                 args.feed_only,
+                args.volume_metadata,
                 args.aborts,
                 args.login,
                 args.login_samples is not None,
@@ -435,7 +444,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--direct permits only power and return observations")
         login = False
     if args.feed_only and (
-        login or args.sharp_panel or args.aborts or args.reboot_bootloader
+        login
+        or args.sharp_panel
+        or args.aborts
+        or args.volume_metadata
+        or args.reboot_bootloader
     ):
         parser.error("--feed-only cannot include observations or a return request")
 
@@ -447,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.display
         or args.platform
         or args.aborts
+        or args.volume_metadata
         or args.sharp_panel
         or args.capture_ufs is not None
         else {}
@@ -531,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.direct
                     or args.display
                     or args.aborts
+                    or args.volume_metadata
                     or capture is not None
                 ):
                     connection = root_acm.connection(root_acm.direct_device(args.port))
@@ -743,6 +758,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(counts), flush=True)
                     if counts is None:
                         unavailable(stage, "abort counts unavailable")
+                if args.volume_metadata:
+                    stage = "volume-metadata"
+                    assert check is not None
+                    check()
+                    volume = client.volume_metadata(fd)
+                    check()
+                    print(stage, json.dumps(volume), flush=True)
+                    if volume["main"] != "same":
+                        unavailable(stage, "volume metadata incomplete")
                 if capture is not None:
                     stage = "UFS capture"
                     assert check is not None

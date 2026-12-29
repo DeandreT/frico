@@ -758,6 +758,28 @@ _PLATFORM = frozenset(
 )
 
 
+def volume_metadata(fd: int) -> dict[str, str | int | None]:
+    """One final passive observation; only a stable sample carries counts."""
+    data = _query(fd, 8, False, b"VOLUME", strict=True)
+    if data in ("unavailable", "changed"):
+        return {"main": data}
+    match = re.fullmatch(
+        r"same (missing|0|[1-9][0-9]{0,3}) (missing|0|[1-9][0-9]{0,3})", data
+    )
+    if not match:
+        raise ValueError("invalid volume metadata")
+    up, down = (None if v == "missing" else int(v) for v in match.groups())
+    if (up or 0) + (down or 0) > 4096:
+        raise ValueError("invalid volume metadata")
+    return {
+        "main": "same",
+        "up": "missing" if up is None else "expected",
+        "down": "missing" if down is None else "expected",
+        "up_fds": up,
+        "down_fds": down,
+    }
+
+
 def aborts(fd: int) -> dict[str, int] | None:
     """One anonymous tail of stock compositor reports. None means query failure."""
     data = _query(fd, 8, False, b"ABORTS", strict=True)

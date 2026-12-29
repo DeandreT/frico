@@ -288,6 +288,11 @@ or return. It adds no login samples and excludes `--direct` and `--feed-only`.
 Allow eight additional seconds before the fresh return challenge. An all-zero
 reply is a successful empty window; `null` means unavailable.
 
+For a matched normal engineering build, [passive split-key metadata](../root-status/volume.md)
+adds one optional `--volume-metadata` query after ABORTS and before capture
+or a fresh return challenge. Allow eight seconds outside the sampling windows.
+The default responder has no VOLUME handler.
+
 For a [prepared V2 UFS recipient](../ufs/README.md#receive-in-the-existing-operator-process),
 add `--capture-ufs "$CAPTURE"` to this same invocation. It implies login
 sampling, excludes `--feed-only` and runs once after the selected probes.
