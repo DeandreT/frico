@@ -160,12 +160,19 @@ pub(crate) fn unit_data(names: &[&str], user: bool) -> String {
 }
 
 pub(super) fn query_units(names: &[&str], user: bool, details: bool) -> String {
+    unit_output(names, user, details, false)
+}
+
+pub(super) fn unit_output(names: &[&str], user: bool, details: bool, checked: bool) -> String {
     let mut command = if user {
         user_command()
     } else {
         Some(Command::new("/usr/bin/timeout"))
     };
     let output = command.as_mut().and_then(|cmd| {
+        if checked {
+            cmd.arg("--foreground");
+        }
         cmd.args(["-k", "1", "3", "/usr/bin/systemctl"]);
         if user {
             cmd.arg("--user");
@@ -175,7 +182,9 @@ pub(super) fn query_units(names: &[&str], user: bool, details: bool) -> String {
             }
         }
         cmd.arg("show");
-        if details {
+        if checked {
+            cmd.arg("--property=Names,LoadState,ActiveState,SubState,Type,MainPID,NRestarts,ExecMainStartTimestampMonotonic");
+        } else if details {
             cmd.arg("--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,MainPID,NRestarts,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic");
         } else {
             cmd.arg("--property=Names,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,Type,MainPID");
@@ -187,6 +196,9 @@ pub(super) fn query_units(names: &[&str], user: bool, details: bool) -> String {
         .ok()
     });
     output
+        .filter(|o| {
+            !checked || (o.status.success() && o.stdout.len() <= 4096 && o.stdout.ends_with(b"\n"))
+        })
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
 }

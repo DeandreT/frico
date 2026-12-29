@@ -198,6 +198,16 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_VOLUME") == "1":
+        arm(a)
+        assert client.volume_metadata(fd) == {
+            "main": "same",
+            "up": "expected",
+            "down": "expected",
+            "up_fds": 2,
+            "down_fds": 1,
+        }
+        os.write(fd, request)
     arm(a)
     assert client.dxvk(fd, 3, strict=True)["dxvk"] == "unknown"
     os.write(fd, request)
@@ -228,6 +238,53 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_volume_metadata(self) -> None:
+        with patch.object(client, "_query", return_value="same missing 0") as query:
+            self.assertEqual(
+                client.volume_metadata(7),
+                {
+                    "main": "same",
+                    "up": "missing",
+                    "down": "expected",
+                    "up_fds": None,
+                    "down_fds": 0,
+                },
+            )
+            query.assert_called_once_with(7, 8, False, b"VOLUME", strict=True)
+        for bad in (
+            "same",
+            "same 1",
+            "same 1 01",
+            "same -1 2",
+            "same 4096 1",
+            "same private 1",
+            "changed 1 2",
+            "unavailable extra",
+        ):
+            with (
+                patch.object(client, "_query", return_value=bad),
+                self.assertRaisesRegex(ValueError, "^invalid volume metadata$"),
+            ):
+                client.volume_metadata(7)
+        for version, token, extra in ((1, b"b", b""), (2, b"a", b""), (1, b"a", b"x")):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(
+                    f"FRICO_VOLUME_V{version} ".encode()
+                    + token * 16
+                    + b" same 1 1\n"
+                    + extra
+                )
+                with self.assertRaisesRegex(ValueError, "^unexpected trial reply$"):
+                    client.volume_metadata(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_VOLUME aaaaaaaaaaaaaaaa\n"
+                )
+
     def test_startup2_frame(self) -> None:
         prefix = b"FRICO_STARTUP2_V1 " + b"a" * 16 + b" "
         frame = prefix + b"1" * 360 + b" " + b"2" * 610 + b" 1024/999999999999"

@@ -9,6 +9,7 @@ publish = false
 [features]
 display-test = []
 startup2 = []
+volume-probe = []
 
 [dependencies]
 libc = "=0.2.191"

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Synthetic sysfs, private PTYs and the production feeder and status client."""
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import gzip
@@ -202,6 +203,12 @@ class RootAcmFixture(unittest.TestCase):
 
 class EarlyPlatformTests(RootAcmFixture):
     def test_generated_rejections_and_missing_terminal_tail(self) -> None:
+        self.schedule(False)
+
+    def test_final_volume_after_all_windows(self) -> None:
+        self.schedule(True)
+
+    def schedule(self, volume: bool) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--display",
@@ -216,6 +223,7 @@ class EarlyPlatformTests(RootAcmFixture):
             "--platform",
             "--sharp-panel",
             "--aborts",
+            *(["--volume-metadata"] if volume else []),
             "--return-on-unavailable",
             "--reboot-bootloader",
         )
@@ -287,6 +295,8 @@ class EarlyPlatformTests(RootAcmFixture):
             answer(b"PLATFORM", b"virt virt virt virt limited 512 0 0 ? ? ?")
             answer(b"PANEL", b"1 2 0 empty ? ? ? ?")
             answer(b"ABORTS", b"6 1 1 1 1 2 3 1", 7)
+            if volume:
+                answer(b"VOLUME", b"same 2 1", 6)
             self.challenge()
 
         def pause(delay: float) -> None:
@@ -319,6 +329,9 @@ class EarlyPlatformTests(RootAcmFixture):
         self.assertEqual(skipped["marker_ms"], [500000])
         self.assertEqual(sum(s.startswith("startup ") for s in lines), 60)
         self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
+        self.assertEqual(
+            sum(s.startswith("volume-metadata ") for s in lines), int(volume)
+        )
         self.assertTrue(
             any(s.startswith("platform ") and '"matches": 0' in s for s in lines)
         )
@@ -359,6 +372,71 @@ class EarlyPlatformTests(RootAcmFixture):
         self.assertIn("aborts null", out.getvalue())
         self.assertIn("Incomplete observations: aborts", err.getvalue())
         self.assertIn("root USB detached", out.getvalue())
+
+    def volume_return(self, payload: bytes, allow: bool, returns: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--volume-metadata", "--reboot-bootloader")
+        if allow:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            token = self.token(b"VOLUME")
+            if payload:
+                self.reply(b"FRICO_VOLUME_V1 " + token + b" " + payload)
+            else:
+                os.write(self.master, b"FRICO_VOLUME_V1 " + token + b" same 1")
+            if returns:
+                self.challenge()
+
+        query = client._query
+
+        def shortened(
+            fd: int,
+            timeout: float,
+            reboot: bool,
+            kind: bytes = b"STATUS",
+            *,
+            strict: bool = False,
+            before_return: Callable[[], None] | None = None,
+        ) -> str:
+            return query(
+                fd,
+                0.25 if kind == b"VOLUME" else timeout,
+                reboot,
+                kind,
+                strict=strict,
+                before_return=before_return,
+            )
+
+        with (
+            patch.object(client, "_query", shortened),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertEqual("root USB detached" in out.getvalue(), returns)
+        self.assertIn("volume-metadata", err.getvalue())
+        self.assertNotIn("private", out.getvalue() + err.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_volume_unavailable_allows_explicit_return(self) -> None:
+        self.volume_return(b"unavailable", True, True)
+
+    def test_volume_changed_stops_by_default(self) -> None:
+        self.volume_return(b"changed", False, False)
+
+    def test_volume_partial_timeout_stops_without_retry(self) -> None:
+        self.volume_return(b"", True, False)
+
+    def test_volume_malformed_blocks_return(self) -> None:
+        self.volume_return(b"same private 1", True, False)
 
 
 class HandsWindowTests(RootAcmFixture):
@@ -1527,11 +1605,18 @@ class RootAcmTests(RootAcmFixture):
                 transfer.main([*args[:3], "--direct", "--sharp-panel"])
             for extra in (
                 ["--early-platform"],
+                ["--direct", "--volume-metadata"],
+                ["--feed-only", "--volume-metadata"],
                 ["--direct", "--aborts"],
                 ["--feed-only", "--aborts"],
             ):
                 with self.assertRaises(SystemExit):
                     transfer.main([*args[:3], *extra])
+            with (
+                patch.object(client, "volume_metadata", None),
+                self.assertRaises(SystemExit),
+            ):
+                transfer.main([*args[:3], "--volume-metadata"])
             for extra in (
                 ["--display"],
                 ["--hands"],

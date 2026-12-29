@@ -48,6 +48,14 @@ fn session(trial: bool) {
         )
         .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
         .env(
+            "FRICO_TEST_VOLUME",
+            if cfg!(all(feature = "volume-probe", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
             "FRICO_TEST_DIRECT2",
             if cfg!(feature = "display-test") {
                 "1"
@@ -127,6 +135,8 @@ fn session(trial: bool) {
             "phoenix/sm8250 pico4 unavailable unavailable tail 3 0 1 empty 88/empty/vrserver 88/empty/vrserver".into()
         },
         aborts::tests::fixture,
+        #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
+        volume::controls::paired,
     );
     assert!(client.wait().unwrap().success());
     assert_eq!(graphics_queries, 3);
