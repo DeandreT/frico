@@ -1,27 +1,54 @@
 # Contributing to Frico
 
-Public GitHub issues and focused pull requests are the normal workflow for changes to Frico. No physical PICO 4 headset is required to develop or run the offline test suites.
+Frico targets the standard consumer **PICO 4** (`A8110` / `phoenix`) and an open-source subset of ARM64 SteamOS packages. No physical headset is required to develop or run the offline test suites.
 
 ## Workflow
 
-1. **Open a GitHub issue** to report bugs, share sourced technical findings, or propose changes before large edits.
+1. **Find or open a [GitHub issue](https://github.com/DeandreT/frico/issues)** to report bugs, share sourced technical findings, or propose changes before large edits.
 2. **Work on a focused branch** scoped to one logical change.
 3. **Run the relevant local checks** before opening a pull request.
-4. **Open a focused pull request** linking the issue, summarizing what was tested, and stating emulation or hardware limits plainly.
+4. **Link the issue in your pull request.** Use `Fixes #N` if merging resolves the issue or `Part of #N` if more work remains.
+
+## What to include for independent review
+
+Keep the [pull request](.github/PULL_REQUEST_TEMPLATE.md) short. Explain what
+went wrong or was missing, what changes for the user and why. Name anything
+deliberately left out. Identify the affected host tool, ARM64 guest or PICO 4
+component and any change to input formats, image layout or persistent state.
+
+- Summarize the relevant checks and outcomes for the current revision. For
+  docs alone, check links and examples against their sources and run
+  `git diff --check`. Describe known problems, refusals and untested paths.
+- For each live result you claim, give the environment, action and observation.
+  Distinguish generated fixtures, sandbox runs, QEMU guests, simulated XR and
+  physical hardware. A virtual disk test establishes only guest behavior.
+- For device work, report **temporary boot** (including any `userdata` staging
+  or reuse), **permanent `boot` installation**, **normal startup** and
+  **stock recovery** separately where relevant. Say what changed and what
+  you verified at each step. Restoring `boot` alone does not prove data
+  recovery. Never perform another device operation just to fill in a PR.
+- For UI changes, attach native before/after screenshots from the running
+  target or a short recording for motion and interaction. Label simulated
+  views. For performance claims, compare measurements under the same workload
+  and setup. Refresh affected evidence after changes. Share only safe,
+  redacted evidence in the PR description and keep captures out of Git.
+
+Keep independent review separate from author checks. Evaluate advisory
+findings against the change; maintainers decide how to proceed. Review
+does not authorize device operations, publication or release.
 
 ## Local Checks & Execution Boundaries
 
 - **Offline test suites (default):** Default builds and tests run offline without staged inputs, live sandboxes, or touching a headset.
   ```bash
-  # All isolated offline Python suites (root, board, native, steamframe,
-  # system + base/gamescope/audio/power/network, target, vm, xr/driver, xr/session, xr/controllers)
+  # Default isolated offline Python suites
   make test
 
   # Optional offline C/C++ suites when touching xr/ or graphics/
   make test-xr
   make test-graphics
   ```
-  Run `python3 tools/frico_dev.py test --list` (or `--suite NAME`) to inspect or filter individual suites. Opt-in live ARM64 QEMU boots and staged `bwrap`/`qemu-aarch64` sandbox checks remain separate and are documented in each component's README.
+  Run `python3 tools/frico_dev.py test --list` (or `--suite NAME`) to inspect or filter individual suites. The root suite uses a trusted `FRICO_RS_BIN` or builds a temporary host CLI with nightly Rust and cached dependencies. See [offline Rust pairing](docs/python-tooling.md#offline-rust-pairing-for-developer-suites) and [bring-up checks](bringup/README.md#offline-checks). Opt-in live ARM64 QEMU boots and staged `bwrap`/`qemu-aarch64` sandbox checks remain separate and are documented in each component's README.
 - **Optional online staging:** `make fetch-inputs` explicitly downloads pinned public FOSS archives over HTTPS into a new private directory outside the repository (use `--dry-run` to inspect plans offline).
 - **Hardware experiments:** Keep default tests offline. Run physical tests separately, manually or through automation, on a device you control. Coordinate access to a shared connection. Describe which operations queried the device, rebooted it or changed persistent state. Report the observed outcome, including refusals and unknowns. See [first probe](docs/first-device-procedure.md) and [boot and recovery choices](docs/pico4-stock-restore.md).
 
