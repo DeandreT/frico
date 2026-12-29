@@ -212,6 +212,11 @@ impl History {
             }
             _ => ("unknown", "unknown"),
         };
+        let poses = if poses == "advancing" && age == "unknown" {
+            "unknown"
+        } else {
+            poses
+        };
         format!("initialized same {camera} {imu} {poses} {age} {confidence} {beat}")
     }
 }

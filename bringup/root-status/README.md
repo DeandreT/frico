@@ -691,7 +691,9 @@ increased; `stationary` means it did not. Camera counts represent complete
 scene sets. Progress cannot establish consumption or continuity.
 Pose slots lack generation tags. Only a later publication with a positive
 sample timestamp after the baseline and no later than the observation
-qualifies for age and confidence. No published result in a comparable
+qualifies for age and confidence. A rising pose count with an untrusted
+timestamp also gives `unknown` for pose progress: a previous generation
+can still publish an in-flight result. No published result in a comparable
 interval gives `absent`; retained or ambiguous results give `unknown`.
 The [driver threshold](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_slam.c#L1710-L1732)
 is **positive confidence and age strictly below 200 ms**. The two fields

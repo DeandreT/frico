@@ -791,6 +791,11 @@ class ClientTests(unittest.TestCase):
             query.assert_called_once_with(7, 4.5, False, b"STOCK", strict=True)
             self.assertEqual(result["pose_age"], "stale")
             self.assertEqual(result["confidence"], "positive")
+            query.return_value = (
+                prefix
+                + "initialized same advancing stationary unknown unknown unknown recent"
+            )
+            self.assertEqual(client.stock_tracking(7, 99)["poses"], "unknown")
             query.return_value = prefix + "absent" + " unknown" * 7
             self.assertTrue(client.stock_tracking(7)["gap"])
             query.return_value = "unavailable"
@@ -800,6 +805,8 @@ class ClientTests(unittest.TestCase):
                 good.replace("100", "99"),
                 good.replace("same", "changed"),
                 good.replace("stale", "absent"),
+                good.replace("stale positive", "unknown unknown"),
+                good.replace("advancing stale", "unknown stale"),
                 good.replace("positive", "unknown"),
                 good.replace("initialized", "invalid"),
                 good.replace("stationary", "private"),
@@ -811,6 +818,18 @@ class ClientTests(unittest.TestCase):
                     client.stock_tracking(7, 99)
 
     def test_tracking2_absolute_deadline(self) -> None:
+        self._tracking_deadline(False)
+
+    def test_stock_absolute_deadline(self) -> None:
+        self._tracking_deadline(True)
+
+    def _tracking_deadline(self, stock: bool) -> None:
+        query = client.stock_tracking if stock else client.tracking2
+        reply = (
+            b"FRICO_STOCK_V1 aaaaaaaaaaaaaaaa 101 completed running running running initialized same advancing advancing advancing fresh positive recent\n"
+            if stock
+            else b"FRICO_TRACKING2_V1 aaaaaaaaaaaaaaaa 0 101 ok/0 ok/0\n"
+        )
         for send, ready, accepted in (
             (1, 2, 4.49),
             (4.5, 4.5, 4.5),
@@ -832,14 +851,14 @@ class ClientTests(unittest.TestCase):
                 patch.object(
                     client.os,
                     "read",
-                    return_value=b"FRICO_TRACKING2_V1 aaaaaaaaaaaaaaaa 0 101 ok/0 ok/0\n",
+                    return_value=reply,
                 ) as received,
             ):
                 if accepted < 4.5:
-                    self.assertTrue(client.tracking2(7)["baseline"])
+                    self.assertEqual(query(7)["sample_ms"], 101)
                 else:
                     with self.assertRaises(TimeoutError):
-                        client.tracking2(7)
+                        query(7)
                 sent.assert_called_once()
                 if send < 4.5:
                     waited.assert_called_once_with([7], [], [], 4.5 - send)

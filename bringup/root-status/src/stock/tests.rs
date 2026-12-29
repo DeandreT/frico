@@ -45,7 +45,7 @@ fn fixed_ranges_and_discontinuities() {
     s.counts = [13, 23, 4099];
     assert_eq!(
         h.project(Ok(s), 950_000_000),
-        "initialized same advancing stationary advancing unknown unknown recent"
+        "initialized same advancing stationary unknown unknown unknown recent"
     );
     s.pose = Some((950_000_000, 0));
     s.counts[2] += 1;
@@ -61,16 +61,24 @@ fn fixed_ranges_and_discontinuities() {
     );
     s.generation += 1;
     assert!(h.project(Ok(s), 1_200_000_000).contains("changed unknown"));
+    // A result still in flight from the old generation arrives after attachment.
+    s.pose = Some((1_199_999_999, 1));
     s.counts[2] += 1;
-    assert!(
-        h.project(Ok(s), 1_300_000_000)
-            .ends_with("advancing unknown unknown recent")
+    assert_eq!(
+        h.project(Ok(s), 1_300_000_000),
+        "initialized same stationary stationary unknown unknown unknown recent"
+    );
+    s.pose = Some((1_310_000_000, 1));
+    s.counts[2] += 1;
+    assert_eq!(
+        h.project(Ok(s), 1_320_000_000),
+        "initialized same stationary stationary advancing fresh positive recent"
     );
     s.pose = Some((2_000_000_000, 1));
     s.counts[2] += 1;
     assert!(
         h.project(Ok(s), 1_400_000_000)
-            .ends_with("advancing unknown unknown recent")
+            .ends_with("unknown unknown unknown recent")
     );
     s.identity.1 += 1;
     assert!(h.project(Ok(s), 1_500_000_000).contains("replaced unknown"));

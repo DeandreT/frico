@@ -62,7 +62,7 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
-    absolute_reply = kind in (b"PSI", b"TRACKING2", b"XCPU")
+    absolute_reply = kind in (b"PSI", b"TRACKING2", b"STOCK", b"XCPU")
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -851,7 +851,10 @@ def stock_tracking(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
     if (
         (result["feed"] == "initialized") != (generation != "unknown")
         or (generation == "unknown" and result["heartbeat"] != "unknown")
-        or any((value != "unknown") != same for value in fields[6:9])
+        or any((value != "unknown") != same for value in fields[6:8])
+        or (not same and result["poses"] != "unknown")
+        or (result["poses"] == "unknown" and result["pose_age"] != "unknown")
+        or (result["poses"] == "advancing" and result["pose_age"] == "unknown")
         or (not same and result["pose_age"] != "unknown")
         or (result["pose_age"] in ("fresh", "stale"))
         != (result["confidence"] != "unknown")
