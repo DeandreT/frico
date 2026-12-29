@@ -125,13 +125,27 @@ class Packer(unittest.TestCase):
 
     def test_verified_profile_restrictions(self) -> None:
         p = Path("unused")
-        for kind, options in (
-            ("ext4", {}),
-            ("btrfs", {"display_test": p}),
-            ("btrfs", {"cv_excluded": True}),
+        for kind, display, manual in (
+            ("ext4", None, False),
+            ("btrfs", p, False),
+            ("btrfs", None, True),
         ):
             with self.assertRaisesRegex(ValueError, "verified CV"):
-                pack(p, p, "", p, None, p, kind, p, False, [], cv_kernel=p, **options)
+                pack(
+                    p,
+                    p,
+                    "",
+                    p,
+                    None,
+                    p,
+                    kind,
+                    p,
+                    False,
+                    [],
+                    cv_kernel=p,
+                    display_test=display,
+                    cv_excluded=manual,
+                )
 
     def test_root_binding_and_repack(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

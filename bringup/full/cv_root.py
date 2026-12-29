@@ -109,7 +109,7 @@ def guest(image: Path, kernel: Path, *, create: bool) -> str:
     with tempfile.TemporaryDirectory(dir=image.parent) as scratch:
         initrd = Path(scratch) / "initramfs"
         initrd.write_bytes(appliance())
-        with image.open("r+b" if create else "rb") as disk:
+        with image.open("r+b") if create else image.open("rb") as disk:
             fd = disk.fileno()
             result = subprocess.run(
                 [
