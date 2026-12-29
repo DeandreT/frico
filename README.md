@@ -2,9 +2,9 @@
 
 Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-**Physical PICO 4 result:** A standard headset with an engineering bootloader [booted from RAM to graphical login](docs/pico4-stock-restore.md#graphical-login-from-ram). The complete 5 GiB Valve root filesystem verified in RAM and systemd reported an active graphical session. **Both lenses stayed dark during observation**, even when Gamescope reported ready.
+**Physical PICO 4 result:** On a standard headset with an engineering bootloader, a [RAM boot with the SteamVR CV driver files excluded](docs/pico4-stock-restore.md#visible-steam-setup-from-ram) showed the Steam logo and setup screens in the headset. This demonstrates visible output. One boot cannot tell us whether excluding CV made the difference.
 
-On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel, but the DSI display was disabled at every check and Gamescope crashed repeatedly. Neither trial demonstrated visible output or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the investigation. [Retail Fastboot](https://github.com/DeandreT/frico/issues/7) previously refused RAM boot and a diagnostic write.
+[Earlier RAM boots](docs/pico4-stock-restore.md#graphical-login-from-ram) reached graphical login with dark lenses or detected the panel with DSI disabled and repeated crashes. [Retail Fastboot](https://github.com/DeandreT/frico/issues/7) previously refused RAM boot and a diagnostic write.
 
 Frico's [temporary installer](bringup/install/README.md) and [boot restoration tool](bringup/install/RESTORE.md) have been tested on virtual disks only. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Restoring `boot` alone cannot recover them or guarantee Android startup. Writing `recovery` replaces the rescue software.
 
@@ -14,7 +14,7 @@ What works on a Linux host today vs. what remains unverified:
 - **Offline staging & device tree:** Reproduces the community kernel device tree offline, builds a clean SteamOS XR filesystem and optional Gamescope/Xwayland layer, and assembles non-flashable native board bundles.
 - **Simulated XR checks:** Renders stereo projection frames on a simulated headset via Monado and Mesa Lavapipe (emulation only), and checks PICO 4 OpenXR controller bindings in isolated ARM64 Monado simulation (real PICO 4 bindings are accepted but remain inactive in simulation; opt-in Windows Mixed Reality control is simulated only).
 - **[Frame and Steam compatibility](bringup/README.md#frame-and-steam):** Guest tests exercise Linux and Windows software outside the Steam client. Steam-managed gameplay remains unverified.
-- **Hardware limits:** Linux detected the Adreno 650 through Turnip and a connected display. Visible frames, live tracking, SteamVR operation and gameplay remain unverified.
+- **Hardware limits:** Tracking felt laggy during setup. Hand tracking and controller operation remain unknown. [#688](https://github.com/DeandreT/frico/issues/688) tracks display and session stability.
 
 ## Quickstart
 
