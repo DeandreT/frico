@@ -227,6 +227,7 @@ class EarlyPlatformTests(RootAcmFixture):
             "--platform",
             "--sharp-panel",
             "--aborts",
+            *(["--xcpu"] if paired else []),
             *(["--volume-metadata"] if volume else []),
             "--return-on-unavailable",
             "--reboot-bootloader",
@@ -303,6 +304,8 @@ class EarlyPlatformTests(RootAcmFixture):
             answer(b"PLATFORM", b"virt virt virt virt limited 512 0 0 ? ? ?")
             answer(b"PANEL", b"1 2 0 empty ? ? ? ?")
             answer(b"ABORTS", b"6 1 1 1 1 2 3 1", 7)
+            if paired:
+                answer(b"XCPU", b"1 1 123 unlimited/unlimited 100000/200000")
             if volume:
                 answer(b"VOLUME", b"same 2 1", 6)
             self.challenge()
@@ -350,6 +353,7 @@ class EarlyPlatformTests(RootAcmFixture):
                 else:
                     self.assertNotIn("named_shm", report)
         self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
+        self.assertEqual(sum(s.startswith("xcpu ") for s in lines), int(paired))
         self.assertEqual(
             sum(s.startswith("volume-metadata ") for s in lines), int(volume)
         )
@@ -393,6 +397,43 @@ class EarlyPlatformTests(RootAcmFixture):
         self.assertIn("aborts null", out.getvalue())
         self.assertIn("Incomplete observations: aborts", err.getvalue())
         self.assertIn("root USB detached", out.getvalue())
+
+    def xcpu_return(self, payload: bytes, allow: bool, returns: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--xcpu", "--reboot-bootloader")
+        if allow:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_XCPU_V1 " + self.token(b"XCPU") + b" " + payload)
+            if returns:
+                self.challenge()
+
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertEqual("root USB detached" in out.getvalue(), returns)
+        self.assertIn("xcpu", err.getvalue())
+        self.assertNotIn("private", out.getvalue() + err.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_xcpu_unavailable_return(self) -> None:
+        self.xcpu_return(b"unavailable", True, True)
+
+    def test_xcpu_default_stop(self) -> None:
+        self.xcpu_return(b"unavailable", False, False)
+
+    def test_xcpu_malformed_stops(self) -> None:
+        self.xcpu_return(b"1 1 0 private absent", True, False)
 
     def volume_return(self, payload: bytes, allow: bool, returns: bool) -> None:
         (self.device / "devnum").write_text("17\n")
@@ -1630,6 +1671,8 @@ class RootAcmTests(RootAcmFixture):
                 ["--feed-only", "--volume-metadata"],
                 ["--direct", "--aborts"],
                 ["--feed-only", "--aborts"],
+                ["--direct", "--xcpu"],
+                ["--feed-only", "--xcpu"],
             ):
                 with self.assertRaises(SystemExit):
                     transfer.main([*args[:3], *extra])

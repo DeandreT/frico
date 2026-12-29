@@ -135,6 +135,7 @@ fn session(trial: bool) {
             "phoenix/sm8250 pico4 unavailable unavailable tail 3 0 1 empty 88/empty/vrserver 88/empty/vrserver".into()
         },
         aborts::tests::fixture,
+        xcpu::tests::fixture,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
         volume::controls::paired,
     );

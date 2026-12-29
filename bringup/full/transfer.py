@@ -362,7 +362,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --reboot-bootloader, continue after explicit unavailable replies and exit nonzero",
     )
+    parser.add_argument(
+        "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
+    )
     args = parser.parse_args(argv)
+    if args.xcpu and not callable(getattr(client, "xcpu", None)):
+        parser.error("--xcpu requires the matching client")
     if args.startup2 and (
         not args.startup or not callable(getattr(client, "startup2", None))
     ):
@@ -384,6 +389,7 @@ def main(argv: list[str] | None = None) -> int:
             args.direct
             or args.volume_metadata
             or args.aborts
+            or args.xcpu
             or args.display
             or args.steamvr
             or args.sharp_panel
@@ -393,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --volume-metadata, --turnip, --vkd3d or --hands (or --direct)"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --xcpu, --volume-metadata, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -436,6 +442,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.feed_only,
                 args.volume_metadata,
                 args.aborts,
+                args.xcpu,
                 args.login,
                 args.login_samples is not None,
                 args.display,
@@ -456,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         login
         or args.sharp_panel
         or args.aborts
+        or args.xcpu
         or args.volume_metadata
         or args.reboot_bootloader
     ):
@@ -469,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.display
         or args.platform
         or args.aborts
+        or args.xcpu
         or args.volume_metadata
         or args.sharp_panel
         or args.capture_ufs is not None
@@ -554,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.direct
                     or args.display
                     or args.aborts
+                    or args.xcpu
                     or args.volume_metadata
                     or capture is not None
                 ):
@@ -771,6 +781,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(counts), flush=True)
                     if counts is None:
                         unavailable(stage, "abort counts unavailable")
+                if args.xcpu:
+                    stage = "xcpu"
+                    assert check is not None
+                    check()
+                    limits = client.xcpu(fd)
+                    check()
+                    print(stage, json.dumps(limits), flush=True)
+                    if limits is None:
+                        unavailable(stage, "compositor limits unavailable")
                 if args.volume_metadata:
                     stage = "volume-metadata"
                     assert check is not None
