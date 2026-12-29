@@ -18,3 +18,4 @@ StandardOutput=tty
 StandardError=null
 TTYPath=/dev/console
 ExecStart=/usr/bin/python3 -IBu /usr/libexec/displayless-control.py supervise
+ExecStopPost=/usr/bin/python3 -IBu -c 'import time; print("CONTROL_END", time.clock_gettime(time.CLOCK_BOOTTIME))'
