@@ -19,6 +19,23 @@ def diagnostic_client(data):
     """Annotate only the exported copy. Leave framing, clocks and matching intact."""
     text = data.decode()
     for anchor, replacement in (
+        ("    blocking = os.get_blocking(fd)\n",
+         "    blocking = os.get_blocking(fd)\n    completed = False\n"),
+        ("""        yield
+    finally:
+        os.set_blocking(fd, blocking)
+        if original is not None:
+            termios.tcsetattr(fd, termios.TCSANOW, original)""",
+         """        yield
+        completed = True
+    finally:
+        try:
+            os.set_blocking(fd, blocking)
+            if original is not None:
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+        except (OSError, termios.error):
+            if completed:
+                raise"""),
         ("    discover: bool = True,\n", "    discover: bool = True,\n    evidence=None,\n"),
         ("            data = os.read(fd, 512)\n",
          "            data = os.read(fd, 512)\n"

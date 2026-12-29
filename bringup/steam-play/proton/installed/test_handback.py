@@ -19,6 +19,23 @@ import host
 
 
 class Handback(unittest.TestCase):
+    def test_raw_cleanup_preserves_primary(self):
+        for blocking in (True, False):
+            for failed in (True, False):
+                primary = TimeoutError("exchange")
+                cleanup = (OSError if blocking else termios.error)(errno.EIO, "disconnected")
+                with (self.subTest(blocking=blocking, failed=failed),
+                      patch.object(host.client, "os") as port,
+                      patch.object(host.client.tty, "setraw"),
+                      patch.object(termios, "tcgetattr", return_value=[]),
+                      patch.object(termios, "tcsetattr", side_effect=cleanup)):
+                    port.set_blocking.side_effect = [None, cleanup if blocking else None]
+                    expected = primary if failed else cleanup
+                    with self.assertRaises(type(expected)) as raised, host.client._raw(7):
+                        if failed:
+                            raise primary
+                    self.assertIs(raised.exception, expected)
+
     def exchange(self, phase, case):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
