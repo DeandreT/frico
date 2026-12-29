@@ -101,14 +101,21 @@ def serial_errors(data: bytes, count: int) -> list[str]:
             elif body == b"isolated":
                 start = now
                 records.append(b"FULL isolated")
-            elif result := re.fullmatch(rb"outer-exit 0 seconds " + STAMP, body):
-                duration = Decimal(result[1].decode())
+            elif result := re.fullmatch(
+                rb"outer-exit (0|-?[1-9][0-9]{0,2}) seconds " + STAMP, body
+            ):
+                # The observer starts the passive drain even after a failed exit.
+                if result[1] != b"0":
+                    errors.append("outer-exit")
+                duration = Decimal(result[2].decode())
                 if start is None or now - start != duration or not 0 < duration <= 720:
                     errors.append("outer")
                 finish = now
                 records.append(b"FULL outer-exit")
-            elif drain := re.fullmatch(rb"drain 0 " + STAMP, body):
-                duration = Decimal(drain[1].decode())
+            elif drain := re.fullmatch(rb"drain (0|[1-9][0-9]*) " + STAMP, body):
+                if drain[1] != b"0":
+                    errors.append("drain-holders")
+                duration = Decimal(drain[2].decode())
                 if finish is None or now - finish != duration or duration > 60:
                     errors.append("drain")
                 records.append(b"FULL drain")

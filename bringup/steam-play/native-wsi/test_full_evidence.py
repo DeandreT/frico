@@ -175,6 +175,41 @@ class Full(unittest.TestCase):
                     full_evidence.serial_errors(GOOD.replace(value, wrong), 7252)
                 )
 
+    def test_exit_and_drain_are_independent(self) -> None:
+        for status in (b"0", b"1", b"124", b"-9"):
+            serial = GOOD.replace(b"outer-exit 0", b"outer-exit " + status)
+            errors = [] if status == b"0" else ["outer-exit"]
+            with self.subTest(status=status):
+                self.assertEqual(full_evidence.serial_errors(serial, 7252), errors)
+                held = serial.replace(b"drain 0", b"drain 2")
+                self.assertEqual(
+                    full_evidence.serial_errors(held, 7252), [*errors, "drain-holders"]
+                )
+                wrong = serial.replace(b"60.000000", b"59.999999")
+                late = serial.replace(
+                    b"782.000000 drain 0 60.000000", b"782.000001 drain 0 60.000001"
+                )
+                for bad in (wrong, late):
+                    self.assertEqual(
+                        full_evidence.serial_errors(bad, 7252), [*errors, "drain"]
+                    )
+
+    def test_mapping_stop_with_clean_drain(self) -> None:
+        check = displayless.Check()
+        check.trace.phase = "map-loader"
+        stop = check.refusal(ValueError("generated")).encode()
+        serial = GOOD.replace(b"outer-exit 0", b"outer-exit 1").replace(
+            observer.SUCCESS, stop + b"\n"
+        )
+        errors = full_evidence.serial_errors(serial, 7252)
+        self.assertIn("outer-exit", errors)
+        self.assertNotIn("drain", errors)
+        self.assertTrue(
+            full_evidence.serial_errors(
+                GOOD.replace(observer.SUCCESS, stop + b"\n"), 7252
+            )
+        )
+
     def test_budget(self) -> None:
         units = HERE / "boot-fixture/etc/systemd/system"
         workload = (units / "displayless.service").read_text()

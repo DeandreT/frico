@@ -17,6 +17,26 @@ spec.loader.exec_module(proof)
 
 
 class Reduced(unittest.TestCase):
+    def test_control_stop_commands(self) -> None:
+        unit = Path("etc/systemd/system/displayless-control.service")
+        full = fixture.parent / "boot-fixture" / unit
+        audit = fixture / f"{unit}.d/90-audit.conf"
+        commands: list[str] = []
+        for path in (full, audit):
+            for line in path.read_text().splitlines():
+                if line.startswith("ExecStopPost="):
+                    command = line.removeprefix("ExecStopPost=")
+                    if command:
+                        commands.append(command)
+                    else:
+                        commands.clear()
+            if path == full:
+                self.assertEqual(len(commands), 1)
+                self.assertIn('print("CONTROL_END",', commands[0])
+        self.assertEqual(
+            commands, ["/usr/bin/python3 -IBu /usr/libexec/displayless-proof.py audit"]
+        )
+
     def test_serial(self) -> None:
         lines: list[bytes] = list(evidence.EXPECTED)
         lines[-1] = b"[ 123.456] reboot: Restarting system"
@@ -33,6 +53,7 @@ class Reduced(unittest.TestCase):
                     )
                 )
         for other in (
+            b"CONTROL_END 790.0",
             b"CONTROL_RESERVE",
             b"CONTROL_ERROR",
             b"PROOF_ERROR",
