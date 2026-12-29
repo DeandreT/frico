@@ -24,7 +24,11 @@ but registration requires an enabled simple framebuffer. The packaged
 PICO DTB lacks one. A loader may supply one; a populated native mode
 needs no further probe.
 
-The helper allows five seconds for registration and mode discovery.
+The helper shares one five-second interval across registration, mode
+discovery and backlight access. DRM and backlight add events can arrive
+in either order. Once the native mode is present, the helper runs `test -w`
+as `steamos` with its supplementary groups. It waits for access without
+opening `bl_power` for writing or requesting detection on a native output.
 Failure appears in `journalctl -b -u frico-pico4-panel.service` and lets
 SDDM proceed (eight-second start timeout). A DRM add event also starts
 the same oneshot on coldplug or late registration. Late recovery does

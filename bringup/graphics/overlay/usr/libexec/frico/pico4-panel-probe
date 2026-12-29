@@ -19,6 +19,13 @@ for ((attempt = 0; attempt < 21; attempt++)); do
         mapfile -t modes < "$connector/modes"
         for mode in "${modes[@]}"; do
             if [[ $status == connected && $mode == 4320x2160 ]]; then
+                # Backlight add is independent of DRM. Root's own -w would
+                # succeed before udev grants the session's video group access.
+                if ! /usr/bin/setpriv --reuid=steamos --regid=steamos --init-groups \
+                    /usr/bin/test -w /sys/class/backlight/pico4-panel/bl_power; then
+                    reason="$name: native mode ready, steamos lacks bl_power access"
+                    continue 2
+                fi
                 echo "$name: connected with bonded 4320x2160 mode"
                 exit 0
             fi
