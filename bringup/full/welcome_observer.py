@@ -20,6 +20,10 @@ clock = time.monotonic
 HOME = Path("/home/steamos")
 STEAM = HOME / ".local/share/Steam"
 BIN = STEAM / "steamrtarm64"
+CGROUP = Path("/sys/fs/cgroup")
+CLIENT_UID = 1000
+HELPER_SECONDS = 6.0
+SOFTWARE = ("--disable-gpu", "--disable-gpu-compositing")
 USER = [
     "setpriv",
     "--reuid=1000",
@@ -112,7 +116,7 @@ def status(pid: int) -> list[str]:
 
 def identity(pid: int) -> tuple[int, str]:
     s = status(pid)
-    check(s[0] != "Z" and process(pid).stat().st_uid == 1000, "process-state")
+    check(s[0] != "Z" and process(pid).stat().st_uid == CLIENT_UID, "process-state")
     return pid, s[19]
 
 
@@ -292,18 +296,91 @@ def arguments(pid: int) -> list[str]:
     return (process(pid) / "cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
 
 
-def direct(pid: int, main: int, group: str) -> bool:
+def verify_helper(helper: Process, main: Process, group: str) -> tuple[bool, ...]:
+    pid = helper[0]
     path = process(pid)
+    check(identity(pid) == helper, "helper-replaced")
+    check(status(pid)[1] == str(main[0]), "helper-parent")
+    check((path / "comm").read_bytes() == b"steamwebhelper\n", "helper-name")
+    check((path / "exe").samefile(BIN / "steamwebhelper"), "helper-binary")
+    check((path / "cgroup").read_text().strip() == "0::" + group, "helper-group")
     args = arguments(pid)
-    return (
-        status(pid)[1] == str(main)
-        and (path / "exe").samefile(BIN / "steamwebhelper")
-        and (path / "cgroup").read_text().strip() == "0::" + group
-        and (
-            f"-steampid={main}" in args
-            or ["-steampid", str(main)] in [args[i : i + 2] for i in range(len(args))]
+    parents = [
+        arg.split("=", 1)[1]
+        if "=" in arg
+        else (args[i + 1] if i + 1 < len(args) else "")
+        for i, arg in enumerate(args)
+        if arg == "-steampid" or arg.startswith("-steampid=")
+    ]
+    check(parents == [str(main[0])], "helper-steampid")
+    software = tuple(flag in args for flag in SOFTWARE)
+    check(all(software), "helper-software")
+    check(identity(pid) == helper, "helper-replaced")
+    check(identity(main[0]) == main, "client-replaced")
+    return software
+
+
+def service_helper(main: Process, group: str, prior: Process | None) -> Process | None:
+    """The admitted helper must be in this exact unit, never a child cgroup."""
+    members = CGROUP / group.lstrip("/") / "cgroup.procs"
+    start = clock()
+    outer, period = signal.getitimer(signal.ITIMER_REAL)
+    budget = min(outer, HELPER_SECONDS) if outer else HELPER_SECONDS
+    stage = "members"
+    inspected = 0
+    selected = None
+    # run() already raises TimeoutError on SIGALRM. Never extend the outer guard.
+    try:
+        signal.setitimer(signal.ITIMER_REAL, budget)
+        for attempt in range(2):
+            stage = "members"
+            with members.open("rb") as stream:
+                data = stream.read(16385)
+            check(len(data) <= 16384, "helper-inventory-limit")
+            pids_here = set(map(int, data.splitlines()))
+            check(main[0] in pids_here, "client-group-lost")
+            candidate = None
+            for pid in pids_here - {main[0]}:
+                stage = "parent"
+                fields = status(pid)
+                inspected += 1
+                if fields[1] != str(main[0]):
+                    continue
+                stage = "name"
+                if (process(pid) / "comm").read_bytes() != b"steamwebhelper\n":
+                    continue
+                stage = "identity"
+                current = (pid, fields[19])
+                verify_helper(current, main, group)
+                check(candidate is None, "ambiguous-helper")
+                candidate = current
+            if attempt:
+                check(candidate == selected, "helper-inventory-changed")
+            selected = candidate
+            if prior:
+                check(selected is not None, "helper-lost")
+                check(selected == prior, "helper-replaced")
+        stage = "complete"
+        if clock() - start >= budget:
+            raise TimeoutError
+    except (OSError, ValueError, IndexError, RuntimeError) as exc:
+        log(
+            "helper-inventory-failure",
+            stage,
+            "inspected",
+            inspected,
+            "elapsed",
+            round(clock() - start, 3),
+            type(exc).__name__,
         )
-    )
+        if isinstance(exc, TimeoutError):
+            raise TimeoutError("helper-inventory-" + stage) from exc
+        raise
+    finally:
+        remaining = max(0.0, outer - (clock() - start))
+        signal.setitimer(signal.ITIMER_REAL, remaining, period)
+    log("helper-inventory", inspected, "elapsed", round(clock() - start, 3))
+    return selected
 
 
 def mapped(pid: int) -> set[tuple[int, int]]:
@@ -433,21 +510,11 @@ class Trial:
                 "430a393aa6133fefe03154a6b14c73b643b84198c22027b3f65835c615b39a3f",
             )
             log("stock-client-helper", u["TimeoutStartUSec"], u["TimeoutStopUSec"])
-        helpers = []
-        candidates = pids("steamwebhelper")
-        for pid in candidates:
-            try:
-                if direct(pid, main, self.group):
-                    helpers.append(identity(pid))
-            except FileNotFoundError:
-                continue
-        check(len(helpers) <= 1, "ambiguous-helper")
-        if not helpers:
-            log("no-direct-helper", "candidates", len(candidates))
-            check(not self.helper, "helper-lost")
+        selected = service_helper(generation[0], self.group, self.helper)
+        if selected is None:
+            log("no-direct-helper")
             return False
-        check(self.helper in (None, helpers[0]), "helper-replaced")
-        self.helper = helpers[0]
+        self.helper = selected
         helper = self.helper[0]
         a, b = mapped(main), mapped(helper)
         both = shared_pair(a, b)
@@ -455,14 +522,18 @@ class Trial:
         if both:
             self.pair = both
         created, paint, mentions = markers()
+        try:
+            software = verify_helper(selected, generation[0], self.group)
+        except (OSError, RuntimeError, IndexError, ValueError):
+            log(
+                "post-evidence-helper-unavailable", "paint", paint, "shared", bool(both)
+            )
+            raise
         log(
             "helper",
             helper,
             "software",
-            *[
-                flag in arguments(helper)
-                for flag in ("--disable-gpu", "--disable-gpu-compositing")
-            ],
+            *software,
             "held-mapped",
             len(a),
             len(b),
