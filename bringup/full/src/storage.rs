@@ -101,6 +101,14 @@ pub fn open(spec: &str, length: u64) -> io::Result<String> {
         libc::MS_NODEV | libc::MS_NOSUID,
         "errors=remount-ro",
     )?;
+    #[cfg(feature = "installed-trial")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        require(
+            fs::metadata("/ram")?.dev() == fs::metadata(&disk)?.rdev(),
+            "trial state mount mismatch",
+        )?;
+    }
     let image = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Phoenix initramfs PID 1. The host supplies bytes, never a block-device name.
 pub(crate) mod battery;
+#[cfg(feature = "installed-trial")]
+mod installed_trial;
 mod state_spec;
 mod storage;
 pub(crate) mod transport;
@@ -242,6 +244,10 @@ fn boot() -> io::Result<()> {
         "root size",
     )?;
     let persistent = std::path::Path::new("/state.spec").try_exists()?;
+    #[cfg(feature = "installed-trial")]
+    require(persistent, "installed trial requires paired state")?;
+    #[cfg(feature = "installed-trial")]
+    let mut admitted = String::new();
     let supply = std::path::Path::new("/sys/class/power_supply/battery");
     let mut monitor = None;
     let mut fan = None;
@@ -249,7 +255,19 @@ fn boot() -> io::Result<()> {
         require(kind == "btrfs", "persistent root format")?;
         let cooling = || installed_cooling(Path::new("/sys"), Path::new("/dev/ttyHS1"));
         let (root, guard, worker) = installed_root(supply, cooling, || {
-            storage::open(&fs::read_to_string("/state.spec")?, length)
+            let state = fs::read_to_string("/state.spec")?;
+            #[cfg(feature = "installed-trial")]
+            installed_trial::admit(
+                &state,
+                &fs::read("/installed-trial.spec")?,
+                &fs::read("/sys/firmware/devicetree/base/compatible")?,
+            )?;
+            let root = storage::open(&state, length)?;
+            #[cfg(feature = "installed-trial")]
+            {
+                admitted = state;
+            }
+            Ok(root)
         })?;
         monitor = Some(guard);
         fan = worker;
@@ -300,6 +318,8 @@ fn boot() -> io::Result<()> {
             fs::create_dir("/run/frico-home")?;
             mount("/ram/home", "/run/frico-home", "", libc::MS_BIND, "")?;
             mount("/run/frico-home", "/sysroot/home", "", libc::MS_BIND, "")?;
+            #[cfg(feature = "installed-trial")]
+            installed_trial::check_backing(Path::new("/"))?;
             // The root switch hides these mounts from systemd-shutdown.
             // OverlayFS and the home binds now hold their own references.
             // Drop the staging mounts so unmounting the overlay releases
@@ -323,6 +343,13 @@ fn boot() -> io::Result<()> {
             )?;
         }
     }
+    #[cfg(feature = "installed-trial")]
+    installed_trial::handoff(
+        Path::new("/run"),
+        admitted.as_bytes(),
+        phoenix_return_supported(),
+        || transport::gadget(std::time::Instant::now()),
+    )?;
     #[cfg(feature = "display-test")]
     if let Err(error) = arm_display(std::path::Path::new("/"), !persistent && kind == "btrfs") {
         // Never block power or the independent status/return service on this probe.
