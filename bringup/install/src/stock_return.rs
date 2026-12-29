@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Generated regular files only. No installer dispatch or paired-return mode.
+//! Stock prefix only. No installer dispatch or paired-return mode.
 use crate::inventory::{ROLES, check_file, geometry, invalid};
 use crate::plan::{BLOCK, Hash, Plan, hash};
 use crate::whole_return::{Target, digest, read_only, used};
@@ -24,7 +24,7 @@ pub struct Approval {
 }
 
 pub trait StockTarget: Target {
-    // Fixture custody spans reopens. Check the same incarnation and unmodified
+    // Exclusive custody spans reopens. Check the same incarnation and unmodified
     // baseline after the contact exchange, up to the first displacement.
     fn unchanged(&self, file: &File) -> io::Result<()>;
     fn write_at(&self, file: &File, at: u64, bytes: &[u8]) -> io::Result<()>;

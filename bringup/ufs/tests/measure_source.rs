@@ -43,6 +43,9 @@ mod inventory {
     }
 }
 mod quiet {
+    pub fn environment() -> std::io::Result<()> {
+        Ok(())
+    }
     pub fn check() -> std::io::Result<()> {
         Ok(())
     }
@@ -63,7 +66,23 @@ mod transport;
 #[path = "../src/wire.rs"]
 mod wire;
 
-// The stock operation exists only in this generated AF_UNIX harness.
+// Exercise the RAM adapter with only the block and environment hooks replaced.
+#[path = "../src/stock_recovery.rs"]
+mod recovery;
+mod recovery_io {
+    use super::*;
+    pub fn claim(row: &inventory::Partition) -> io::Result<File> {
+        let path = Path::new(&row.node);
+        assert_eq!(path.file_name().unwrap(), "current");
+        File::create_new(path.with_extension("claimed"))?;
+        let file = File::options().read(true).write(true).open(path)?;
+        inventory::check_file(row, &file)?;
+        Ok(file)
+    }
+    pub fn invalidate(file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+}
 #[path = "../../install/src/plan.rs"]
 mod plan;
 #[path = "../../install/src/protocol.rs"]

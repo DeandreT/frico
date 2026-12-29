@@ -127,7 +127,7 @@ fn run() -> io::Result<()> {
     )?;
     let geometry = bounded("/geometry.txt", 65536)?;
     let plan = bounded(PLAN, PLAN_SIZE)?;
-    let key = bounded("/usr/lib/frico/ufs-recipient.der", 4096)?;
+    let key = bounded(KEY_PATH, 4096)?;
     let mut cooling = None;
     // Built-in drivers can finish probing after PID 1 starts. Do not bind
     // ACM until all six groups are present and the approved layout matches.
