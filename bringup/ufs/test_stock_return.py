@@ -3,12 +3,16 @@
 
 from argparse import Namespace
 from collections.abc import Callable
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
+from io import StringIO
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -235,6 +239,71 @@ class StockReturn(unittest.TestCase):
     def write_run(self, fd: int, at: int, data: bytes) -> None:
         self.assertEqual(os.pwrite(fd, data, at), len(data))
         self.writes.append((at, at + len(data)))
+
+    def test_compare_capture(self) -> None:
+        def compare(capture: Path, pin: str, obs: Observation, success: bool) -> None:
+            args = Namespace(
+                **vars(self.args),
+                capture=capture,
+                capture_manifest_sha256=pin,
+                report=obs.report,
+                report_sha256=obs.pin,
+            )
+            argv = ["stock_measure.py", "compare-capture"]
+            for name, value in vars(args).items():
+                argv.extend(["--" + name.replace("_", "-"), str(value)])
+            output = StringIO()
+            with (
+                patch.object(sys, "argv", argv),
+                redirect_stdout(output),
+                redirect_stderr(StringIO()),
+            ):
+                self.assertEqual(stock.main(), 0 if success else 1)
+            self.assertEqual("bytes only" in output.getvalue(), success)
+
+        self.stage(p.PREFIX)
+        prior = p.pin(p.CURRENT)
+        for number in (1, 2):
+            subprocess.run(
+                ["debugfs", "-w", "-R", f"mkdir /trial{number}", p.CURRENT],
+                check=True,
+                capture_output=True,
+            )
+            current = p.pin(p.CURRENT)
+            self.assertNotEqual(prior, current)
+            prior = current
+            if number == 1:
+                first = self.observe()
+        capture = fixture.identical_backup()
+        pin = p.pin(capture / "manifest.json")
+        second = self.observe()
+        args = Namespace(
+            report=second.report, report_sha256=second.pin, **vars(self.args)
+        )
+        geometry, expected, prefix, unchanged = stock.reference(self.args)
+        self.assertEqual(stock.compare(args, geometry, expected, prefix), "unknown")
+        unchanged()
+        stamps = {f: f.stat().st_ctime_ns for f in (*capture.iterdir(), second.report)}
+        compare(capture, pin, second, True)
+        compare(capture, pin, first, False)
+        compare(capture, self.args.manifest_sha256, second, False)
+        # A correct whole hash cannot excuse a different interior field.
+        bad = p.ROOT / "bad-report"
+        data = bytearray(second.report.read_bytes())
+        data[-65] ^= 1
+        bad.write_bytes(data)
+        compare(capture, pin, replace(second, report=bad, pin=p.pin(bad)), False)
+        for path, stamp in stamps.items():
+            self.assertEqual(path.stat().st_ctime_ns, stamp)
+        # Both later records agree, including their changed final byte.
+        capture.parent.rename(p.ROOT / "second")
+        with p.CURRENT.open("r+b") as disk:
+            disk.seek(-1, os.SEEK_END)
+            byte = disk.read(1)[0]
+            disk.seek(-1, os.SEEK_END)
+            disk.write(bytes([byte ^ 1]))
+        changed = fixture.identical_backup()
+        compare(changed, p.pin(changed / "manifest.json"), self.observe(), False)
 
     def test_exact_extents_and_delivery(self) -> None:
         boot = self.live / "boot.img"

@@ -160,3 +160,34 @@ uses a guarded ext4 image and requires the verified staging host tools.
 Stock boot may start Android against incomplete userdata. These observations
 do not establish safe entry, intervening activity, durability, delivery
 history or permission to retry, repair, boot or write anything.
+
+### Compare a separately retained full capture offline
+
+Ordinary Linux use can change the guarded filesystem on each boot. The
+second state can still have the original tail and stock boot while `compare`
+reports `unknown`. The [interrupted return fixture](../install/tests/INTERRUPTED-STOCK.md)
+already knows which closed source to expect. It cannot derive that source
+from the bytes left on a headset.
+
+`stock_measure.py compare-capture` checks agreement between two existing
+records. Use the same arguments as `compare`, keeping `--preserved` and
+`--manifest-sha256` pointed at the **original Android backup**. Add
+`--capture` for the separate [full capture](BACKUP.md#results) `preserved/`
+directory and `--capture-manifest-sha256` for its independently retained
+manifest pin. Use the separately retained stock measurement and its pin
+for `--report` and `--report-sha256`. Keep all inputs private and stable.
+No port or recipient key is used.
+
+The check verifies the later backup against the original geometry and
+installed references, reads the captured userdata twice, compares all
+eight MSR1 fields and checks the tail against the original. Even two
+agreeing records fail if that tail changed. Success means byte agreement
+only. It can also occur for an original, partial or unfamiliar image.
+It does not check CAP1 placement against the measurement, establish device
+identity, freshness or trial order, select a trusted checkpoint, or change
+any return decision. Neither record establishes what is on the device now.
+
+The [five images](BACKUP.md#what-the-five-images-cover) exclude Android
+metadata and hardware-backed state. Restoring matching bytes alone would
+not establish that Android can mount or decrypt them. The supported
+[boot restoration](../install/RESTORE.md) does not restore userdata.

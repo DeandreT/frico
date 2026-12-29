@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Observe initial staging with original boot and companions. No write command."""
+"""Observe userdata with original boot and companions. No write command."""
 
 from argparse import Namespace
 from collections.abc import Callable
@@ -17,6 +17,7 @@ from continuity import _regular
 import installer  # ty: ignore[import-not-found]
 import measure as m
 import preserve
+import verify_backup
 
 PURPOSE = b"FRICO_STOCK_STAGE_V1\n"
 
@@ -112,16 +113,43 @@ def compare(args: Namespace, geometry: bytes, expected: bytes, prefix: int) -> s
     return "unknown"
 
 
+def compare_capture(
+    args: Namespace, geometry: bytes, expected: bytes, prefix: int
+) -> str:
+    """Check byte agreement only. Neither input selects a trusted trial."""
+    report = m.retained(args.report, args.report_sha256, geometry, expected)
+    verify_backup.verify(
+        args.images,
+        args.capture,
+        installed_sha256=args.installed_sha256,
+        geometry_sha256=args.geometry_sha256,
+        manifest_sha256=args.capture_manifest_sha256,
+    )
+    # Check the captured tail itself, even if both later records agree.
+    image = args.capture / "userdata.img"
+    tail = sha256()
+    with _regular(args.preserved / "userdata.img", preserve.CAPACITY) as original:
+        original.seek(prefix)
+        while chunk := original.read(m.BLOCK):
+            tail.update(chunk)
+    m.check(tail.digest() == report["tail"])
+    m.check(matches(report, image, preserve.CAPACITY, image, prefix))
+    return "capture and measurement agree; original tail intact; bytes only"
+
+
 def main() -> int:
     os.umask(0o077)
     cli = m.Parser(prog="stock_measure.py", description=__doc__, allow_abbrev=False)
     commands = cli.add_subparsers(dest="action", required=True)
-    for name in ("prepare", "observe", "compare"):
+    for name in ("prepare", "observe", "compare", "compare-capture"):
         cmd = commands.add_parser(name, allow_abbrev=False)
         installer.stage_inputs(cmd)
-        if name == "compare":
+        if name in ("compare", "compare-capture"):
             cmd.add_argument("--report", type=Path, required=True)
             cmd.add_argument("--report-sha256", required=True)
+            if name == "compare-capture":
+                cmd.add_argument("--capture", type=Path, required=True)
+                cmd.add_argument("--capture-manifest-sha256", required=True)
         else:
             cmd.add_argument("--kit", type=Path, required=True)
             cmd.add_argument("--init", type=Path, required=True)
@@ -134,8 +162,9 @@ def main() -> int:
     args = cli.parse_args()
     try:
         geometry, expected, prefix, unchanged = reference(args)
-        if args.action == "compare":
-            result = compare(args, geometry, expected, prefix)
+        if args.action in ("compare", "compare-capture"):
+            action = compare if args.action == "compare" else compare_capture
+            result = action(args, geometry, expected, prefix)
             unchanged()
             print(result)
             return int(result in ("unknown", "ambiguous"))
