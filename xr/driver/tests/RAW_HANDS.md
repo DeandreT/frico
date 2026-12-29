@@ -184,3 +184,6 @@ must still precede the full 250 ms lead and 18 s observation.
 
 The separate [public aim arm](PUBLIC_AIM.md) adds source-restricted
 action calls to this same client and retains independent raw scoring.
+
+The [render lookup arm](RENDER_LOOKUP.md) checks the public model and
+texture APIs instead. Keep the two diagnostics in separate guests.
