@@ -1,0 +1,427 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""One-way diagnostic copy. Never decide station coverage or handback."""
+
+import base64
+from collections.abc import Callable
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+from typing import BinaryIO
+import zlib
+
+PREFIX = b"STCOPY1 "
+LIMIT = 2048
+MAX_ROWS = 1100  # includes points and gap markers
+FILES = {"S": "station.rows", "T": "station.events/timeline"}
+
+
+Predicate = Callable[[object], bool]
+Writer = Callable[[bytes], None]
+
+
+def number(x: object) -> bool:
+    return type(x) is int and 0 <= x < 2**64
+
+
+def optional(x: object) -> bool:
+    return x is None or number(x)
+
+
+def flag(x: object) -> bool:
+    return type(x) is bool
+
+
+def choice(words: str) -> Predicate:
+    return lambda x: x in words.split()
+
+
+def fields(row: object, **schema: Predicate) -> bool:
+    return (
+        isinstance(row, dict)
+        and row.keys() == schema.keys()
+        and all(test(row[key]) for key, test in schema.items())
+    )
+
+
+def blocks(x: object) -> bool:
+    return (
+        isinstance(x, list)
+        and len(x) <= 16
+        and all(
+            isinstance(pair, list) and len(pair) == 2 and all(map(flag, pair))
+            for pair in x
+        )
+    )
+
+
+def vector(x: object, size: int) -> bool:
+    return isinstance(x, list) and len(x) == size and all(map(number, x))
+
+
+def sample(row: object) -> bool:
+    missing = choice("unknown timeout")
+
+    def generation(x: object) -> bool:
+        return number(x) or missing(x) or x == "absent"
+
+    def switch(x: object) -> bool:
+        return flag(x) or missing(x)
+
+    return fields(row, event=choice("teardown"), ns=number) or fields(
+        row,
+        phase=choice("before after"),
+        start_ns=number,
+        end_ns=number,
+        ifindex=generation,
+        ap=generation,
+        supplicant=generation,
+        WirelessEnabled=switch,
+        WirelessHardwareEnabled=switch,
+        StateReason=lambda x: missing(x) or vector(x, 2),
+        rfkill=lambda x: missing(x) or blocks(x),
+    )
+
+
+def unit(row: object) -> bool:
+    return (
+        row == "unknown"
+        or fields(row, load=choice("not-found masked error unknown"))
+        or fields(
+            row,
+            process=lambda x: number(x) or x in ("none", "unknown"),
+            start_us=optional,
+            exit_us=optional,
+            exit=lambda x: (
+                x is None
+                or (
+                    isinstance(x, list)
+                    and len(x) == 2
+                    and x[0] in ("exit", "signal", "core")
+                    and number(x[1])
+                )
+            ),
+            restarts=optional,
+            active=choice(
+                "active inactive failed activating deactivating reloading unknown"
+            ),
+            sub=choice(
+                "running dead failed start start-pre stop stop-sigterm stop-sigkill auto-restart exited unknown"
+            ),
+            result=choice(
+                "success exit-code signal core-dump timeout watchdog start-limit-hit oom-kill resources protocol exec-condition unknown"
+            ),
+        )
+    )
+
+
+def timeline(row: object) -> bool:
+    if not isinstance(row, dict) or not number(row.get("seen_ns")):
+        return False
+    data = row.copy()
+    del data["seen_ns"]
+    owned = choice("owned absent")
+    job = choice("nm wpa iwd")
+    if "services" in data:
+        return fields(
+            data,
+            start_ns=number,
+            unit_end_ns=number,
+            services=lambda x: (
+                x in ("timeout", "unknown")
+                or fields(x, nm=unit, wpa=unit, iwd=unit, steamos=unit)
+            ),
+            rfkill=lambda x: blocks(x) or x in ("no-class", "no-wlan", "read-error"),
+            backend_override_present=lambda x: x is None or flag(x),
+            override=lambda x: fields(
+                x,
+                present=lambda v: v is None or flag(v),
+                generation=optional,
+                backend=choice("unknown wpa_supplicant iwd"),
+                powersave=lambda v: v == "unknown" or (number(v) and v <= 3),
+            ),
+            pressure=lambda x: fields(x, oom_kill=optional, memory_full_us=optional),
+        )
+    return any(
+        (
+            fields(
+                data,
+                epoch=number,
+                bus=number,
+                start_ns=number,
+                baseline=lambda x: fields(
+                    x,
+                    manager=owned,
+                    nm=owned,
+                    wpa=owned,
+                    iwd=owned,
+                    steamos=owned,
+                    station_watch=flag,
+                ),
+            ),
+            fields(data, station=lambda x: vector(x, 3)),
+            fields(data, station_removed=flag),
+            fields(data, station_watch=flag),
+            fields(
+                data,
+                owner=choice("nm manager wpa iwd steamos"),
+                change=choice("replace gain loss"),
+            ),
+            fields(
+                data,
+                job=job,
+                new=flag,
+                received_ns=number,
+                operation=choice(
+                    "start stop reload restart try-restart reload-or-start unknown"
+                ),
+            ),
+            fields(
+                data,
+                job=job,
+                paired=flag,
+                new_received_ns=optional,
+                result=choice(
+                    "done canceled timeout failed dependency skipped invalid assert unsupported collected once frozen unknown"
+                ),
+            ),
+            fields(data, gap=choice("device-removed rebind"), scope=choice("station")),
+            fields(
+                data,
+                gap=choice(
+                    "connect subscribe baseline stream rebind local-disconnect not-ready"
+                ),
+            ),
+            fields(data, incomplete=choice("subscription no-sample limit")),
+            fields(data, closed=flag),
+        )
+    )
+
+
+def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError
+    return row
+
+
+def canonical(stream: str, line: bytes) -> bytes:
+    if stream == "S":
+        if line in (b"STATION_INCOMPLETE", b"STATION_INCOMPLETE timeline"):
+            return line
+        if (
+            line.startswith(b"POINT ")
+            and line[6:]
+            in b"initial periodic ready helper paint visual final after".split()
+        ):
+            return line
+        if not line.startswith(b"STATION "):
+            raise ValueError
+        line = line[8:]
+    row = json.loads(line, object_pairs_hook=unique)
+    if not (sample(row) if stream == "S" else timeline(row)):
+        raise ValueError
+    return (b"STATION " if stream == "S" else b"") + json.dumps(
+        row, separators=(",", ":")
+    ).encode()
+
+
+def frame(stream: str, index: int, payload: bytes) -> bytes:
+    # Hide legacy marker substrings from existing line scanners.
+    body = f"{stream} {index} ".encode() + base64.b64encode(payload)
+    return PREFIX + b"%08x " % zlib.crc32(body) + body + b"\n"
+
+
+class Tail:
+    def __init__(self, stream: str) -> None:
+        self.stream = stream
+        self.offset = self.count = 0
+        self.identity = None
+
+    def copy(self, root: Path, write: Writer, done: bool) -> None:
+        path = root / FILES[self.stream]
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if done or self.identity:
+                raise ValueError
+            return
+        with os.fdopen(fd, "rb") as src:
+            info = os.fstat(fd)
+            key = info.st_dev, info.st_ino
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or self.identity not in (None, key)
+                or info.st_size < self.offset
+            ):
+                raise ValueError
+            self.identity = key
+            src.seek(self.offset)
+            while line := src.readline(LIMIT + 1):
+                if len(line) > LIMIT or self.count >= MAX_ROWS:
+                    raise ValueError
+                if not line.endswith(b"\n"):
+                    if done:
+                        raise ValueError
+                    return
+                self.offset += len(line)
+                self.count += 1
+                payload = canonical(self.stream, line[:-1])
+                write(frame(self.stream, self.count, payload))
+            if done and self.count:
+                write(frame(self.stream, self.count + 1, b"END"))
+
+
+def watch(root: Path, write: Writer) -> None:
+    tails = [Tail(key) for key in FILES]
+    while tails and time.monotonic() < 2250:
+        done = (root / "station.done").exists()
+        for tail in tails.copy():
+            try:
+                tail.copy(root, write, done)
+            except (OSError, ValueError, RecursionError):
+                tails.remove(tail)
+        if done:
+            break
+        time.sleep(1)
+
+
+def read(
+    src: BinaryIO, emit: Callable[[str, int, bytes], None]
+) -> tuple[set[str], bool]:
+    # Single boot, dedicated namespace. Never consume the final report as a copy.
+    counts = dict.fromkeys(FILES, 0)
+    ended = set()
+    damaged = set()
+    copies = {key: [] for key in FILES}
+    reports = {key: [] for key in FILES}
+    exited = False
+    continuation = False
+    while line := src.readline(2 * LIMIT):
+        skip = continuation
+        continuation = not line.endswith(b"\n")
+        if skip:
+            if PREFIX in line:
+                damaged.update(FILES)
+            continue
+        key = None
+        try:
+            if PREFIX not in line:
+                if line.startswith(b"WELCOME-EXIT "):
+                    if (
+                        exited
+                        or line.rstrip(b"\r\n") != b"WELCOME-EXIT 0"
+                        or not line.endswith(b"\n")
+                    ):
+                        damaged.update(FILES)
+                    exited = True
+                elif line.startswith(b"STATION_INCOMPLETE"):
+                    damaged.update(FILES)
+                elif line.startswith((b"POINT ", b"STATION ", b"TIMELINE ")):
+                    key = "T" if line.startswith(b"TIMELINE ") else "S"
+                    if (
+                        exited
+                        or len(reports[key]) >= MAX_ROWS
+                        or not line.endswith(b"\n")
+                    ):
+                        raise ValueError
+                    payload = canonical(
+                        key, line.removeprefix(b"TIMELINE ").rstrip(b"\r\n")
+                    )
+                    # The final report can race the last exporter pass.
+                    reports[key].append(payload)
+                continue
+            if not line.startswith(PREFIX) or not line.endswith(b"\n"):
+                raise ValueError
+            crc, body = line[len(PREFIX) :].rstrip(b"\r\n").split(b" ", 1)
+            if crc != b"%08x" % zlib.crc32(body):
+                raise ValueError
+            name, serial, encoded = body.split(b" ", 2)
+            payload = base64.b64decode(encoded, validate=True)
+            key = name.decode("ascii")
+            if (
+                key not in FILES
+                or key in ended
+                or not serial.isdigit()
+                or serial.startswith(b"0")
+            ):
+                raise ValueError
+            index = int(serial)
+            if index <= counts[key] or index > MAX_ROWS + 1:
+                raise ValueError
+            if index != counts[key] + 1:
+                damaged.add(key)
+            if payload == b"END" and counts[key]:
+                ended.add(key)
+                continue
+            if (
+                index > MAX_ROWS
+                or len(payload) > LIMIT
+                or canonical(key, payload) != payload
+            ):
+                raise ValueError
+            counts[key] = index
+            copies[key].append(payload)
+            emit(key, index, payload)
+        except (ValueError, RecursionError):
+            damaged.update([key] if key in FILES else FILES)
+    matched = exited and ended == set(FILES) and not damaged and copies == reports
+    return ended - damaged, matched and boundaries(copies)
+
+
+def boundaries(copies: dict[str, list[bytes]]) -> bool:
+    # The existing caller alone evaluates sampling cadence and handback.
+    samples = [json.loads(p[8:]) for p in copies["S"] if p.startswith(b"STATION ")]
+    events = [json.loads(p) for p in copies["T"]]
+    points = [p for p in copies["S"] if p.startswith(b"POINT ")]
+    return (
+        len(samples) >= 3
+        and len(points) == len(samples) - 1
+        and points[0] == b"POINT initial"
+        and points[-2:] == [b"POINT final", b"POINT after"]
+        and all(r.get("phase") == "before" for r in samples[:-2])
+        and samples[-2].get("event") == "teardown"
+        and samples[-1].get("phase") == "after"
+        and events[0].get("baseline", {}).get("station_watch") is True
+        and events[0]["seen_ns"] <= samples[0]["start_ns"]
+        and events[-1].get("closed") is True
+        and events[-1]["seen_ns"] >= samples[-1]["end_ns"]
+        and any("services" in r for r in events)
+        and not any(
+            "gap" in r or "incomplete" in r or "closed" in r for r in events[:-1]
+        )
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["watch"]:
+        if (
+            os.geteuid() != 0
+            or b"linux,dummy-virt"
+            not in Path("/sys/firmware/devicetree/base/compatible")
+            .read_bytes()
+            .split(b"\0")
+            or "wifi.phase=seat" not in Path("/proc/cmdline").read_text().split()
+            or not Path("/sys/module/mac80211_hwsim").is_dir()
+        ):
+            raise SystemExit(1)
+        fd = os.open("/dev/console", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+
+        def send(data: bytes) -> None:
+            if os.write(fd, data) != len(data):
+                raise OSError
+
+        watch(Path("/run"), send)
+    elif sys.argv[1:] == ["read"]:
+        copied, matched = read(
+            sys.stdin.buffer, lambda k, n, p: print("COPY", k, n, p.decode("ascii"))
+        )
+        for key in FILES:
+            print(key, "copy-ended" if key in copied else "copy-incomplete")
+        print("final report matched" if matched else "incomplete; diagnostic only")
+        sys.exit(0 if matched else 1)
+    else:
+        raise SystemExit("expected watch or read")

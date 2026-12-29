@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy disposable station evidence to the guest console
+ConditionKernelCommandLine=wifi.phase=seat
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB /usr/libexec/station-copy watch
+StandardOutput=null
+StandardError=null
+Restart=no
+TimeoutStopSec=1

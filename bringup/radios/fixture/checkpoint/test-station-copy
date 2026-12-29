@@ -1,0 +1,307 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Generated files and console only. No guest, bus or service commands."""
+
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import runpy
+import select
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+api = runpy.run_path(str(Path(__file__).with_name("station-copy")))
+watch, read, frame = (api[k] for k in ("watch", "read", "frame"))
+
+
+def line(**row: object) -> bytes:
+    return json.dumps(row).encode() + b"\n"
+
+
+def sample(start: int, phase: str = "before") -> bytes:
+    return b"STATION " + line(
+        phase=phase,
+        start_ns=start,
+        end_ns=start + 1,
+        ifindex=2,
+        ap=1,
+        supplicant="absent",
+        WirelessEnabled=True,
+        WirelessHardwareEnabled="unknown",
+        StateReason=[20, 2],
+        rfkill=[[False, False]],
+    )
+
+
+BASE = line(
+    seen_ns=1,
+    epoch=1,
+    bus=1,
+    start_ns=0,
+    baseline={
+        "wpa": "absent",
+        "nm": "owned",
+        "steamos": "owned",
+        "iwd": "absent",
+        "manager": "owned",
+        "station_watch": True,
+    },
+)
+JOB = line(seen_ns=3, job="nm", new=True, received_ns=2, operation="stop")
+SNAP = line(
+    seen_ns=2,
+    start_ns=1,
+    unit_end_ns=2,
+    services={
+        "nm": "unknown",
+        "wpa": "unknown",
+        "iwd": {"load": "masked"},
+        "steamos": "unknown",
+    },
+    rfkill=[[False, False]],
+    backend_override_present=True,
+    override={"present": True, "generation": 1, "backend": "iwd", "powersave": 2},
+    pressure={"oom_kill": 0, "memory_full_us": 0},
+)
+SEC = 10**9
+CLOSE = line(seen_ns=1900 * SEC, closed=True)
+START = b"POINT initial\n" + sample(800 * SEC)
+STOP = (
+    b"".join(b"POINT periodic\n" + sample(i * SEC) for i in range(820, 1301, 20))
+    + b"POINT final\n"
+    + sample(1810 * SEC)
+    + b"STATION "
+    + line(event="teardown", ns=1820 * SEC)
+    + b"POINT after\n"
+    + sample(1860 * SEC, "after")
+)
+
+
+class Copy(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.rows = self.root / "station.rows"
+        self.events = self.root / "station.events/timeline"
+        self.events.parent.mkdir()
+        self.done = self.root / "station.done"
+        self.rows.write_bytes(START)
+        self.events.write_bytes(BASE + SNAP + JOB)
+        self.enterContext(patch("time.monotonic", return_value=10))
+        self.frames = []
+
+    def collect(self, data: bytes) -> tuple[set[str], bool]:
+        self.receipts = []
+        return read(io.BytesIO(data), lambda *args: self.receipts.append(args))
+
+    def finish(self) -> bytes:
+        self.rows.write_bytes(START + STOP)
+        self.events.write_bytes(self.events.read_bytes() + CLOSE)
+        self.done.touch()
+        watch(self.root, self.frames.append)
+        return (
+            self.rows.read_bytes()
+            + b"".join(
+                b"TIMELINE " + row for row in self.events.read_bytes().splitlines(True)
+            )
+            + b"WELCOME-EXIT 0\n"
+        )
+
+    def test_caller_interrupted_before_report(self) -> None:
+        with (
+            patch("time.sleep", side_effect=InterruptedError),
+            self.assertRaises(InterruptedError),
+        ):
+            watch(self.root, self.frames.append)
+        self.assertEqual(self.collect(b"".join(self.frames)), (set(), False))
+        self.assertEqual(
+            [r[:2] for r in self.receipts],
+            [("S", 1), ("S", 2), ("T", 1), ("T", 2), ("T", 3)],
+        )
+        self.assertEqual(json.loads(self.receipts[-1][2])["operation"], "stop")
+
+    def test_combined_watcher(self) -> None:
+        # Optional compatibility check against the pinned, separately reviewed overlay.
+        pin = "6fc0c240170332eb7d3e6170b9633b68348cbbc3"
+        fixture = Path(__file__).resolve().parents[1]
+        if subprocess.run(
+            ["git", "cat-file", "-e", pin],
+            cwd=fixture,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode:
+            self.skipTest("combined watcher object unavailable")
+
+        def source(name: str) -> str:
+            return subprocess.check_output(
+                ["git", "show", f"{pin}:bringup/radios/fixture/caller/{name}"],
+                cwd=fixture,
+            ).decode()
+
+        def script(name: str, text: str) -> None:
+            path = self.root / name
+            path.write_text("#!/bin/bash\nset -eu\n" + text)
+            path.chmod(0o700)
+
+        self.events.unlink()
+        self.events.parent.rmdir()
+        self.rows.unlink()
+        functions = (
+            (fixture / "station-observer.md")
+            .read_text()
+            .split("```bash\n")[1]
+            .split("```")[0]
+        )
+        (self.root / "station-functions").write_text(
+            functions.replace("/usr/libexec/", "./")
+        )
+        (self.root / "samples").write_bytes(
+            b"".join(
+                row[8:]
+                for row in (START + STOP).splitlines(True)
+                if row.startswith(b"STATION ")
+            )
+        )
+        (self.root / "baseline").write_bytes(BASE + SNAP + JOB)
+        (self.root / "close").write_bytes(CLOSE)
+        script(
+            "observe-station",
+            'while read -r request; do read -r row <&3; echo "$row"; done 3<samples',
+        )
+        script(
+            "station-timeline",
+            "cat baseline\necho ready >sync\nread -r && exit 1\ncat close\n",
+        )
+        # Pause the generated caller at readiness, before it sends any events.
+        # Neither station.done nor a final report exists at this point.
+        script("notify", "read -r ready <sync\necho ready >&2\ncat >station.pipe\n")
+        radio = (
+            source("radio").replace("cd /run", "cd .").replace("/usr/libexec/", "./")
+        )
+        radio = radio.replace("</proc/uptime", "<<<'1 1'").replace(
+            "systemd-notify", "./notify"
+        )
+        bridge = self.root / "bridge.py"
+        bridge.write_text(source("bridge.py"))
+        report = runpy.run_path(str(bridge))["report"]
+        # Feed the exact point sequence through the watcher's own FIFO.
+        commands = b"periodic\n" * STOP.count(b"POINT periodic") + b"stop\nafter\n"
+        with subprocess.Popen(
+            ["bash", "-c", "mkfifo sync\n" + radio],
+            cwd=self.root,
+            stdin=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as caller:
+            try:
+                assert caller.stderr is not None
+                self.assertTrue(select.select([caller.stderr], [], [], 5)[0])
+                self.assertEqual(caller.stderr.readline(), b"ready\n")
+                self.assertFalse(self.done.exists())
+                with (
+                    patch("time.sleep", side_effect=InterruptedError),
+                    self.assertRaises(InterruptedError),
+                ):
+                    watch(self.root, self.frames.append)
+                self.assertEqual(
+                    self.collect(b"".join(self.frames) + b"SEAT_FINISH\n"),
+                    (set(), False),
+                )
+                self.assertEqual(len(self.receipts), 5)
+                caller.communicate(commands, timeout=8)
+                self.assertEqual(caller.returncode, 0)
+            finally:
+                if caller.returncode is None:
+                    caller.kill()
+        self.frames.clear()
+        watch(self.root, self.frames.append)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(report(self.root))
+        self.assertTrue(
+            self.collect(
+                b"".join(self.frames) + out.getvalue().encode() + b"WELCOME-EXIT 0\n"
+            )[1]
+        )
+
+    def test_complete_and_final_report_race(self) -> None:
+        report = self.finish()
+        stream = b"".join(self.frames)
+        for data in (stream + report, report + stream):
+            self.assertEqual(self.collect(data), ({"S", "T"}, True))
+            self.assertEqual(len(self.receipts), len(self.frames) - 2)
+        for bad in (
+            b"",
+            report[:-1],
+            report.replace(b"EXIT 0", b"EXIT 1"),
+            report.replace(b"stop", b"start"),
+            report + report,
+        ):
+            self.assertFalse(self.collect(stream + bad)[1])
+
+    def test_damaged_console(self) -> None:
+        report = self.finish()
+        first, second, *rest = self.frames
+        stream = b"".join(rest)
+        for bad in (
+            first + first + second,
+            second,
+            second + first,
+            first[:-5] + second,
+            first.replace(b"S 1", b"S 2") + second,
+        ):
+            self.assertFalse(self.collect(bad + stream + report)[1])
+        self.assertFalse(self.collect(report + b"".join(self.frames)[:-1])[1])
+        self.assertEqual(
+            self.collect(report + b"".join(self.frames[:-1])), ({"S"}, False)
+        )
+
+    def test_source_gap_and_private_fields(self) -> None:
+        self.events.write_bytes(
+            BASE + SNAP + line(seen_ns=2, gap="rebind", scope="station")
+        )
+        report = self.finish()
+        self.assertFalse(self.collect(b"".join(self.frames) + report)[1])
+        for bad in (
+            {"seen_ns": 1, "owner": "private", "change": "loss"},
+            {"seen_ns": 1, "closed": True, "secret": "private"},
+            {"seen_ns": 1, "station": [1, 2, "private"]},
+        ):
+            self.frames.clear()
+            raw = line(**bad)
+            self.events.write_bytes(BASE + raw)
+            watch(self.root, self.frames.append)
+            self.assertEqual(sum(b" T " in f for f in self.frames), 1)
+            self.assertFalse(self.collect(frame("T", 1, raw.strip()))[1])
+            self.assertEqual(self.receipts, [])
+
+    def test_short_read_replacement_and_backpressure(self) -> None:
+        tail = api["Tail"]("T")
+        self.events.write_bytes(BASE + JOB[:-1])
+        tail.copy(self.root, self.frames.append, False)
+        self.assertEqual(len(self.frames), 1)
+        with self.events.open("ab") as f:
+            f.write(b"\n")
+        tail.copy(self.root, self.frames.append, False)
+        self.assertEqual(len(self.frames), 2)
+        self.events.write_bytes(b"")
+        with self.assertRaises(ValueError):
+            tail.copy(self.root, self.frames.append, True)
+        self.events.write_bytes(BASE + JOB)
+        self.done.touch()
+
+        def blocked(data: bytes) -> None:
+            if b" S " in data:
+                raise BlockingIOError
+            self.frames.append(data)
+
+        self.frames.clear()
+        watch(self.root, blocked)
+        self.assertEqual(self.collect(b"".join(self.frames)), ({"T"}, False))
+        self.assertEqual(self.rows.read_bytes(), START)
+
+
+if __name__ == "__main__":
+    unittest.main()

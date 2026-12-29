@@ -77,6 +77,13 @@ normal stop and reboot independently of these calls and keep the original verdic
   includes nonzero command exits, bus errors and malformed or incomplete
   reads. Neither establishes loss. No sample proves beaconing or association.
 
+## Preserve partial evidence in the combined graphical seat
+
+For the automatic seat with a separate station watcher and service timeline,
+install the [independent console copy](checkpoint/README.md) alongside the
+watcher. Keep the Bash functions above unchanged. The standalone observer
+does not create the two files that this companion reads.
+
 ## Read-only contract and generated controls
 
 [systemd 257.7](https://github.com/systemd/systemd/blob/v257.7/src/busctl/busctl.c#L2107-L2145)
