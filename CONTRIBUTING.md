@@ -28,7 +28,7 @@ Public GitHub issues and focused pull requests are the normal workflow for chang
 ### Portable CI
 
 [Portable CI](.github/workflows/ci.yml) runs on pull requests and pushes to
-`main`. To reproduce it on x86-64 Linux with GNU Make, mold, Rust nightly,
+`main`. To reproduce it on x86-64 Linux with GNU Make, mold, libbz2-dev, Rust nightly,
 cargo-nextest and the `uv` version in `pyproject.toml`, run:
 
 ```bash
@@ -36,8 +36,7 @@ uv sync --locked --only-group quality  # Python from .python-version
 source .venv/bin/activate
 cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
 cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
-python3 -I -B tools/python_quality.py --group cli --group tools \
-  --group root-tests --group rust-interop --group bringup-init
+make python-quality
 export RUSTFLAGS="-Zthreads=4 -C link-arg=-fuse-ld=mold"
 export RUST_TARGET_DIR="$(mktemp -d)"
 make test-rust test-bringup-rust
@@ -47,8 +46,8 @@ FRICO_RS_BIN="$RUST_TARGET_DIR/x86_64-unknown-linux-gnu/debug/frico-rs" \
   python3 tools/frico_dev.py test --suite root --suite bringup-init
 ```
 
-CI checks the whole Python registry and lock, then applies Ruff and ty to the
-host groups listed above. `make python-quality` checks all groups.
+CI checks the whole Python registry, lock and all Ruff and ty groups
+independently of the host tests.
 The host tests use generated inputs and reuse the workspace CLI. Run the wider
 offline suites separately for changes involving pinned ARM64 helpers, emulation
 or sandboxes. CI needs no staged vendor files or hardware.

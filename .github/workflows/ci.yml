@@ -9,33 +9,41 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Python and Rust
+  quality:
+    name: Python quality
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: pyproject.toml
           enable-cache: false
-      - name: Prepare pinned Python and quality tools
+      - &python
+        name: Prepare pinned Python and quality tools
         run: |
           uv sync --locked --only-group quality
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-      - name: Check Python registry, lock and host suite quality
-        run: |
-          python3 -I -B tools/python_quality.py --group cli --group tools \
-            --group root-tests --group rust-interop --group bringup-init
+      - name: Check registry, lock, lint, formatting and types
+        run: make python-quality
 
+  test:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *uv
+      - *python
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: nextest@0.9.154
       - name: Prepare host Rust dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mold
+          sudo apt-get install -y --no-install-recommends mold libbz2-dev
           rustup toolchain install nightly --profile minimal
           cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
           cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml
