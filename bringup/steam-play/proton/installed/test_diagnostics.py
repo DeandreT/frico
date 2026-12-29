@@ -454,15 +454,45 @@ class Diagnostics(unittest.TestCase):
             )
         rows = log.getvalue().splitlines()
         self.assertEqual(evidence.samples(rows), "UUU" + "?" * 12 + "UU?")
+        # Cross-version positive exit status controls: <=3.14 quoted and 3.15+ unquoted.
+        for row, expected in (
+            (
+                f"1.0 first 0 pixmap unavailable Command '{pixmap}' returned non-zero exit status 1.",
+                "?U" + "?" * 16,
+            ),
+            (
+                f"1.0 first 0 pixmap unavailable Command {pixmap} returned non-zero exit status 1.",
+                "?U" + "?" * 16,
+            ),
+            (
+                f"1.0 first 0 window unavailable Command '{window}' returned non-zero exit status 255.",
+                "U" + "?" * 17,
+            ),
+            (
+                f"1.0 first 0 window unavailable Command {window} returned non-zero exit status 255.",
+                "U" + "?" * 17,
+            ),
+        ):
+            self.assertEqual(evidence.samples([row]), expected)
         for bad in (
             rows[0] + " PRIVATE_CANARY",
             rows[0].replace("XID changed", "arbitrary text"),
             rows[1].replace("seat_pixels.py", "other.py"),
             rows[1].replace("status 1.", "status 0."),
+            rows[1].replace("status 1.", "status 256."),
             rows[3].replace("7.875", "9"),
             rows[3].replace("'window'", "'pixmap'"),
             rows[3].replace("window unavailable", "full unavailable"),
             rows[3] + "x" * 512,
+            f"1.0 first 0 pixmap unavailable Command '{pixmap} returned non-zero exit status 1.",
+            f"1.0 first 0 pixmap unavailable Command {pixmap}' returned non-zero exit status 1.",
+            f"1.0 first 0 pixmap unavailable Command {pixmap} returned non-zero exit status 0.",
+            f"1.0 first 0 pixmap unavailable Command {pixmap} returned non-zero exit status 256.",
+            f"1.0 first 0 pixmap unavailable Command {['/usr/bin/python3.13', 'other.py', 'pixmap']} returned non-zero exit status 1.",
+            f"1.0 first 0 window unavailable Command {pixmap} returned non-zero exit status 1.",
+            f"1.0 first 0 pixmap unavailable Command {pixmap} returned non-zero exit status 1. PRIVATE_CANARY",
+            f"1.0 second 2 window unavailable Command {window} timed out after 7.875 seconds",
+            f"1.0 second 2 pixmap unavailable Command {pixmap} died with <Signals.SIGKILL: 9>.",
         ):
             self.assertEqual(evidence.samples([bad]), "?" * 18)
         self.assertEqual(evidence.samples([rows[0], rows[0]]), "?" * 18)
