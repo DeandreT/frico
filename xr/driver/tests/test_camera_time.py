@@ -23,7 +23,7 @@ def score(*samples: tuple[int, int, str]) -> str:
 
 
 class PositionScoring(unittest.TestCase):
-    def test_startup_held_and_tracked(self):
+    def test_startup_held_and_tracked(self) -> None:
         text = score(
             (0, 25, "3.8719968e21"),
             (100, 63, "-0.025"),
@@ -39,7 +39,7 @@ class PositionScoring(unittest.TestCase):
         self.assertIn("3D median/max mm=0.00/10.00", valid)
         self.assertIn("3D median/max mm=0.00/0.00", tracked)
 
-    def test_no_valid_position_even_with_tracked_bit(self):
+    def test_no_valid_position_even_with_tracked_bit(self) -> None:
         text = score((0, 25, "nan"), (100, 57, ""))
         self.assertIn("total=2 invalid=2 valid-but-untracked=0 tracked=0", text)
         self.assertIn("availability valid=0/2 tracked=0/2", text)
