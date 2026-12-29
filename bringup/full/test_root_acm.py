@@ -208,11 +208,15 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_final_volume_after_all_windows(self) -> None:
         self.schedule(True)
 
-    def schedule(self, volume: bool) -> None:
+    def test_startup2_and_final_volume_share_schedule(self) -> None:
+        self.schedule(volume=True, paired=True)
+
+    def schedule(self, volume: bool, paired: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--display",
             "--startup",
+            *(["--startup2"] if paired else []),
             "--early-platform",
             "--login-samples",
             "11",
@@ -257,7 +261,8 @@ class EarlyPlatformTests(RootAcmFixture):
                 for slot in range(1 if sample == 11 else 6):
                     if (sample, slot) == (9, 3):
                         continue  # Slow second classification consumed this slot.
-                    token = self.token(b"STARTUP")
+                    kind = b"STARTUP2" if paired else b"STARTUP"
+                    token = self.token(kind)
                     self.assertEqual(now[0], start + (23 if sample == 11 else slot * 5))
                     head = b"1-7-245852" if sample > 1 else b"0"
                     tail = b"0"
@@ -268,12 +273,15 @@ class EarlyPlatformTests(RootAcmFixture):
                     if sample == 11:
                         tail = b"1-7-500000"
                     self.reply(
-                        b"FRICO_STARTUP_V1 "
+                        b"FRICO_"
+                        + kind
+                        + b"_V1 "
                         + token
                         + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? "
                         + head
                         + b" "
                         + tail
+                        + (b" late" if paired and slot else b" 0/0" if paired else b"")
                     )
                     if slot == 0:
                         if sample == 2:
@@ -328,6 +336,19 @@ class EarlyPlatformTests(RootAcmFixture):
         self.assertEqual(second["timing"], "unavailable")
         self.assertEqual(skipped["marker_ms"], [500000])
         self.assertEqual(sum(s.startswith("startup ") for s in lines), 60)
+        for line in lines:
+            if line.startswith("startup "):
+                _, number, data = line.split(" ", 2)
+                report = json.loads(data)
+                if paired:
+                    self.assertEqual(
+                        report["named_shm"],
+                        {"status": "ok", "count": 0, "blocks_512": 0}
+                        if number.endswith(".0")
+                        else {"status": "late"},
+                    )
+                else:
+                    self.assertNotIn("named_shm", report)
         self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
         self.assertEqual(
             sum(s.startswith("volume-metadata ") for s in lines), int(volume)
@@ -440,7 +461,7 @@ class EarlyPlatformTests(RootAcmFixture):
 
 
 class HandsWindowTests(RootAcmFixture):
-    def trial(self, case: str) -> None:
+    def trial(self, case: str, paired: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         tracking = case.startswith("tracking")
         startup = tracking or case in ("early", "unavailable")
@@ -464,6 +485,8 @@ class HandsWindowTests(RootAcmFixture):
         args.extend(["--login-samples", str(len(windows)), "--reboot-bootloader"])
         if startup:
             args.extend(["--startup", "--return-on-unavailable"])
+        if paired:
+            args.append("--startup2")
         if tracking:
             args.append("--tracking")
             windows[1] = (b"1011", 24)
@@ -516,13 +539,17 @@ class HandsWindowTests(RootAcmFixture):
                     if tracking:
                         slots[1] = (24,)
                     for offset in slots[i]:
-                        token = self.token(b"STARTUP")
+                        kind = b"STARTUP2" if paired else b"STARTUP"
+                        token = self.token(kind)
                         self.assertEqual(now[0], 30 * i + offset)
                         now[0] += 2
                         self.reply(
-                            b"FRICO_STARTUP_V1 "
+                            b"FRICO_"
+                            + kind
+                            + b"_V1 "
                             + token
                             + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? 0 0"
+                            + (b" late" if paired else b"")
                         )
                         if i == 2 and offset == 1:
                             hands()
@@ -656,6 +683,9 @@ class HandsWindowTests(RootAcmFixture):
     def test_panel_after_timed_hands_tracking_and_platform(self) -> None:
         self.trial("tracking-panel")
 
+    def test_late_startup2_preserves_priority_and_return(self) -> None:
+        self.trial("tracking-panel", paired=True)
+
     def test_tracking_malformed_stops(self) -> None:
         self.trial("tracking-bad")
 
@@ -685,6 +715,18 @@ class HandsWindowTests(RootAcmFixture):
 
 
 class RootAcmTests(RootAcmFixture):
+    def test_startup2_requires_selection_and_client_before_open(self) -> None:
+        args = self.command("--display", "--startup2")
+        with (
+            patch.object(root_acm, "open_root") as opened,
+            redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit):
+                transfer.main(args)
+            with patch.object(client, "startup2", None), self.assertRaises(SystemExit):
+                transfer.main([*args, "--startup"])
+            opened.assert_not_called()
+
     def trial(self, case: str, samples: int | None = None) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
@@ -1110,11 +1152,13 @@ class RootAcmTests(RootAcmFixture):
     def test_direct_malformed_stops(self) -> None:
         self.direct_trial(b"failed 1 3 ? 0 0 0 0 0 extra", True)
 
-    def startup_trial(self, malformed: bool) -> None:
+    def startup_trial(self, malformed: bool, paired: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--startup", "--display", "--return-on-unavailable", "--reboot-bootloader"
         )
+        if paired:
+            args.append("--startup2")
         now = [0.0]
         times = []
 
@@ -1139,14 +1183,25 @@ class RootAcmTests(RootAcmFixture):
                     now[0] += 7
                 self.reply(b"FRICO_DISPLAY_V1 " + token + b" " + data)
                 for _ in range(4 if sample == 0 else 1):
-                    token = self.token(b"STARTUP")
+                    kind = b"STARTUP2" if paired else b"STARTUP"
+                    token = self.token(kind)
+                    header = b"FRICO_" + kind + b"_V1 " + token
                     times.append(now[0])
                     if malformed and len(times) == 2:
-                        self.reply(b"FRICO_STARTUP_V1 " + token + b" unavailable extra")
+                        self.reply(
+                            header
+                            + (
+                                b" unavailable unavailable 0/1"
+                                if paired
+                                else b" unavailable extra"
+                            )
+                        )
                         return
                     now[0] += 3
                     self.reply(
-                        b"FRICO_STARTUP_V1 " + token + b" unavailable unavailable"
+                        header
+                        + b" unavailable unavailable"
+                        + (b" late" if paired else b"")
                     )
             challenge = self.token(b"STATUS_BOOTLOADER")
             self.reply(
@@ -1189,6 +1244,12 @@ class RootAcmTests(RootAcmFixture):
 
     def test_bad_startup_reply_prevents_return(self) -> None:
         self.startup_trial(True)
+
+    def test_startup2_same_slots_and_fresh_return(self) -> None:
+        self.startup_trial(False, paired=True)
+
+    def test_bad_startup2_prevents_return(self) -> None:
+        self.startup_trial(True, paired=True)
 
     def test_maximum_samples_before_probes_and_challenge(self) -> None:
         self.trial("complete", 11)

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 mod logs;
+#[cfg(all(feature = "startup2", not(feature = "display-test")))]
+pub(crate) mod named;
 mod system;
 #[cfg(test)]
 mod tests;

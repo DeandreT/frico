@@ -180,6 +180,7 @@ fn serve(
     startup: fn() -> String,
     display: fn() -> String,
     early: fn() -> String,
+    #[cfg(all(feature = "startup2", not(feature = "display-test")))] early2: fn() -> String,
     tracking: fn() -> String,
     panel: fn() -> String,
     platform: fn() -> String,
@@ -238,6 +239,11 @@ fn serve(
                     "FRICO_OS_TRACKING" => {
                         pending = None;
                         writeln!(tty, "FRICO_TRACKING_V1 {id} {}", tracking())?;
+                    }
+                    #[cfg(all(feature = "startup2", not(feature = "display-test")))]
+                    "FRICO_OS_STARTUP2" => {
+                        pending = None;
+                        writeln!(tty, "FRICO_STARTUP2_V1 {id} {}", early2())?;
                     }
                     "FRICO_OS_STARTUP" => {
                         pending = None;
@@ -368,6 +374,8 @@ fn main() -> io::Result<()> {
         steamvr::snapshot,
         display::snapshot,
         startup::snapshot,
+        #[cfg(all(feature = "startup2", not(feature = "display-test")))]
+        startup::named::snapshot,
         startup::tracking::snapshot,
         panel::snapshot,
         platform::snapshot,
