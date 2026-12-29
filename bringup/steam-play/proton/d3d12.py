@@ -43,6 +43,12 @@ def frame(raw: bytes, left: int) -> None:
     print("X11-PASS", left)
 
 
+def _emit(*args: object) -> None:
+    # Emit each small renderer marker line in one formatted write on unbuffered pipes.
+    sys.stdout.write(" ".join(map(str, args)) + "\n")
+    sys.stdout.flush()
+
+
 def verify(tool: Path, exe: Path) -> int:
     wine = tool / "files/lib/wine"
     required = {
@@ -63,12 +69,12 @@ def verify(tool: Path, exe: Path) -> int:
             continue
         if exe not in paths:
             continue
-        print("LIVE", maps)
+        _emit("LIVE", maps)
         for path in sorted(paths):
             if path in required or path.name.startswith(
                 ("d3d12", "dxgi.", "winevulkan.", "libvulkan")
             ):
-                print("MAP", path)
+                _emit("MAP", path)
         if not required <= paths or not (maps.parent / "ns/mnt").samefile(
             "/proc/self/ns/mnt"
         ):
@@ -79,7 +85,7 @@ def verify(tool: Path, exe: Path) -> int:
             packaged = wine / renderer / "aarch64-windows" / name
             if not filecmp.cmp(mapped, packaged, shallow=False):
                 raise SystemExit(f"Unexpected renderer: {mapped}")
-        print("PACKAGED-VKD3D-PROTON")
+        _emit("PACKAGED-VKD3D-PROTON")
         return int(maps.parent.name)
     raise SystemExit("No live D3D12 process")
 

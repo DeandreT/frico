@@ -109,8 +109,12 @@ def decode(data: bytearray) -> bytes:
         png.png_image_free(c.byref(image))
 
 
-def event(*args: object) -> None:
-    print(round(time.monotonic(), 3), *args, file=sys.stderr, flush=True)
+def event(*args: object, timestamp: float | None = None) -> None:
+    stamp = time.monotonic() if timestamp is None else timestamp
+    # Emit each small event line in one formatted write on unbuffered pipes.
+    line = " ".join((str(round(stamp, 3)), *(str(arg) for arg in args))) + "\n"
+    sys.stderr.write(line)
+    sys.stderr.flush()
 
 
 class XImage(c.Structure):
