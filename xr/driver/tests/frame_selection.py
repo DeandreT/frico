@@ -20,6 +20,7 @@ RECORD = struct.Struct("<7Qq")
 MOTION = Path("/run/frame-motion")
 ARCTURUS = b"/opt/steamvr/drivers/cv/bin/linuxarm64/libArcturusPerception.so"
 PACKAGE = Path("/run/frame-package")
+PRESTOP = Path("/run/frame-prestop")
 LOADER = r"|cannot open shared object|undefined symbol|not found|dlopen|error|failed|drivers/cv|perception"
 
 
@@ -164,6 +165,13 @@ def inspect_display() -> None:
         raise RuntimeError("No matching DRM extent")
 
 
+def motion_choice(marker: Path, package: Path, *, observe: bool) -> str | None:
+    choice = marker.read_text().strip() if marker.exists() else None
+    if observe and not (package.is_file() and choice == "false"):
+        raise ValueError("Expected PICO selection and false control")
+    return choice
+
+
 def main(*, trace: bool = False) -> None:
     clocks: dict[str, tuple[int, int, int]] = {}
 
@@ -182,9 +190,11 @@ def main(*, trace: bool = False) -> None:
     ):
         raise RuntimeError("Expected the isolated virt guest")
     inspect_display()
+    observe = trace and PRESTOP.exists()
+    choice = motion_choice(MOTION, PACKAGE, observe=observe) if trace else None
     motion = None
-    if trace and MOTION.exists():
-        motion = prepare_motion(HOME, MOTION.read_text().strip())
+    if choice is not None:
+        motion = prepare_motion(HOME, choice)
         print("MOTION-VALUE before", motion_value(motion))
         if PACKAGE.exists():
             check_package(Path("/opt/steamvr"), motion)
@@ -217,6 +227,9 @@ def main(*, trace: bool = False) -> None:
             time.monotonic_ns(),
             lead.is_file() and lead.read_bytes() == b"5000\n",
         )
+    if observe and launch.returncode == 0:
+        time.sleep(15)
+        print("FRAME-PRESTOP", time.monotonic_ns())
     if "vrserver" in running():
         mark("shutdown")
         stop = subprocess.run(

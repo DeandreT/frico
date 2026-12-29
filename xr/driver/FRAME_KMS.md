@@ -350,6 +350,24 @@ at 100 ms intervals can miss a mapping; each read covers at most 1 MiB.
 A mapping does not establish a call, a fatal writer or a rejection cause.
 Keep ordinary motion diagnostics and all serial output private.
 
+### Observe presentation before shutdown
+
+For a private `pico-trace` package-selection guest with `frame-motion`
+set to `false` and `frame-package` present, add `board/run/frame-prestop`.
+After startup returns zero, wait 15 guest seconds before checking for a
+server and issuing the usual conditional shutdown. Keep the four-second
+drain. `FRAME-PRESTOP` records the end of the wait. Use the upper bound
+of `BOOT-CLOCK returned` and the lower bound of `BOOT-CLOCK shutdown` for
+the conservative interval. Without a stop, report through the end of the
+wait and leave the trial unqualified.
+
+Require two complete acquisition and presentation cycles inside that
+interval, matching acquired image indices, successful chain and queue
+results, no unterminated calls at snapshot and normal parent-observed
+exits. Keep the 128-slot recorder; overflow invalidates the trace.
+Returned queue calls alone do not establish visible scanout or continuous
+presentation throughout the interval.
+
 ### Interpret the bootstrapper logs
 
 `pico-trace` also records the launcher and conditional `-shutdown` command
