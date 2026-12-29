@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Optional evidence for the offline settled trial. Never feeds a verdict."""
 
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -174,7 +175,13 @@ class Journal:
             # Only one outstanding request. Retire its parent before unlink,
             # even if the worker died in the middle of its own rename.
             flags = os.O_DIRECTORY | os.O_NOFOLLOW
-            with os.scandir(fd) as entries:
+            # Btrfs can bound readdir at the last index present at open.
+            # Open a fresh description relative to the pin after worker exit;
+            # dup(fd) would retain the original enumeration boundary.
+            with ExitStack() as stack:
+                scan = os.open(".", flags, dir_fd=fd)
+                stack.callback(os.close, scan)
+                entries = stack.enter_context(os.scandir(scan))
                 for index, entry in enumerate(entries):
                     self.interrupted = True
                     if index or not re.fullmatch("tmp[a-z0-9_]{8}", entry.name):

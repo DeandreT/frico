@@ -274,6 +274,21 @@ except TimeoutError:
             self.assertIn("progress-coverage incomplete deferred-cleanup", text)
             self.assertNotIn(str(outer), text)
 
+    def test_retired_after_directory_pin(self) -> None:
+        reader, writer = socket.socketpair(type=socket.SOCK_DGRAM)
+        with reader, writer:
+            trial = evidence.Journal(reader, late=True)
+            (setting,) = trial.prepare(self.peer.runtime, os.getuid())
+            self.addCleanup(trial.retire)
+            parent = Path(setting.split("=", 1)[1])
+            retired = parent / "tmp12345678" / "retired"
+            retired.mkdir(parents=True)
+            (retired / "frame.png").symlink_to("absent")
+            trial.finish()
+            self.assertFalse(parent.exists())
+            self.assertIn("progress-directory removed", self.output.getvalue())
+            self.assertIn("progress-coverage incomplete", self.output.getvalue())
+
     def test_failed_cleanup(self) -> None:
         self.timeout("no-write")
         with patch.object(Path, "rename", side_effect=OSError("private")):
