@@ -5,7 +5,7 @@ import socket
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, mock_open, patch
 
 import client
 
@@ -46,7 +46,7 @@ class Trial(unittest.TestCase):
 
     def test_starts(self) -> None:
         self.assertEqual(probe.probe(self.h, self.v, SPEC, FIRST), b"written\n")
-        self.chown.assert_called_once_with(unittest.mock.ANY, 1000, 1000)
+        self.chown.assert_called_once_with(ANY, 1000, 1000)
         for spec, boot in ((SPEC, FIRST), (SPEC.replace(b"1", b"3", 1), SECOND)):
             with self.assertRaises(ValueError):
                 probe.probe(self.h, self.v, spec, boot)
@@ -101,7 +101,7 @@ class Trial(unittest.TestCase):
         ):
             with patch(
                 "builtins.open",
-                unittest.mock.mock_open(read_data=rows.replace(old, new)),
+                mock_open(read_data=rows.replace(old, new)),
             ):
                 if not old:
                     probe.mounts(1, 2, 5, 3, 4)
