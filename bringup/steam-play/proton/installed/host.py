@@ -17,7 +17,15 @@ from typing import ClassVar
 from uuid import UUID
 
 import early
-from evidence import RETURNS, STAGE_LABELS, STAGE_PATTERN, receipts, stage_fields
+from evidence import (
+    RETURNS,
+    STAGE_LABELS,
+    STAGE_PATTERN,
+    VERIFY_LABELS,
+    VERIFY_PATTERN,
+    receipts,
+    stage_fields,
+)
 
 # sources.export generates this diagnostic module only in the fixture's deps.
 import installed_client as client  # ty: ignore[import-not-found]
@@ -145,11 +153,31 @@ def serial(
                     marks.append("requested")
 
 
+def verifier_detail(value: str) -> str:
+    """Decode only schema-checked fields; never print a damaged serial row."""
+    if " " not in value:
+        return value
+    collection, start, end, term, kill = value.split()
+    paired = start.isdigit() and end.isdigit()
+    if ("N" in (term, kill) and (not paired or collection != "C")) or (
+        paired and int(end) < int(start)
+    ):
+        return "ambiguous"
+    elapsed = str(int(end) - int(start)) if paired else "?"
+    state = "complete" if collection == "C" else "truncated"
+    return (
+        f"{state} start-ms {VERIFY_LABELS.get(start, start)} "
+        f"return-ms {VERIFY_LABELS.get(end, end)} elapsed-ms {VERIFY_LABELS.get(elapsed, elapsed)} "
+        f"TERM {VERIFY_LABELS[term]} KILL {VERIFY_LABELS[kill]}"
+    )
+
+
 class Details:
     """Keep only unique, complete diagnostics. These never qualify the run."""
 
     schema: ClassVar[dict[bytes, bytes]] = {
         b"stages": STAGE_PATTERN,
+        b"verifier": VERIFY_PATTERN,
         b"samples": rb"[MDU?]{18}",
         b"wine": rb"(?:zero|nonzero|unknown) (?:zero|nonzero|unknown)",
         b"steamvr": rb"active|failed|inactive|unknown",
@@ -171,6 +199,13 @@ class Details:
             if prefix not in line:
                 continue
             value = b"unknown"
+            if key == b"verifier":
+                if key in self.values:
+                    value = b"ambiguous"
+                elif not line.endswith(b"\n"):
+                    value = b"truncated"
+                else:
+                    value = b"malformed"
             if key not in self.values and len(line) <= 80 and line.endswith(b"\n"):
                 match = re.fullmatch(prefix + rb" (" + pattern + rb")\r?\n", line)
                 if match:
@@ -179,6 +214,10 @@ class Details:
 
     def report(self) -> None:
         for key in self.schema:
+            if key == b"verifier":
+                value = self.values.get(key, b"unknown").decode()
+                print("detail verifier", verifier_detail(value), flush=True)
+                continue
             if key == b"stages":
                 tokens = self.values.get(key, b"").decode().split()
                 if len(tokens) != len(RETURNS):

@@ -196,6 +196,23 @@ no result was observed. Malformed, duplicate or conflicting records are
 `invalid`. A damaged or repeated serial summary invalidates the whole set.
 These diagnostics do not change application, observer or shell status.
 
+`detail verifier` reports whether collection was complete or truncated,
+the launcher's guest monotonic `VERIFY-START` and `VERIFY-RETURN` in
+milliseconds, and their difference. This interval includes subprocess
+startup and reaping. Compare it only within the guest. The observer
+emits the summary before checking presentation receipts.
+
+`TERM` and `KILL` each report `attempted` for a unique, complete GNU
+`timeout` send diagnostic naming exactly `pressure-vessel/bin/pv-verify`
+in the verifier interval (C locale, ASCII single quotes). This records
+an attempted send. It cannot establish timer expiry, delivery, sender
+identity or why the command returned. `absent` requires complete collection
+and both ordered timestamps; it describes the captured text only.
+Missing evidence is `unknown`, incomplete output is `truncated`, invalid
+syntax is `malformed` and duplicate or conflicting evidence is `ambiguous`.
+An observed attempt can survive a later truncation. No command output
+or raw diagnostic crosses the serial link.
+
 The host reports `detail samples` in phase order (A then B), three attempts
 per phase, each in window, pixmap, full-composition order. `M` means pixel
 match, `D` mismatch, `U` unavailable and `?` missing or ambiguous. Pixel

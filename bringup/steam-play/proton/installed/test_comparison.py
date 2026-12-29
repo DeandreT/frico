@@ -454,8 +454,33 @@ class Comparison(unittest.TestCase):
                 f"{phase * 2}.0 {reader} {receipt}" for reader in ("runtime", "seat")
             )
             rows.append(f"{phase * 2 + 1}.0 ack {ack}")
-        process = Mock(returncode=23)
-        process.communicate.return_value = ("\n".join(rows).encode(), None)
+        output = self.failed_observation("\n".join(rows).encode(), 23)
+        self.assertNotIn("PRIVATE_CANARY", output)
+        self.assertIn("SWAP_ADAPTER llvmpipe", output)
+        console = output.encode().splitlines(keepends=True) + [b"SWAP_RESULT 23\n"]
+        with (
+            patch.object(host.shutil, "which", return_value=os.devnull),
+            patch.object(host.sp, "Popen") as launch,
+            patch.object(host.release, "monitor", return_value=True),
+            redirect_stdout(io.StringIO()) as summary,
+        ):
+            vm = launch.return_value.__enter__.return_value
+            vm.stdout = console
+            vm.wait.return_value = 0
+            errors, adapters = host.boot(uuid4())
+        self.assertIn("observer", errors)
+        self.assertEqual(adapters, ["llvmpipe"])
+        self.assertIn("detail samples MDU????????D??????", summary.getvalue())
+        self.assertIn("detail wine zero nonzero", summary.getvalue())
+        self.assertIn("detail steamvr failed", summary.getvalue())
+        self.assertIn("detail stop passed", summary.getvalue())
+        self.assertIn("stage APPLICATION-DRAIN-RETURN 0\n", summary.getvalue())
+        self.assertIn("stage APPLICATION-RETURN unknown\n", summary.getvalue())
+        self.check_detached_eligibility(errors, adapters)
+
+    def failed_observation(self, merged: bytes, rc: int) -> str:
+        process = Mock(returncode=rc)
+        process.communicate.return_value = (merged, None)
         launch = Mock(return_value=process)
         with (
             patch.object(observer, "HOME", self.tmp),
@@ -488,41 +513,18 @@ class Comparison(unittest.TestCase):
             redirect_stdout(io.StringIO()) as output,
         ):
             (self.tmp / ".swap730").touch()
-            self.assertEqual(observer.run(), 23)
+            self.assertEqual(observer.run(), rc)
             process.communicate.assert_called_once_with(timeout=1800)
             stop.assert_called_once_with("/cg", (5, "6"))
-            self.assertIn("APP_EXIT 23", output.getvalue())
+            self.assertIn(f"APP_EXIT {rc}", output.getvalue())
             result = host.Outcome()
             for row in output.getvalue().encode().splitlines():
                 result.read(row)
-            result.read(b"SWAP_RESULT 23")
+            result.read(f"SWAP_RESULT {rc}\n".encode())
             self.assertFalse(result.invalid)
-            self.assertEqual(result.combined, 23)
+            self.assertEqual(result.combined, rc)
             self.assertFalse(result.passed())
-        self.assertNotIn("PRIVATE_CANARY", output.getvalue())
-        self.assertIn("SWAP_ADAPTER llvmpipe", output.getvalue())
-        console = output.getvalue().encode().splitlines(keepends=True) + [
-            b"SWAP_RESULT 23\n"
-        ]
-        with (
-            patch.object(host.shutil, "which", return_value=os.devnull),
-            patch.object(host.sp, "Popen") as launch,
-            patch.object(host.release, "monitor", return_value=True),
-            redirect_stdout(io.StringIO()) as summary,
-        ):
-            vm = launch.return_value.__enter__.return_value
-            vm.stdout = console
-            vm.wait.return_value = 0
-            errors, adapters = host.boot(uuid4())
-        self.assertIn("observer", errors)
-        self.assertEqual(adapters, ["llvmpipe"])
-        self.assertIn("detail samples MDU????????D??????", summary.getvalue())
-        self.assertIn("detail wine zero nonzero", summary.getvalue())
-        self.assertIn("detail steamvr failed", summary.getvalue())
-        self.assertIn("detail stop passed", summary.getvalue())
-        self.assertIn("stage APPLICATION-DRAIN-RETURN 0\n", summary.getvalue())
-        self.assertIn("stage APPLICATION-RETURN unknown\n", summary.getvalue())
-        self.check_detached_eligibility(errors, adapters)
+        return output.getvalue()
 
     def check_detached_eligibility(
         self, errors: list[str], adapters: list[str]
@@ -626,6 +628,135 @@ class Comparison(unittest.TestCase):
             self.assertEqual(fields["APP-RETURN"], "124")
             self.assertEqual(fields["APPLICATION-RETURN"], "unknown")
 
+    def verifier_report(self, *records: bytes) -> str:
+        details = host.Details()
+        for row in records:
+            details.read(row)
+        with redirect_stdout(io.StringIO()) as report:
+            details.report()
+        return report.getvalue()
+
+    def test_verifier_processes(self) -> None:
+        # Run the pinned launch function in a child so its events and GNU
+        # timeout's own stderr really share the observer's pipe.
+        command = "pressure-vessel/bin/pv-verify"
+        program = f"""
+from pathlib import Path
+import seat_swap
+rc = seat_swap.launch(
+    ["timeout", "--verbose", "-k", "0.2", "0.5", "{command}"],
+    ["true"], ["false"], Path.cwd())
+seat_swap.event("APP-RETURN", rc)
+raise SystemExit(rc)
+"""
+        for script, code, attempts in (
+            ("exit 0", "0", "N N"),
+            ("exit 124", "124", "N N"),
+            ("exec sleep 5", "124", "Y N"),
+            ("trap '' TERM\nexec sleep 5", "-9", "Y Y"),
+        ):
+            with self.subTest(script=script):
+                home = Path(tempfile.mkdtemp(dir=self.tmp))
+                tool = home / "SteamLinuxRuntime_4-arm64" / command
+                tool.parent.mkdir(parents=True)
+                tool.write_text("#!/bin/sh\n" + script + "\n")
+                tool.chmod(0o700)
+                process = sp.run(
+                    [sys.executable, "-Buc", program],
+                    cwd=home,
+                    check=False,
+                    env={
+                        "PATH": "/usr/bin",
+                        "LC_ALL": "C",
+                        "PYTHONPATH": str(Path(seat_swap.__file__).parent),
+                    },
+                    stdout=sp.PIPE,
+                    stderr=sp.STDOUT,
+                    timeout=8,
+                )
+                text = process.stdout.decode()
+                self.assertIn(f"VERIFY-RETURN {code}\n", text)
+                summary = evidence.verifier_summary(text, False)
+                self.assertRegex(summary, rf"^C \d+ \d+ {attempts}$")
+                if attempts == "Y N":
+                    self.assertEqual(process.returncode, 124)
+                    console = self.failed_observation(
+                        process.stdout, process.returncode
+                    )
+                    self.assertNotIn("SWAP_ADAPTER", console)
+                    self.assertLess(
+                        console.index("SWAP_DETAIL verifier"),
+                        console.index("observer-failure"),
+                    )
+                    report = self.verifier_report(
+                        *console.encode().splitlines(keepends=True)
+                    )
+                    self.assertIn("stage VERIFY-RETURN 124", report)
+                    self.assertIn("stage ENTRY-RETURN skipped", report)
+                    self.assertIn("stage SEAT-RETURN skipped", report)
+                    self.assertIn("TERM attempted KILL absent", report)
+                    self.assertIn("detail stop passed", report)
+
+    def test_verifier_records(self) -> None:
+        start = "1.2 VERIFY-START\n"
+        end = "91.201 VERIFY-RETURN 124\n"
+        term = (
+            "timeout: sending signal TERM to command 'pressure-vessel/bin/pv-verify'\n"
+        )
+        kill = term.replace("TERM", "KILL")
+        for text, summary in (
+            ("", "C ? ? ? ?"),
+            (end, "C ? 91201 ? ?"),
+            (start, "C 1200 ? ? ?"),
+            (start + term + end, "C 1200 91201 Y N"),
+            (start + term + end.rstrip(), "T 1200 ~ Y ~"),
+            (start + term.rstrip(), "T 1200 ~ ~ ~"),
+            (start + term + term + end, "C 1200 91201 * N"),
+            (start + term + kill * 2 + end, "C 1200 91201 Y *"),
+            (start + term + end + end.replace("124", "0"), "C 1200 * * *"),
+            (end + start, "C * 91201 * *"),
+            (start + kill + term + end, "C 1200 91201 * *"),
+            (start + end + term, "C 1200 91201 * *"),
+            (start * 2 + end, "C * 91201 * *"),
+            (start + end * 2, "C 1200 * * *"),
+            (start + end.replace("91.", "0."), "C 1200 * * *"),
+            (start + end.replace("124", "999"), "C 1200 ! ? ?"),
+            (start.replace("1.2", "9" * 5000 + ".0") + end, "C ! 91201 ? ?"),
+            (
+                start + term.replace("'\n", "' PRIVATE_CANARY\n") + end,
+                "C 1200 91201 ! N",
+            ),
+            (start + term.replace("TERM", "PRIVATE_CANARY") + end, "C 1200 91201 ! !"),
+            (start + term.replace("verify", "verify-other") + end, "C 1200 91201 N N"),
+            (
+                start
+                + term.replace("pressure-vessel/bin/pv-verify", "./_v2-entry-point")
+                + end,
+                "C 1200 91201 N N",
+            ),
+        ):
+            self.assertEqual(evidence.verifier_summary(text, False), summary)
+        self.assertEqual(evidence.verifier_summary(start + term, True), "T 1200 ~ Y ~")
+        self.assertEqual(
+            evidence.verifier_summary(start + end, True), "T 1200 91201 ~ ~"
+        )
+        record = b"SWAP_DETAIL verifier C 1200 91201 Y N\r\n"
+        self.assertIn(
+            "start-ms 1200 return-ms 91201 elapsed-ms 90001",
+            self.verifier_report(record),
+        )
+        for records, label in (
+            ((), "unknown"),
+            ((record, record), "ambiguous"),
+            ((record.replace(b"C ", b"T "),), "ambiguous"),
+            ((record.replace(b"91201", b"0"),), "ambiguous"),
+            ((record.rstrip(),), "truncated"),
+            ((record.replace(b"1200", b"PRIVATE_CANARY"),), "malformed"),
+        ):
+            report = self.verifier_report(*records)
+            self.assertIn("detail verifier " + label, report)
+            self.assertNotIn("PRIVATE_CANARY", report)
+
     def test_partial_stages(self) -> None:
         text = (
             "1.0 APPLICATION-RETURN 124\n2.0 APPLICATION-DRAIN-RETURN 0\n"
@@ -711,6 +842,7 @@ class Comparison(unittest.TestCase):
                 report.getvalue().splitlines(),
                 [
                     *(f"stage {key} unknown" for key in evidence.RETURNS),
+                    "detail verifier unknown",
                     "detail samples unknown",
                     "detail wine zero unknown",
                     "detail steamvr failed",
