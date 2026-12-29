@@ -78,11 +78,22 @@ def prepare(out: Path) -> None:
         .decode()
         .splitlines()
     ):
-        if name.startswith("frame_"):
+        if name.startswith("frame_") or name == "ctrack_direct.cpp":
             data = subprocess.check_output(
                 ["git", "-C", repo, "show", BASE + ":xr/driver/tests/" + name]
             )
             (out / name).write_bytes(data)
+    # The caller owns ../src. Keep both quoted includes inside this fixture.
+    lifecycle = "frico_openvr_lifecycle.cpp"
+    (out / lifecycle).write_bytes(
+        subprocess.check_output(
+            ["git", "-C", repo, "show", BASE + ":xr/driver/src/" + lifecycle]
+        )
+    )
+    adapt(
+        out / "frame_elapsed_provider.cpp",
+        [(f'#include "../src/{lifecycle}"', f'#include "{lifecycle}"')],
+    )
     for path in HERE.glob("frame_runner*"):
         shutil.copyfile(path, out / path.name)
     subprocess.run(
