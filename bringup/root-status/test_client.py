@@ -45,6 +45,7 @@ def exercise_pty(trial: bool) -> None:
     with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
         assert client.status(0, 3) == "degraded"
     limits = client.xcpu(0)
+    assert limits is not None and limits["selection"] == "single"
     assert limits["reported_us"] == 1234000
     assert limits["cpu_seconds"] == {"soft": "unlimited", "hard": "unlimited"}
     assert limits["rt_us"] == {"soft": 1100000, "hard": 200000}
@@ -454,7 +455,9 @@ class ClientTests(unittest.TestCase):
                 ) as received,
             ):
                 if read < 8:
-                    self.assertEqual(client.xcpu(host.fileno())["selection"], "none")
+                    limits = client.xcpu(host.fileno())
+                    assert limits is not None
+                    self.assertEqual(limits["selection"], "none")
                 else:
                     with self.assertRaises(TimeoutError):
                         client.xcpu(host.fileno())
@@ -468,7 +471,7 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(received.call_count, int(ready < 8))
 
     def test_xcpu(self) -> None:
-        def read(payload: str) -> dict | None:
+        def read(payload: str) -> client.XcpuSummary | client.XcpuSingle | None:
             with patch.object(client, "_query", return_value=payload) as query:
                 result = client.xcpu(7)
                 query.assert_called_once_with(7, 8, False, b"XCPU", strict=True)
@@ -485,9 +488,18 @@ class ClientTests(unittest.TestCase):
                 "selection": "ambiguous",
             },
         )
-        self.assertEqual(read("1 0")["selection"], "ambiguous")
-        self.assertIsNone(read("1 1 unknown absent unusable")["reported_us"])
-        self.assertEqual(read("1 1 0 ambiguous 0/unlimited")["rt_us"]["soft"], 0)
+        ambiguous = read("1 0")
+        assert ambiguous is not None
+        self.assertEqual(ambiguous["selection"], "ambiguous")
+        unknown = read("1 1 unknown absent unusable")
+        assert unknown is not None and unknown["selection"] == "single"
+        self.assertIsNone(unknown["reported_us"])
+        self.assertEqual(unknown["cpu_seconds"], "absent")
+        self.assertEqual(unknown["rt_us"], "unusable")
+        limits = read("1 1 0 ambiguous 0/unlimited")
+        assert limits is not None and limits["selection"] == "single"
+        self.assertEqual(limits["cpu_seconds"], "ambiguous")
+        self.assertEqual(limits["rt_us"], {"soft": 0, "hard": "unlimited"})
         for bad in (
             "9 9",
             "2 3",

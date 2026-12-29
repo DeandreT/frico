@@ -993,7 +993,30 @@ def aborts(fd: int) -> dict[str, int] | None:
     return dict(zip(names, counts, strict=True))
 
 
-def xcpu(fd: int) -> dict | None:
+class XcpuCounts(TypedDict):
+    coverage: Literal["capped", "tail"]
+    candidates: int
+    verified: int
+    unverified: int
+
+
+class XcpuSummary(XcpuCounts):
+    selection: Literal["none", "ambiguous"]
+
+
+XcpuLimit = (
+    dict[str, int | Literal["unlimited"]] | Literal["absent", "unusable", "ambiguous"]
+)
+
+
+class XcpuSingle(XcpuCounts):
+    selection: Literal["single"]
+    reported_us: int | None
+    cpu_seconds: XcpuLimit
+    rt_us: XcpuLimit
+
+
+def xcpu(fd: int) -> XcpuSummary | XcpuSingle | None:
     """One bounded current-boot tail. Only a single verified candidate has details."""
     data = _query(fd, 8, False, b"XCPU", strict=True)
     if data == "unavailable":
@@ -1005,7 +1028,7 @@ def xcpu(fd: int) -> dict | None:
             raise ValueError(invalid)
         return int(s)
 
-    def pair(s: str) -> dict | str:
+    def pair(s: str) -> XcpuLimit:
         if s in ("absent", "unusable", "ambiguous"):
             return s
         values = s.split("/")
@@ -1023,23 +1046,21 @@ def xcpu(fd: int) -> dict | None:
     verified = number(fields[1], total)
     if (total == verified == 1) != (len(fields) == 5):
         raise ValueError(invalid)
-    result = {
+    counts: XcpuCounts = {
         "coverage": "capped" if total == 8 else "tail",
         "candidates": total,
         "verified": verified,
         "unverified": total - verified,
-        "selection": "none" if total == 0 else "ambiguous",
     }
-    if len(fields) == 5:
-        result.update(
-            selection="single",
-            reported_us=None
-            if fields[2] == "unknown"
-            else number(fields[2], 2**64 - 1),
-            cpu_seconds=pair(fields[3]),
-            rt_us=pair(fields[4]),
-        )
-    return result
+    if len(fields) == 2:
+        return {**counts, "selection": "none" if total == 0 else "ambiguous"}
+    return {
+        **counts,
+        "selection": "single",
+        "reported_us": None if fields[2] == "unknown" else number(fields[2], 2**64 - 1),
+        "cpu_seconds": pair(fields[3]),
+        "rt_us": pair(fields[4]),
+    }
 
 
 def platform(fd: int) -> dict[str, Any]:
