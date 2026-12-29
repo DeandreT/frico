@@ -193,6 +193,11 @@ class Sample:
 Streams = list[list[Sample]]
 
 
+def settled_window(period: int) -> tuple[int, int]:
+    lo, hi = (150, 330) if period % 18 in (12, 13, 14) else (300, 470)
+    return (period * 500 + lo) * MS, (period * 500 + hi) * MS
+
+
 @dataclass(frozen=True)
 class Entry:
     returned: int
@@ -235,9 +240,13 @@ def raw_samples(
             require(
                 hmd[2:] == (1, 1, 200) and all(map(math.isfinite, transform)), "HMD"
             )
-            phase = (entry - origin) // (500 * MS) % 18
-            offset = (entry - origin) % (500 * MS)
-            settled = 300 * MS <= offset and offset + returned - entry < 470 * MS
+            period, offset = divmod(entry - origin, 500 * MS)
+            phase = period % 18
+            left, right = settled_window(period)
+            # Check every counted bracket and retain the post-release identity check.
+            settled = left <= entry - origin <= returned - origin < right or (
+                300 * MS <= offset and offset + returned - entry < 470 * MS
+            )
             lock = ids is None and phase == 1 and settled
             slots: list[int | None] = [None, None]
             states: list[tuple[int, ...]] = []
@@ -427,8 +436,7 @@ def summarize(ev: Evidence, poses: Streams, actions: Streams) -> None:
         cycle, phase = divmod(period, 18)
         for hand in range(2):
             samples = [r for r in actions[hand] if r.period == period]
-            lo, hi = (150, 330) if phase in (12, 13, 14) else (300, 470)
-            left, right = (period * 500 + lo) * MS, (period * 500 + hi) * MS
+            left, right = settled_window(period)
             settled = [r.state for r in samples if left <= r.begin <= r.end < right]
             tracking = [
                 r.state for r in poses[hand] if left <= r.begin <= r.end < right

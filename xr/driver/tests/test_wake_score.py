@@ -79,6 +79,38 @@ def rejected(root: Path) -> str:
 
 
 class WakeTests(unittest.TestCase):
+    def test_short_pulse_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            generate(root)
+            path = root / "hands.txt"
+            rows = path.read_text().splitlines()
+            for cycle in (0, 1):
+                lost = "4294967295 2" if cycle == 0 else "1 4294967295"
+                for phase in (12, 13, 14):
+                    # Only one query changes roles. The locked poses stay valid.
+                    for offset, roles in ((201, lost), (201, "2 1"), (401, lost)):
+                        with self.subTest(
+                            cycle=cycle, phase=phase, offset=offset, roles=roles
+                        ):
+                            index = 1 + (18 * cycle + phase) * 25 + offset // 20
+                            edited = rows.copy()
+                            edited[index] = rows[index].replace(
+                                " 1 2 |", f" {roles} |", 1
+                            )
+                            path.write_text("\n".join(edited) + "\n")
+                            text = rejected(root)
+                            self.assertIn("raw unqualified 899 {'identity': 1}", text)
+                            self.assertIn("pair unqualified 899", text)
+                            self.assertIn("digital observed 1800", text)
+                            self.assertIn("transport observed 3750", text)
+                            count = 8 if offset == 201 else 9
+                            self.assertIn(
+                                f"WAKE {cycle} {wake.PHASES[phase]} {cycle + 1} raw "
+                                f"{{(1, 1, 200): {count}}}",
+                                text,
+                            )
+
     def test_independent_streams(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
