@@ -83,8 +83,16 @@ class SteamXR(unittest.TestCase):
             )
         )
 
-    def check(self, issue: str, **kwargs: str) -> None:
-        report = xr.inspect(self.base, [self.upper], config_home="/empty", **kwargs)
+    def check(
+        self, issue: str, *, runtime_json: str = "", config_dirs: str = ""
+    ) -> None:
+        report = xr.inspect(
+            self.base,
+            [self.upper],
+            config_home="/empty",
+            runtime_json=runtime_json,
+            config_dirs=config_dirs,
+        )
         self.assertEqual(report["issue"], issue, report)
         self.assertEqual(report["passed"], issue == "none")
         self.assertEqual(report["runtime_initialized"], "not_checked")
