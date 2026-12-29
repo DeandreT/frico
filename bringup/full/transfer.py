@@ -510,6 +510,11 @@ def main(argv: list[str] | None = None) -> int:
         help="read Sharp panel history once after other normal probes",
     )
     parser.add_argument(
+        "--sharp-order",
+        action="store_true",
+        help="with --sharp-panel, distinguish timestamp failures on matched peers",
+    )
+    parser.add_argument(
         "--tracking",
         action="store_true",
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
@@ -598,6 +603,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--aborts requires the matching client")
     if args.platform and (not args.steamvr or not hasattr(client, "platform")):
         parser.error("--platform requires --steamvr and the matching client")
+    if args.sharp_order and (
+        not args.sharp_panel or not callable(getattr(client, "panel_order", None))
+    ):
+        parser.error("--sharp-order requires --sharp-panel and the matching client")
     if args.sharp_panel and not hasattr(client, "panel"):
         parser.error("--sharp-panel needs the matching root-status/client.py")
     if strict and not (
@@ -1133,7 +1142,9 @@ def main(argv: list[str] | None = None) -> int:
                     observe_hands(fd)
                 if args.sharp_panel:
                     stage = "sharp-panel"
-                    panel = client.panel(fd)
+                    panel = (
+                        client.panel_order(fd) if args.sharp_order else client.panel(fd)
+                    )
                     print(stage, json.dumps(panel), flush=True)
                     if panel["journal"] == "unavailable":
                         unavailable(stage, "Sharp panel journal unavailable")

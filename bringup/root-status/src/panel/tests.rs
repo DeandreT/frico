@@ -18,6 +18,51 @@ fn parse(text: &str) -> Option<String> {
 }
 
 #[test]
+fn order_boundaries_and_precedence() {
+    let row = |message, source: u64, receipt: u64| {
+        record(message)
+            .replace("TIMESTAMP=120\n", &format!("TIMESTAMP={source}\n"))
+            .replace(
+                "__MONOTONIC_TIMESTAMP=150\n",
+                &format!("__MONOTONIC_TIMESTAMP={receipt}\n"),
+            )
+    };
+    let first = row(PREP, 120, 150);
+    let check = |text: String, reason| {
+        assert_eq!(history(text.as_bytes(), BOOT, 200), Err(reason));
+    };
+    for (source, receipt, reason) in [
+        (119, 150, "source-regression"),
+        (120, 149, "receipt-regression"),
+        (151, 150, "source-ahead"),
+        (200, 201, "receipt-future"),
+        (119, 118, "source-regression"),
+        (150, 149, "receipt-regression"),
+        (202, 201, "source-ahead"),
+    ] {
+        check(first.clone() + &row(WAKE, source, receipt), reason);
+    }
+    check(row(WAKE, 151, 150) + &row(PREP, 119, 149), "source-ahead");
+    check(
+        first.replace("_SOURCE_MONOTONIC_TIMESTAMP=120\n", ""),
+        "stamp",
+    );
+    check(first.replace("__MONOTONIC_TIMESTAMP=150\n", ""), "stamp");
+    check(
+        first.replace("BOOTTIME_TIMESTAMP=120", "BOOTTIME_TIMESTAMP=121"),
+        "boottime",
+    );
+    let interleaved = first.replace("_SOURCE_BOOTTIME_TIMESTAMP=120\n", "")
+        + &row(WAKE, 150, 150)
+        + &row("DSC configuration matches the panels' parameter set", 1, 1)
+        + &row(PREP, 200, 200);
+    assert_eq!(
+        parse(&interleaved).unwrap(),
+        "tail 200/200/read ? ? 150/150/read"
+    );
+}
+
+#[test]
 fn distinct_callbacks_and_partial_readback() {
     let prep = record(PREP);
     let failed = record("panel 1 power mode 0x00 (-110)");
@@ -90,7 +135,7 @@ fn bounded_dsi_sample_survives_query_failure_and_ambiguity() {
     fs::write(drm.join("card3-DSI-1/enabled"), "disabled\n").unwrap();
     let probe = |data, bounds: [u64; 2]| {
         let mut times = bounds.into_iter();
-        sample(&drm, Some(BOOT), data, false, || times.next())
+        sample(&drm, Some(BOOT), data, Detail::Legacy, || times.next())
     };
     let row = record(PREP);
     let data = Ok(row.as_bytes());
@@ -98,6 +143,18 @@ fn bounded_dsi_sample_survives_query_failure_and_ambiguity() {
     assert_eq!(probe(data, [200, 204]), "200 204 0 tail 120/150/read ? ? ?");
     assert_eq!(probe(data, [204, 200]), "? ? 0 unavailable ? ? ? ?");
     fs::write(drm.join("card3-DSI-1/enabled"), "enabled\n").unwrap();
+    let bad = row.clone() + &record(WAKE).replace("120", "151");
+    for (mode, suffix) in [
+        (Detail::Legacy, ""),
+        (Detail::Reason, " order"),
+        (Detail::Order, " source-ahead"),
+    ] {
+        let mut bounds = [200, 203].into_iter();
+        assert_eq!(
+            sample(&drm, Some(BOOT), Ok(bad.as_bytes()), mode, || bounds.next()),
+            format!("200 203 1 unavailable ? ? ? ?{suffix}")
+        );
+    }
     for (input, reason) in [
         (Err("query"), "query"),
         (Ok(b"invalid".as_slice()), "export"),
@@ -122,16 +179,16 @@ fn bounded_dsi_sample_survives_query_failure_and_ambiguity() {
         ),
     ] {
         assert_eq!(
-            sample(&drm, Some(BOOT), input, true, || Some(200)),
+            sample(&drm, Some(BOOT), input, Detail::Reason, || Some(200)),
             format!("200 200 1 unavailable ? ? ? ? {reason}")
         );
     }
     assert_eq!(
-        sample(&drm, None, Err("boot"), true, || Some(200)),
+        sample(&drm, None, Err("boot"), Detail::Reason, || Some(200)),
         "200 200 1 unavailable ? ? ? ? boot"
     );
     assert_eq!(
-        sample(&drm, Some(BOOT), data, true, || None),
+        sample(&drm, Some(BOOT), data, Detail::Reason, || None),
         "? ? 1 unavailable ? ? ? ? clock"
     );
     fs::create_dir(drm.join("card3-DSI-2")).unwrap();

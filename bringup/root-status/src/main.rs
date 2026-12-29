@@ -210,7 +210,7 @@ fn serve(
     mut stock2: impl FnMut() -> String,
     #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
     mut stock: impl FnMut() -> String,
-    panel: fn(bool) -> String,
+    panel: fn(panel::Detail) -> String,
     platform: fn() -> String,
     aborts: fn() -> String,
     xcpu: fn() -> String,
@@ -219,7 +219,8 @@ fn serve(
 ) -> io::Result<Reboot> {
     raw(&tty)?;
     let mut pending = None;
-    let mut panel_detail = None;
+    let mut panel_order: Option<String> = None;
+    let mut panel_detail: Option<(String, panel::Detail)> = None;
     let mut line = Vec::with_capacity(64);
     let mut buf = [0; 256];
     loop {
@@ -235,7 +236,8 @@ fn serve(
                 }
                 continue;
             }
-            let detail_id = panel_detail.take();
+            let order_id = panel_order.take();
+            let detail = panel_detail.take();
             if line == b"FRICO_UFS_V1" || line == b"FRICO_UFS_V2" {
                 pending = None;
                 export(&mut tty, line == b"FRICO_UFS_V2")?;
@@ -285,18 +287,30 @@ fn serve(
                         pending = None;
                         writeln!(tty, "FRICO_PLATFORM_V1 {id} {}", platform())?;
                     }
-                    // No reply or query. Only the immediately following PANEL
-                    // with the same ID can receive a failure reason.
+                    // Each prefix applies only to the next line with the same ID.
+                    "FRICO_OS_PANEL_ORDER" => {
+                        pending = None;
+                        panel_order = Some(id.to_owned());
+                    }
                     "FRICO_OS_PANEL_REASON" => {
                         pending = None;
-                        panel_detail = Some(id.to_owned());
+                        let mode = if order_id.as_deref() == Some(id) {
+                            panel::Detail::Order
+                        } else {
+                            panel::Detail::Reason
+                        };
+                        panel_detail = Some((id.to_owned(), mode));
                     }
                     "FRICO_OS_PANEL" => {
                         pending = None;
                         writeln!(
                             tty,
                             "FRICO_PANEL_V1 {id} {}",
-                            panel(detail_id.as_deref() == Some(id))
+                            panel(
+                                detail
+                                    .filter(|(key, _)| key == id)
+                                    .map_or(panel::Detail::Legacy, |(_, mode)| mode)
+                            )
                         )?;
                     }
                     #[cfg(all(feature = "tracking2", not(feature = "display-test")))]

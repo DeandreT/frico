@@ -321,6 +321,12 @@ sample even if the journal is `unavailable`. `empty` means the query returned
 no records and succeeds. Neither result establishes illumination or scanout.
 Do not combine with `--direct` or `--feed-only`.
 
+Add `--sharp-order` alongside `--sharp-panel` to distinguish the four
+timestamp checks on matched peers. Older responders keep their usual
+reason or omit it. An unavailable history still fails the observation;
+`--return-on-unavailable --reboot-bootloader` still requires a fresh
+challenge and exits 1 after return.
+
 With a matching [abort counts responder](../root-status/README.md#compositor-abort-callers-matched-images-only),
 `--aborts` requests anonymous counts once after other probes, before capture
 or return. It adds no login samples and excludes `--direct` and `--feed-only`.
