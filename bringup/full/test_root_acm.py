@@ -208,11 +208,15 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_final_volume_after_all_windows(self) -> None:
         self.schedule(True)
 
-    def schedule(self, volume: bool) -> None:
+    def test_startup2_and_final_volume_share_schedule(self) -> None:
+        self.schedule(volume=True, paired=True)
+
+    def schedule(self, volume: bool, paired: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         args = self.command(
             "--display",
             "--startup",
+            *(["--startup2"] if paired else []),
             "--early-platform",
             "--login-samples",
             "11",
@@ -257,7 +261,8 @@ class EarlyPlatformTests(RootAcmFixture):
                 for slot in range(1 if sample == 11 else 6):
                     if (sample, slot) == (9, 3):
                         continue  # Slow second classification consumed this slot.
-                    token = self.token(b"STARTUP")
+                    kind = b"STARTUP2" if paired else b"STARTUP"
+                    token = self.token(kind)
                     self.assertEqual(now[0], start + (23 if sample == 11 else slot * 5))
                     head = b"1-7-245852" if sample > 1 else b"0"
                     tail = b"0"
@@ -268,12 +273,15 @@ class EarlyPlatformTests(RootAcmFixture):
                     if sample == 11:
                         tail = b"1-7-500000"
                     self.reply(
-                        b"FRICO_STARTUP_V1 "
+                        b"FRICO_"
+                        + kind
+                        + b"_V1 "
                         + token
                         + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? "
                         + head
                         + b" "
                         + tail
+                        + (b" late" if paired and slot else b" 0/0" if paired else b"")
                     )
                     if slot == 0:
                         if sample == 2:
@@ -328,6 +336,19 @@ class EarlyPlatformTests(RootAcmFixture):
         self.assertEqual(second["timing"], "unavailable")
         self.assertEqual(skipped["marker_ms"], [500000])
         self.assertEqual(sum(s.startswith("startup ") for s in lines), 60)
+        for line in lines:
+            if line.startswith("startup "):
+                _, number, data = line.split(" ", 2)
+                report = json.loads(data)
+                if paired:
+                    self.assertEqual(
+                        report["named_shm"],
+                        {"status": "ok", "count": 0, "blocks_512": 0}
+                        if number.endswith(".0")
+                        else {"status": "late"},
+                    )
+                else:
+                    self.assertNotIn("named_shm", report)
         self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
         self.assertEqual(
             sum(s.startswith("volume-metadata ") for s in lines), int(volume)

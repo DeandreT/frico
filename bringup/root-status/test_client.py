@@ -66,6 +66,10 @@ def exercise_pty(trial: bool) -> None:
     assert display["signatures"] == ["main_abrt", "x11_io_abort"]
     assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
     assert display["station_socket"] is True and display["worn"] is False
+    # Disabled requests must produce no reply ahead of the strict V1 reply.
+    for kind in ("STARTUP2", "VOLUME"):
+        if os.environ[f"FRICO_TEST_{kind}"] == "0":
+            os.write(0, f"FRICO_OS_{kind} {client.secrets.token_hex(8)}\n".encode())
     early = client.startup(0)
     assert early["steam_core"] == [{"pid": 89, "signal": 11, "reported_ms": 120}]
     assert early["journal_first"] == [
