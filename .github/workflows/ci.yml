@@ -43,7 +43,7 @@ jobs:
       - name: Prepare host Rust dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mold libbz2-dev
+          sudo apt-get install -y --no-install-recommends mold libbz2-dev mkbootimg
           rustup toolchain install nightly --profile minimal
           cargo +nightly fetch --locked --manifest-path rust/Cargo.toml
           cargo +nightly fetch --locked --manifest-path bringup/init/Cargo.toml

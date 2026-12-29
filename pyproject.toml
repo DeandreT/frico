@@ -47,6 +47,8 @@ src = ["src", "steamframe/src", "system/gamescope/src", "system/src", "tools"]
 "bringup/kernel/**/*.py" = "py312"
 "bringup/steam-play/native-wsi/displayless.py" = "py311"
 "bringup/steam-play/native-wsi/seat.py" = "py311"
+"bringup/steam-play/proton/installed/placement.py" = "py311"
+"bringup/steam-play/proton/installed/test_comparison.py" = "py311"
 "bringup/steam-play/proton/test_seat_composition.py" = "py311"
 "bringup/steam-repair/check.py" = "py311"
 "bringup/steam-repair/stage.py" = "py311"
@@ -151,6 +153,10 @@ roots = ["bringup/init"]
 include = ["bringup/kernel/**/*.py"]
 roots = ["bringup/kernel", "board", "system/src", "src"]
 
+[tool.frico.python-quality.groups.bringup-radios]
+include = ["bringup/radios/**/*.py"]
+roots = ["bringup/radios/fixture/caller"]
+
 [tool.frico.python-quality.groups.bringup-root-status]
 include = ["bringup/root-status/**/*.py"]
 roots = ["bringup/root-status", "bringup/full"]
@@ -164,8 +170,28 @@ include = ["bringup/volume-route/**/*.py"]
 roots = ["bringup/volume-route"]
 
 [tool.frico.python-quality.groups.bringup-proton]
-include = ["bringup/steam-play/proton/**/*.py"]
+include = ["bringup/steam-play/proton/*.py"]
 roots = ["bringup/steam-play/proton", "bringup/full"]
+
+[tool.frico.python-quality.groups.bringup-proton-installed]
+include = ["bringup/steam-play/proton/installed/**/*.py"]
+roots = [
+    "bringup/steam-play/proton/installed",
+    "bringup/steam-play/proton",
+    "bringup/full",
+    "bringup/full/release-fixture/usr/lib/frico",
+    "bringup/steam-repair",
+    "bringup/root-status",
+    "xr/session",
+    "vm",
+    "native/src",
+    "system/src",
+    "board",
+    "target/src",
+    "steamframe/src",
+    "src",
+    ".",
+]
 
 [tool.frico.python-quality.groups.bringup-seat-keys]
 include = ["bringup/seat-keys/**/*.py"]
