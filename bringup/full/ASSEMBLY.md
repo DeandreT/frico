@@ -5,6 +5,10 @@ shell at the repository root. Use a fresh private `WORK` and absolute input
 paths. Keep the stages, generated media and logs local. With existing verified
 stages, set their variables directly and skip their creation commands.
 
+For local controller pairing and motorized IPD on a new build, add the
+[PICO Controls user layer](../controllers/controls/README.md) to `common`
+after defining the shared arguments. Keep the controller rules in place.
+
 ## Base and driver
 
 - `ROOT` defaults to the original Steam Frame Btrfs filesystem. `FRAME_ROOT` is the
