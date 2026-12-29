@@ -6,7 +6,9 @@ Frico is an independent, MIT-licensed experimental project building an open-sour
 
 [Earlier RAM boots](docs/pico4-stock-restore.md#graphical-login-from-ram) reached graphical login with dark lenses or detected the panel with DSI disabled and repeated crashes. [Retail Fastboot](https://github.com/DeandreT/frico/issues/7) previously refused RAM boot and a diagnostic write.
 
-Frico's [temporary installer](bringup/install/README.md) and [boot restoration tool](bringup/install/RESTORE.md) have been tested on virtual disks only. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Restoring `boot` alone cannot recover them or guarantee Android startup. Writing `recovery` replaces the rescue software.
+**Temporary startup can use persistent internal storage.** [Physical trials](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642) reused Linux state on `userdata` across temporary launches. This does not establish normal Frico boot or stock recovery. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Writing `recovery` replaces the rescue software.
+
+If stock `boot` remains installed and `userdata` is staged for Linux, changed or uncertain, **do not select START, reboot or force a restart**. Android may reformat it. Keep any Fastboot connection and [assess recovery for the installed boot](bringup/README.md#installation-and-recovery). After a permanent Frico installation, restoring saved Android data requires keeping Frico `boot` in place until the original `userdata` is restored and verified. Restoring `boot` alone cannot recover data or guarantee Android startup or decryption.
 
 What works on a Linux host today vs. what remains unverified:
 
@@ -14,7 +16,7 @@ What works on a Linux host today vs. what remains unverified:
 - **Offline staging & device tree:** Reproduces the community kernel device tree offline, builds a clean SteamOS XR filesystem and optional Gamescope/Xwayland layer, and assembles non-flashable native board bundles.
 - **Simulated XR checks:** Renders stereo projection frames on a simulated headset via Monado and Mesa Lavapipe (emulation only), and checks PICO 4 OpenXR controller bindings in isolated ARM64 Monado simulation (real PICO 4 bindings are accepted but remain inactive in simulation; opt-in Windows Mixed Reality control is simulated only).
 - **[Frame and Steam compatibility](bringup/README.md#frame-and-steam):** Guest tests exercise Linux and Windows software outside the Steam client. Steam-managed gameplay remains unverified.
-- **Hardware limits:** Tracking felt laggy during setup. Hand tracking and controller operation remain unknown. [#688](https://github.com/DeandreT/frico/issues/688) tracks display and session stability.
+- **Hardware limits:** Tracking felt laggy during the earlier RAM setup but [not during a later internal-storage trial](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642). [Controller connections observed while unworn](https://github.com/DeandreT/frico/issues/688#issuecomment-8190455175) do not establish controller tracking or rendering. Stable tracking and hand tracking remain unverified.
 
 ## Quickstart
 

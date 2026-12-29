@@ -1,6 +1,6 @@
 # PICO 4 bring-up
 
-On a standard consumer PICO 4 with an engineering bootloader, [early RAM boots](../docs/pico4-stock-restore.md#graphical-login-from-ram) failed to show a picture. A later [streamed Frame boot showed Steam setup](../docs/pico4-stock-restore.md#visible-steam-setup-from-ram) with the SteamVR CV files excluded. The cause remains open. A separate [flashed diagnostic](../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1. Persistent installation and exact stock rollback remain unverified.
+On a standard consumer PICO 4 with an engineering bootloader, [early RAM boots](../docs/pico4-stock-restore.md#graphical-login-from-ram) failed to show a picture. A later [streamed Frame boot showed Steam setup](../docs/pico4-stock-restore.md#visible-steam-setup-from-ram) with the SteamVR CV files excluded. The cause remains open. A separate [flashed diagnostic](../docs/pico4-stock-restore.md#flashed-diagnostic-and-android-return) reached Linux PID 1. [Temporary launches reused persistent internal storage](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642). This establishes neither normal Frico boot nor exact stock rollback.
 
 Use temporary boot only where the loader supports and authorizes it. The [boot and recovery guide](../docs/pico4-stock-restore.md#choose-a-test) distinguishes transfer from startup and explains what changes if you write a partition.
 
@@ -22,8 +22,15 @@ Frico publishes the tools and overlays. Supply the Frame root, proprietary runti
 
 - **System root:** Compare the [temporary streamed root](full/README.md) with [storage-backed Frame](full/STORAGE.md) for persistent `/home` and `/var`.
 - **Display comparison:** Follow [Phoenix assembly](full/ASSEMBLY.md), [verified CV exclusion](full/CV.md) and [stream transfer](full/README.md#transfer) for the graphical RAM profile. The [isolated display control](full/README.md#isolated-display-control) replaces graphical login with a test pattern. Keep both separate from the [installed profile](full/ASSEMBLY.md#profile-selection).
-- **Installation and recovery:** See the [temporary installer](install/README.md) for the destructive `userdata` replacement and [boot-only restore](install/RESTORE.md) for the original captured `boot` partition.
 - **Compatibility:** See [Steam Linux Runtime 4](steam-play/STEAMRT4.md), [Windows probes under ARM64 Proton](steam-play/proton/README.md) and [Proton on persistent Frame storage](steam-play/proton/PERSISTENCE.md). These checks run outside the Steam client and do not establish Steam-managed gameplay.
+
+## Installation and recovery
+
+The [temporary installer](install/README.md) replaces `userdata` and `boot` in separate operations. Staging Linux destroys Android data even if stock `boot` stays in place. A [temporary trial](full/INSTALLED-TRIAL.md) can reuse that storage. Preserve Linux files separately before recovery. Each guide requires its own authorization, original backups and verified evidence. Stop and preserve the evidence if the state is uncertain.
+
+- **Stock `boot`:** If `userdata` is staged for Linux, changed, partially restored or uncertain, **do not select START, reboot or force a restart**. Android may reformat it. Keep any Fastboot connection. For a used guarded trial, check [stock-boot userdata recovery](ufs/STOCK-RECOVERY.md) for eligibility.
+- **Installed Frico `boot`:** To recover saved Android data after a completed guarded installation, keep the paired Frico `boot` in place. Follow [paired RAM recovery](ufs/PAIRED-RECOVERY.md) to restore and verify all original `userdata` before considering the separate return to Android `boot`.
+- **Boot alone:** The [boot-only restore](install/RESTORE.md) has separate prerequisites. It leaves Linux `userdata` in place and breaks the pairing needed for data recovery. No boot or partition check guarantees Android startup, decryption or recovery of apps and files.
 
 ## Offline checks
 
