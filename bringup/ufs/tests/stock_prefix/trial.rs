@@ -7,6 +7,7 @@ pub(super) struct Checkpoints {
     spec: [u8; 32],
     original: [u8; 32],
     links: [u8; 6],
+    fresh: [u8; 32],
     prefixes: [[u8; 32]; 2],
     selected: usize,
 }
@@ -32,6 +33,7 @@ impl Checkpoints {
             spec: hash(&fs::read(dir.join("media/state.spec"))?),
             original: hash(&fs::read(dir.join("preserved/userdata.img"))?),
             links: LINKS,
+            fresh: hash(&fresh),
             prefixes: [hash(&one), hash(&two)],
             selected: if matches!(case, "used-one" | "expired") {
                 0
@@ -58,6 +60,17 @@ impl Checkpoints {
     pub(super) fn matches(&self, current: &[u8], original: &[u8]) -> bool {
         let p = PREFIX as usize;
         hash(&current[..p]) == self.prefixes[self.selected] && current[p..] == original[p..]
+    }
+
+    pub(super) fn source(&self, fresh: bool) -> (&'static str, [u8; 32]) {
+        if fresh {
+            ("media/state.ext4", self.fresh)
+        } else {
+            (
+                ["trial-one", "trial-two"][self.selected],
+                self.prefixes[self.selected],
+            )
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 """Known trial snapshots only, inside the generated stock socket test."""
 
 from argparse import Namespace
+from collections.abc import Callable
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -73,21 +74,27 @@ def prepare(
         and stock_measure.matches(fields, trial.snapshot, prefix, SAVED, prefix)
     ):
         raise ValueError("not the selected trial")
+    return prefix_transfer(geometry, evidence, trial.original, prefix, unchanged)
+
+
+def prefix_transfer(
+    geometry: bytes,
+    evidence: bytes,
+    original: bytes,
+    prefix: int,
+    unchanged: Callable[[], None],
+) -> stock_return.Prepared:
     table = installer.HEADER.pack(
         stock_return.PURPOSE, 0, prefix, installer.sha(geometry), bytes(16)
     )
     with SAVED.open("rb") as source:
         table += b"".join(digest for digest, _ in stock_return.chunks(source, prefix))
     unchanged()
-    return stock_return.Prepared(
-        table, evidence, trial.original, prefix, SAVED, unchanged
-    )
+    return stock_return.Prepared(table, evidence, original, prefix, SAVED, unchanged)
 
 
-def run(case: str) -> None:
-    fixture.setup()
-    p.CURRENT.unlink()
-    args = Namespace(
+def inputs() -> Namespace:
+    return Namespace(
         root=p.FRAME,
         installer=fixture.STAGE,
         images=p.IMAGES,
@@ -99,6 +106,12 @@ def run(case: str) -> None:
         state_spec_sha256=p.pin(p.MEDIA / "state.spec"),
         manifest_sha256=p.pin(p.SAVED / "manifest.json"),
     )
+
+
+def run(case: str) -> None:
+    fixture.setup()
+    p.CURRENT.unlink()
+    args = inputs()
     geometry, context, prefix, unchanged = stock_measure.reference(args)
     assert prefix == p.PREFIX
     shutil.copyfile(SAVED, "original")
