@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Host-only checks for a disposable installed seat. Never emit argv or headers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import ctypes as c
 from dataclasses import dataclass
 import os
@@ -16,8 +16,10 @@ from uuid import UUID
 class Console:
     """First host receipt per category. A quiet interval is not a guest clock."""
 
-    def __init__(self, elapsed: Callable[[], float]) -> None:
+    def __init__(self, elapsed: Callable[[], float], *, ingress: bool = False) -> None:
         self.elapsed = elapsed
+        self.ingress: tuple[int, int] | None = (0, 0) if ingress else None
+        self.progress: tuple[str, ...] = ()
         self.first: dict[str, float] = {}
         self.last_line: float | None = None
         self.end = "pending"
@@ -44,6 +46,35 @@ class Console:
         ):
             self.first.setdefault(match[1].decode("ascii") + "-failed", stamp)
 
+    def _chunks(self, stream: BinaryIO) -> Iterator[bytes]:
+        if self.ingress is None:
+            yield from iter(lambda: stream.readline(4097), b"")
+            return
+        # Observe even an unterminated short write while the pipe is open.
+        # Keep the same readline(4097) boundaries for the existing scanner.
+        read = getattr(stream, "read1", stream.read)
+        pending = b""
+        while True:
+            try:
+                data = read(4096)
+            except (OSError, ValueError):
+                if pending:
+                    yield pending  # Still scan the discarded tail for failures.
+                raise
+            if not data:
+                break
+            self.ingress = (self.ingress[0] + len(data), self.ingress[1])
+            pending += data
+            while pending:
+                end = pending.find(b"\n", 0, 4097) + 1
+                if not end and len(pending) < 4097:
+                    break
+                size = end or 4097
+                yield pending[:size]
+                pending = pending[size:]
+        if pending:
+            yield pending
+
     def read(
         self,
         stream: BinaryIO,
@@ -57,11 +88,7 @@ class Console:
         tail = b""
         draining = False
         try:
-            while True:
-                line = stream.readline(4097)
-                if not line:
-                    self.end = "partial" if draining else "eof"
-                    return
+            for line in self._chunks(stream):
                 stamp = self.elapsed()
                 window = tail + line
                 for text, tag in list(pending.items()):
@@ -81,12 +108,15 @@ class Console:
                     draining = True
                     continue
                 self.last_line = stamp
+                if self.ingress is not None:
+                    self.ingress = (self.ingress[0], self.ingress[1] + 1)
                 row = line[:-1].removesuffix(b"\r")
                 self._observe(row, stamp)
                 try:
                     consume(line)
                 except Exception:  # noqa: BLE001 - never export a parser exception or its input
                     self.first.setdefault("handler-error", stamp)
+            self.end = "partial" if draining else "eof"
         except (OSError, ValueError):
             self.end = "read-error"
         finally:
@@ -103,6 +133,10 @@ class Console:
                 self.ended,
                 flush=True,
             )
+            if self.ingress is not None:
+                print("serial-end", self.ended, "bytes/lines", self.ingress, flush=True)
+            for row in self.progress:
+                print(row, flush=True)
         except (OSError, ValueError):
             return
 
