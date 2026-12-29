@@ -650,6 +650,55 @@ controller LED stream, digital gain and IMU offset. Neither these categories
 nor synchronization errors establish darkness, texture, pose age or
 motion-to-photon latency.
 
+## Stock tracking
+
+The optional `stock-tracking` feature adds `FRICO_OS_STOCK <id>` only to
+normal builds. It clears the reboot challenge. Select `--tracking
+--stock-tracking` on the [transfer](../full/README.md) to replace the usual
+tracking request within its original 4.5-second slot. The observer neither
+activates the [stock trial](https://github.com/DeandreT/frico/blob/5b5b57be/bringup/full/stock-join.md)
+nor reads the journal.
+
+`FRICO_STOCK_V1 <id>` returns `unavailable` on clock failure, otherwise:
+
+```text
+sample_ms cdsp_unit listener daemon cdsp feed generation camera imu poses pose_age confidence heartbeat
+```
+
+The first three states come from one system-manager query (1.5 seconds,
+0.2-second kill grace, 4 KiB) for `pico4-cdsp`, `pico4-cdsprpcd` and
+`pico4-slamd`. The CDSP oneshot can remain completed after a failure of
+the DSP itself. `cdsp` separately samples the remoteproc named `cdsp`.
+Unit state, remoteproc state and feed are sequential observations.
+An active listener or daemon cannot establish DSP execution.
+
+The driver and daemon share the [public PCO4FED7 layout](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-slamd/pico4_slam_feed.h)
+(overpressure contributors, BSL-1.0). The responder pins the fixed
+`/dev/shm/pico4-slam` file, checks regular root:video 0660 tmpfs metadata,
+exact size, magic and version 1, then uses positioned reads. It reads only
+the first 48 bytes and the latest published timestamp and confidence.
+It rechecks the first 40 bytes across the read (up to three attempts)
+and verifies the path still names the same file. The heartbeat is advisory:
+the [daemon](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-slamd/pico4-slamd.c#L769-L775)
+updates it even while waiting. `recent` means less than one second old.
+Short reads or persistent churn yield unknown evidence. There is no atomic
+snapshot across producers.
+
+Generation zero means waiting. The first nonzero generation, a changed
+generation, replacement or a counter regression establishes a baseline.
+Across comparable observations, `advancing` means the publication count
+increased; `stationary` means it did not. Camera counts represent complete
+scene sets. Progress cannot establish consumption or continuity.
+Pose slots lack generation tags. Only a later publication with a positive
+sample timestamp after the baseline and no later than the observation
+qualifies for age and confidence. No published result in a comparable
+interval gives `absent`; retained or ambiguous results give `unknown`.
+The [driver threshold](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_slam.c#L1710-L1732)
+is **positive confidence and age strictly below 200 ms**. The two fields
+are independent. Age uses device `CLOCK_MONOTONIC` nanoseconds before
+rounding the observation time to milliseconds. Neither stale output nor
+zero confidence proves a held position, lighting condition or latency.
+
 ## SteamVR startup evidence on a dark display
 
 On a new image with this responder, use `client.steamvr(fd)` or
