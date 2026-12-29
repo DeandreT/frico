@@ -27,6 +27,7 @@ class Evidence:
     spec: str
     final: str
     links: bytes
+    stock_suffix: bool = False
 
 
 def stamp(path: Path) -> tuple[int, int, int, int]:
@@ -118,6 +119,8 @@ def prepare(
         manifest_sha256=pins.manifest,
         geometry_sha256=pins.geometry,
     )
+    if not isinstance(pins.stock_suffix, bool):
+        raise TypeError("expected boolean stock suffix mode")
     plan = restore_plan(
         images,
         pins.installed,
@@ -125,6 +128,7 @@ def prepare(
         pins.final,
         state_spec_sha256=pins.spec,
         root=frame,
+        stock_suffix=pins.stock_suffix,
     )
     if not plan.startswith(b"FRICOR02"):
         raise ValueError("expected guarded installation")
