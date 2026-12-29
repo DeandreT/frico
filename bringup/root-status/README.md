@@ -331,7 +331,9 @@ Failure, denial or timeout gives unknown for the affected read. Success
 does not establish graphical session permissions or pairing capability.
 These sequential checks can race state changes. They do not establish
 firmware health, radio traffic or accessory operation. The probe never
-lists peers, reads pairing stores, scans, or changes adapter state.
+lists peers, reads pairing stores, scans, or requests a settings change.
+During rfkill registration, reading `soft` can complete synchronization
+that the kernel already queued (Phoenix 7.2-15, `net/rfkill/core.c:750–759`).
 
 ## Battery and fan snapshot
 
