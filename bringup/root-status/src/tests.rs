@@ -83,6 +83,17 @@ fn session(trial: bool) {
             .to_string(),
         )
         .env(
+            "FRICO_TEST_PSI2",
+            if cfg!(all(
+                feature = "interface-progress",
+                not(feature = "display-test")
+            )) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
             "FRICO_TEST_PSI",
             if cfg!(all(feature = "psi", not(feature = "display-test"))) {
                 "1"
@@ -118,6 +129,8 @@ fn session(trial: bool) {
     assert_eq!(&stream, b"bytes");
     guest.write_all(b"FRICO_ROOT_VERIFIED\n").unwrap();
     let queries = std::cell::Cell::new(0);
+    #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+    let mut interface_queries = 0;
     let mut graphics_queries = 0;
     let mut dxvk_queries = 0;
     let result = serve(
@@ -138,6 +151,11 @@ fn session(trial: bool) {
         || "42 discharging -15 40 5120 001".into(),
         #[cfg(all(feature = "psi", not(feature = "display-test")))]
         psi::tests::fixture,
+        #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+        || {
+            interface_queries += 1;
+            "111 121 0 0 1 2 100 10 0 0 1 0".into()
+        },
         |tty, paced| {
             tty.write_all(if paced {
                 b"FRICO_UFS_NO\n"
@@ -220,6 +238,8 @@ fn session(trial: bool) {
         }
     );
     assert!(queries.get() >= 3);
+    #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+    assert_eq!(interface_queries, usize::from(trial));
 }
 
 #[test]

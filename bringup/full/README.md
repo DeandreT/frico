@@ -250,6 +250,10 @@ Partial coverage retains usable evidence. Any unavailable window requires
 `--return-on-unavailable` to continue and leaves an incomplete result.
 A malformed reply, timeout or disconnect stops transfer before return.
 
+For [passive interface progress](../root-status/psi.md#optional-interface-progress)
+on a matching temporary kit, `--interface-progress` replaces the existing
+`--psi` query without changing the startup schedule.
+
 For [per-hand optical evidence](../root-status/README.md#controller-tracking-detail),
 add `--tracking-detail` to either of the following modes with the matching
 `tracking-detail` build. This changes only the request in the tracking slot.

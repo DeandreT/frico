@@ -9,6 +9,45 @@ if TYPE_CHECKING:
     from client import Tracking
 
 
+INTERFACE_TOTALS = (
+    "carrier_changes",
+    "rx_bytes",
+    "tx_bytes",
+    "rx_errors",
+    "tx_errors",
+    "rx_dropped",
+    "tx_dropped",
+)
+
+
+def interface_sample(data: str) -> dict[str, int] | None:
+    if data == "unavailable":
+        return None
+    start, end, shift, replaced, carrier, *counts = data.split(" ")
+    unsigned = [start, end, *counts]
+    if (
+        len(counts) != len(INTERFACE_TOTALS)
+        or not all(re.fullmatch(r"0|[1-9][0-9]{0,19}", w) for w in unsigned)
+        or not re.fullmatch(r"0|-?[1-9][0-9]{0,19}", shift)
+        or replaced not in ("0", "1")
+        or carrier not in ("0", "1", "?")
+        or max(map(int, unsigned)) >= 2**64
+        or abs(int(shift)) >= 2**64
+        or int(end) < int(start)
+    ):
+        raise ValueError("invalid interface snapshot")
+    row = dict(zip(INTERFACE_TOTALS, map(int, counts), strict=True))
+    row.update(
+        start_us=int(start),
+        end_us=int(end),
+        shift_us=int(shift),
+        replaced=int(replaced),
+    )
+    if carrier != "?":
+        row["carrier"] = int(carrier)
+    return row
+
+
 _DISPLAY_MARKERS = [
     "main_abrt",
     "main_segv",

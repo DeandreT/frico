@@ -86,6 +86,7 @@ def _query(
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
     absolute_reply = kind in (
         b"PSI",
+        b"PSI2",
         b"TRACKING2",
         b"TRACKING3",
         b"STOCK",
@@ -282,7 +283,21 @@ PSI_TOTALS = ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")
 
 
 def psi(fd: int) -> dict[str, int] | None:
-    data = _query(fd, PSI_SECONDS, False, b"PSI", strict=True)
+    return _pressure(_query(fd, PSI_SECONDS, False, b"PSI", strict=True))
+
+
+def psi2(fd: int) -> tuple[dict[str, int] | None, dict[str, int] | None]:
+    _require_observations()
+    data = _query(fd, PSI_SECONDS, False, b"PSI2", strict=True)
+    pressure, interface = data.split(" / ")
+    totals = _pressure(pressure)
+    sample = observations.interface_sample(interface)
+    if totals and sample and sample["start_us"] < totals["end_us"]:
+        raise ValueError("overlapping PSI2 samples")
+    return totals, sample
+
+
+def _pressure(data: str) -> dict[str, int] | None:
     if data == "unavailable":
         return None
     words = data.split(" ")

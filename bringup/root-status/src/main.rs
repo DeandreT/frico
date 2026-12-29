@@ -11,6 +11,8 @@ mod persistence;
 mod platform;
 mod power;
 mod probes;
+#[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+mod progress;
 #[cfg(all(feature = "psi", not(feature = "display-test")))]
 mod psi;
 mod startup;
@@ -180,6 +182,8 @@ fn serve(
     login: fn() -> String,
     power: fn() -> String,
     #[cfg(all(feature = "psi", not(feature = "display-test")))] pressure: fn() -> String,
+    #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+    mut interface: impl FnMut() -> String,
     export: fn(&mut File, bool) -> io::Result<()>,
     controller: fn(&str) -> String,
     graphics: fn() -> String,
@@ -354,6 +358,12 @@ fn serve(
                         pending = None;
                         writeln!(tty, "FRICO_PSI_V1 {id} {}", pressure())?;
                     }
+                    #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+                    "FRICO_OS_PSI2" => {
+                        pending = None;
+                        let totals = pressure();
+                        writeln!(tty, "FRICO_PSI2_V1 {id} {totals} / {}", interface())?;
+                    }
                     "FRICO_OS_POWER" => {
                         pending = None;
                         writeln!(tty, "FRICO_POWER_V1 {id} {}", power())?;
@@ -440,6 +450,8 @@ fn main() -> io::Result<()> {
         power::snapshot,
         #[cfg(all(feature = "psi", not(feature = "display-test")))]
         psi::snapshot,
+        #[cfg(all(feature = "interface-progress", not(feature = "display-test")))]
+        progress::sampler(),
         export_ufs,
         station,
         turnip::snapshot,
