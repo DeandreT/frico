@@ -11,8 +11,10 @@ from time import monotonic as clock
 from time import sleep
 
 from evidence import (
+    Progress,
     Stable,
     accepted,
+    gate_summary,
     outcomes,
     receipts,
     reported,
@@ -33,6 +35,14 @@ log = base.log
 
 
 Identity = tuple[int, str]
+
+
+def detail(key: str, value: str) -> None:
+    """Loss of a diagnostic must not skip a check or interrupt shutdown."""
+    try:
+        print("SWAP_DETAIL", key, value, flush=True)
+    except OSError:
+        pass
 
 
 def unit(name: str) -> dict[str, str]:
@@ -133,6 +143,8 @@ def startup(
                 and (deadline is None or clock() <= deadline),
                 "startup bound",
             )
+            if name == "steam":
+                detail("startup420", "within" if elapsed <= 420 else "over")
             return u, entered
         sleep(min(5, max(0, end - clock())))
     raise TimeoutError(name)
@@ -365,16 +377,22 @@ def run() -> int:
     app_rc = None
     observer = 1
     group, helper = "", None
+    progress = Progress()
+    validation = "skipped"
     try:
         state_refs.main()
+        progress.step = "placement"
         require((HOME / ".swap730").is_file(), "placement")
+        progress.step = "readiness"
         session, game, main, helper, group, before = ready()
+        progress.step = "environment"
         env = base.command(*USER, "systemctl", "--user", "show-environment")
         (socket,) = re.findall(
             r"^GAMESCOPE_WAYLAND_DISPLAY=[a-zA-Z0-9_.-]+$", env, re.MULTILINE
         )
         for key in ("ENABLE_GAMESCOPE_WSI", "DISABLE_GAMESCOPE_WSI"):
             log("manager", key, re.findall(rf"^{key}=([01])$", env, re.MULTILINE))
+        progress.step = "launch"
         GUEST_MARKER.touch(exist_ok=False)
         app = sp.Popen(
             [*USER, "DISPLAY=:1", socket, "bash", str(HOME / "seat_swap.sh")],
@@ -382,10 +400,12 @@ def run() -> int:
             stderr=sp.STDOUT,
             start_new_session=True,
         )
+        progress.step = "collect"
         try:
             output, expired = collect(app)
         finally:
             app_rc = app.returncode
+        progress.step = "parse"
         log("invocation-timeout", expired)
         text = output.decode(errors="replace")
         print("SWAP_DETAIL verifier", verifier_summary(text, expired), flush=True)
@@ -409,6 +429,7 @@ def run() -> int:
                     state = value[-2]
                 log("renderer-setting", key, state)
         wine = wine_exits(lines)
+        detail("gates", gate_summary(expired, app_rc, result, wine))
         print(
             "SWAP_DETAIL wine",
             *(
@@ -417,30 +438,40 @@ def run() -> int:
             ),
             flush=True,
         )
+        progress.step = "post-state"
         state_refs.main()
+        progress.step = "foreground"
         base.owner(session)
+        progress.step = "graphics"
         graphics(game)
-        require(
-            before
-            == seat_identity.snapshot(
-                game,
-                main[0],
-                Path("/proc"),
-                base.BIN / "steam",
-                Path("/usr/bin/gamescope"),
-            ),
-            "seat changed",
+        progress.step = "snapshot"
+        after = seat_identity.snapshot(
+            game,
+            main[0],
+            Path("/proc"),
+            base.BIN / "steam",
+            Path("/usr/bin/gamescope"),
         )
+        progress.step = "identity"
+        require(before == after, "seat changed")
+        progress.step = "helper"
         base.verify_helper(helper, main, group)
-        adapter = reported(text)
-        receipts(HOME / "compat/pfx/drive_c", adapter)
+        adapter = reported(text, progress)
+        detail("agreement", adapter)
+        validation = "failed"
+        receipts(HOME / "compat/pfx/drive_c", adapter, progress)
+        validation = "passed"
         print("SWAP_ADAPTER", adapter, flush=True)
+        progress.step = "invocation-timeout" if expired else "acceptance"
         require(not expired and accepted(app_rc, result, wine), "application evidence")
+        progress.step = "passed"
         observer = 0
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - report only class and line before cleanup
         assert exc.__traceback__ is not None
         log("observer-failure", type(exc).__name__, exc.__traceback__.tb_lineno)
     finally:
+        detail("primary", progress.step)
+        detail("validation", validation)
         try:
             vr = unit("steamvr")
             state = vr["ActiveState"]
@@ -458,6 +489,9 @@ def run() -> int:
             )
         except Exception:  # noqa: BLE001 - still attempt service shutdown
             observer = 1
+            detail("vrquery", "failed")
+        else:
+            detail("vrquery", "passed")
         try:
             stop(group, helper)
         except Exception as exc:  # noqa: BLE001 - preserve primary status and redact details

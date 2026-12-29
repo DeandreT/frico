@@ -407,6 +407,29 @@ class Comparison(unittest.TestCase):
         )
         success = evidence.outcomes("\n".join(lines))
         self.assertTrue(evidence.accepted(0, success, wine))
+        self.assertEqual(
+            evidence.gate_summary(False, 0, success, wine), "1" * len(evidence.GATES)
+        )
+        for index, key in enumerate(evidence.GATES):
+            changed = success.copy()
+            exits = wine.copy()
+            rc = 1 if key == "application-zero" else 0
+            expired = key == "within-invocation"
+            if key in evidence.RETURNS:
+                changed[key] = None
+            elif key in evidence.MARKERS:
+                changed[key] = False
+            elif key == "renderer-pair":
+                changed["renderer"] = False
+            elif key == "no-timeout-message":
+                changed["timeout"] = True
+            elif key in ("steam-zero", "swap12-zero"):
+                exits[key.split("-")[0]] = None
+            with self.subTest(key=key):
+                bits = evidence.gate_summary(expired, rc, changed, exits)
+                self.assertEqual(bits.count("0"), 1)
+                self.assertEqual(bits[index], "0")
+                self.assertFalse(not expired and evidence.accepted(rc, changed, exits))
         for stage in evidence.RETURNS:
             self.assertFalse(evidence.accepted(0, {**success, stage: 17}, wine))
         self.assertFalse(evidence.accepted(0, success, {**wine, "swap12": False}))
@@ -454,7 +477,7 @@ class Comparison(unittest.TestCase):
                 f"{phase * 2}.0 {reader} {receipt}" for reader in ("runtime", "seat")
             )
             rows.append(f"{phase * 2 + 1}.0 ack {ack}")
-        output = self.failed_observation("\n".join(rows).encode(), 23)
+        output = self.observation("\n".join(rows).encode(), 23)
         self.assertNotIn("PRIVATE_CANARY", output)
         self.assertIn("SWAP_ADAPTER llvmpipe", output)
         console = output.encode().splitlines(keepends=True) + [b"SWAP_RESULT 23\n"]
@@ -478,14 +501,27 @@ class Comparison(unittest.TestCase):
         self.assertIn("stage APPLICATION-RETURN unknown\n", summary.getvalue())
         self.check_detached_eligibility(errors, adapters)
 
-    def failed_observation(self, merged: bytes, rc: int) -> str:
+    def observation(
+        self,
+        merged: bytes,
+        rc: int,
+        *,
+        success: bool = False,
+        failure: str = "",
+        cleanup: bool = False,
+        expired: bool = False,
+    ) -> str:
         process = Mock(returncode=rc)
         process.communicate.return_value = (merged, None)
         launch = Mock(return_value=process)
+        error = RuntimeError("PRIVATE_CANARY")
+        combined = rc or int(not success)
+        marker = self.tmp / "guest"
+        marker.unlink(missing_ok=True)
         with (
             patch.object(observer, "HOME", self.tmp),
-            patch.object(observer, "GUEST_MARKER", self.tmp / "guest"),
-            patch.object(observer.state_refs, "main"),
+            patch.object(observer, "GUEST_MARKER", marker),
+            patch.object(observer.state_refs, "main") as refs,
             patch.object(
                 observer,
                 "ready",
@@ -495,10 +531,11 @@ class Comparison(unittest.TestCase):
                 observer.base, "command", return_value="GAMESCOPE_WAYLAND_DISPLAY=test"
             ),
             patch.object(observer.sp, "Popen", launch),
-            patch.object(observer.base, "owner"),
-            patch.object(observer, "graphics"),
-            patch.object(seat_identity, "snapshot", return_value="same"),
-            patch.object(observer.base, "verify_helper"),
+            patch.object(observer.os, "killpg"),
+            patch.object(observer.base, "owner") as owner,
+            patch.object(observer, "graphics") as graphics,
+            patch.object(seat_identity, "snapshot", return_value="same") as snapshot,
+            patch.object(observer.base, "verify_helper") as helper,
             patch.object(
                 observer,
                 "unit",
@@ -508,23 +545,212 @@ class Comparison(unittest.TestCase):
                     "ExecMainStatus": "1",
                     "NRestarts": "0",
                 },
-            ),
+            ) as vr,
             patch.object(observer, "stop") as stop,
             redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()),
         ):
+            if failure == "post-state":
+                refs.side_effect = [None, error]
+            elif failure == "identity":
+                snapshot.return_value = "other"
+            elif failure:
+                {
+                    "foreground": owner,
+                    "graphics": graphics,
+                    "snapshot": snapshot,
+                    "helper": helper,
+                }[failure].side_effect = error
+            if cleanup:
+                vr.side_effect = stop.side_effect = error
+            if expired:
+                process.communicate.side_effect = sp.TimeoutExpired(
+                    "fixture", 1800, output=merged
+                )
             (self.tmp / ".swap730").touch()
-            self.assertEqual(observer.run(), rc)
+            self.assertEqual(observer.run(), combined)
             process.communicate.assert_called_once_with(timeout=1800)
             stop.assert_called_once_with("/cg", (5, "6"))
             self.assertIn(f"APP_EXIT {rc}", output.getvalue())
             result = host.Outcome()
             for row in output.getvalue().encode().splitlines():
                 result.read(row)
-            result.read(f"SWAP_RESULT {rc}\n".encode())
+            result.read(f"SWAP_RESULT {combined}\n".encode())
             self.assertFalse(result.invalid)
-            self.assertEqual(result.combined, rc)
-            self.assertFalse(result.passed())
+            self.assertEqual(result.combined, combined)
+            self.assertEqual(result.passed(), success)
+            self.assertNotIn("PRIVATE_CANARY", output.getvalue())
         return output.getvalue()
+
+    def complete_exchange(self) -> str:
+        """Use the frozen readers and event writer against generated phase files."""
+        drive = self.tmp / "compat/pfx/drive_c"
+        drive.mkdir(parents=True)
+        run = seat_swap.begin_exchange(drive)
+        rows = [
+            "0.1 VERIFY-START",
+            "1.0 VERIFY-RETURN 0",
+            "1.1 BOOTSTRAP-RETURN 0",
+            "1.2 BOOTSTRAP-DRAIN-RETURN 0",
+            "BOOTSTRAP-DRAINED",
+        ]
+        previous: dict[str, bytes] = {}
+        with (
+            redirect_stderr(io.StringIO()) as events,
+            patch.object(time, "monotonic", side_effect=[2.0, 2.1, 3.0, 4.0, 4.1, 5.0]),
+        ):
+            for phase, (name, ack) in enumerate(seat_swap.STAGES):
+                present = f"PRESENT fence={phase + 1} wrong=0 adapter=llvmpipe run="
+                (drive / (name + ".present")).write_bytes(
+                    present.encode() + run + b"\n"
+                )
+                for reader in ("runtime", "seat"):
+                    previous[reader] = seat_swap.check_present(
+                        drive, phase, run, previous.get(reader), reader
+                    )
+                print("PACKAGED-VKD3D-PROTON", file=events)
+                for surface in ("window", "pixmap", "full"):
+                    print(
+                        f"{phase * 2 + 2}.5 {name} 0 {surface} b'42' match True changed {120000 if phase else -1} duplicate False",
+                        file=events,
+                    )
+                (drive / ack).touch()
+                seat_swap.event("ack", ack)
+        rows.extend(events.getvalue().splitlines())
+        rows.extend(
+            [
+                "5.1 SEAT-PIXELS-PASS",
+                "5.2 SWAP12-CHILD-EXITED",
+                "5.3 WRAPPER-EXIT 0",
+                "5.4 APPLICATION-RETURN 0",
+                "5.5 APPLICATION-DRAIN-RETURN 0",
+                "D3D12-DRAINED",
+                "0040:trace:loaddll: Loaded C:\\steam.exe",
+                "0040:trace:process: exit_code 0, process_exiting 1",
+                "0050:trace:loaddll: Loaded C:\\swap12.exe",
+                "0050:trace:process: exit_code 0, process_exiting 1",
+                "5.6 INNER-RETURN 0",
+                "5.7 ENTRY-RETURN 0",
+                "5.8 SEAT-RETURN 0",
+                "5.9 INNER-COMPLETED True",
+                "6.0 APP-RETURN 0",
+            ]
+        )
+        return "\n".join(rows) + "\n"
+
+    def test_primary_and_cleanup(self) -> None:
+        text = self.complete_exchange().encode()
+        for failure in (
+            "",
+            "post-state",
+            "foreground",
+            "graphics",
+            "snapshot",
+            "identity",
+            "helper",
+        ):
+            with self.subTest(failure=failure):
+                console = self.observation(
+                    text, 0, success=not failure, failure=failure, cleanup=bool(failure)
+                )
+                report = self.verifier_report(
+                    *console.encode().splitlines(keepends=True)
+                )
+                self.assertIn("detail primary " + (failure or "passed"), report)
+                self.assertIn("detail gates passed", report)
+                self.assertIn(
+                    "detail validated-adapter "
+                    + ("unknown" if failure else "llvmpipe"),
+                    report,
+                )
+                self.assertIn(
+                    "detail validation " + ("skipped" if failure else "passed"), report
+                )
+                self.assertIn(
+                    "detail vrquery " + ("failed" if failure else "passed"), report
+                )
+                self.assertIn(
+                    "detail stop " + ("unverified" if failure else "passed"), report
+                )
+        console = self.observation(text, 0, cleanup=True)
+        self.assertIn("SWAP_DETAIL primary passed", console)
+        self.assertIn("APP_EXIT 0 OBSERVER_EXIT 1 OBSERVE_RC 1", console)
+        console = self.observation(text, 0, expired=True)
+        self.assertIn("SWAP_DETAIL primary invocation-timeout", console)
+        self.assertIn(
+            "detail gates failed within-invocation",
+            self.verifier_report(*console.encode().splitlines(keepends=True)),
+        )
+
+    def test_zero_returns_rejected(self) -> None:
+        text = self.complete_exchange()
+        for old, new, reason in (
+            ("3.0 ack seen", "", "A-ack-missing"),
+            ("5.0 ack checked", "5.0 ack checked\n5.1 ack checked", "B-ack-duplicate"),
+            ("5.0 ack", "5..0 ack", "B-ack-time"),
+            ("2.0 runtime", "2.0 unrelated", "A-runtime-missing"),
+            ("2.1 seat", "3.0 seat", "A-seat-late"),
+            ("4.0 runtime", "2.9 runtime", "B-runtime-before-previous"),
+            ("4.1 seat", "4..1 seat", "B-seat-time"),
+            (
+                "4.1 seat",
+                "4.1 seat PRESENT fence=2 wrong=0 adapter=llvmpipe\n4.1 seat",
+                "B-seat-duplicate",
+            ),
+            (
+                "2.1 seat PRESENT fence=1 wrong=0 adapter=llvmpipe",
+                "2.1 seat PRESENT fence=1 wrong=0 adapter=lavapipe",
+                "A-seat-adapter",
+            ),
+            ("SEAT-PIXELS-PASS", "", "acceptance"),
+            ("PACKAGED-VKD3D-PROTON", "timeout: sending signal", "acceptance"),
+        ):
+            with self.subTest(reason=reason):
+                console = self.observation(text.replace(old, new, 1).encode(), 0)
+                report = self.verifier_report(
+                    *console.encode().splitlines(keepends=True)
+                )
+                self.assertIn("detail primary " + reason + "\n", report)
+                self.assertIn("APP_EXIT 0 OBSERVER_EXIT 1 OBSERVE_RC 1", console)
+                self.assertEqual(report.count("-RETURN 0\n"), 9)
+                self.assertIn("stage WRAPPER-EXIT 0", report)
+                self.assertIn("detail samples MMM??????MMM??????", report)
+                self.assertIn("detail wine zero zero", report)
+                if reason == "acceptance":
+                    self.assertIn("detail validated-adapter llvmpipe", report)
+                    self.assertIn(
+                        "detail gates failed "
+                        + (
+                            "SEAT-PIXELS-PASS"
+                            if old == "SEAT-PIXELS-PASS"
+                            else "renderer-pair, no-timeout-message"
+                        ),
+                        report,
+                    )
+                else:
+                    self.assertIn("detail agreement unknown", report)
+                    self.assertIn("detail gates passed", report)
+        drive = self.tmp / "compat/pfx/drive_c"
+        for filename, reason in (
+            ("seat.run", "run"),
+            ("first.present", "A-stat"),
+            ("second.present", "B-stat"),
+            ("seen", "A-ack"),
+            ("checked", "B-ack"),
+            ("first.present", "A-present"),
+        ):
+            path = drive / filename
+            saved = path.read_bytes()
+            path.unlink()
+            if reason.endswith("present"):
+                path.write_bytes(b"PRIVATE_CANARY")
+            console = self.observation(text.encode(), 0)
+            path.write_bytes(saved)
+            report = self.verifier_report(*console.encode().splitlines(keepends=True))
+            self.assertIn("detail primary receipt-" + reason + "\n", report)
+            self.assertIn("detail agreement llvmpipe", report)
+            self.assertIn("detail validation failed", report)
+            self.assertIn("detail validated-adapter unknown", report)
 
     def check_detached_eligibility(
         self, errors: list[str], adapters: list[str]
@@ -541,7 +767,7 @@ class Comparison(unittest.TestCase):
                 patch.object(host.release, "copy_range"),
                 patch.object(host.witness, "detached_errors", return_value=storage),
                 patch.object(host, "detached_receipts") as readback,
-                redirect_stdout(io.StringIO()),
+                redirect_stdout(io.StringIO()) as report,
             ):
                 Path("state.spec").write_text(str(uuid4()))
                 with Path("one.raw").open("xb") as disk:
@@ -549,8 +775,92 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(host.main(), 1)
                 if storage:
                     readback.assert_not_called()
+                    self.assertIn(
+                        "detached-receipts skipped storage", report.getvalue()
+                    )
                 else:
                     readback.assert_called_once_with(Path("detached.ext4"), "llvmpipe")
+                    self.assertIn(
+                        "detached-receipts checking\ndetached-receipts passed",
+                        report.getvalue(),
+                    )
+
+    def test_detached_verdict(self) -> None:
+        self.complete_exchange()
+        drive = self.tmp / "compat/pfx/drive_c"
+
+        def dump(args: list[str], **kwargs: object) -> None:
+            _, src, dest = args[2].split()
+            Path(dest).write_bytes((drive / Path(src).name).read_bytes())
+
+        for verdict in ("passed", "failed", "skipped adapter", "unknown"):
+            work = Path(tempfile.mkdtemp(dir=self.tmp))
+            eligible = verdict != "skipped adapter"
+            stats = [f"Inode: {i} Type: regular\nLinks: 1\n" for i in range(5)]
+            if verdict == "failed":
+                stats[-1] = stats[0]
+            with (
+                self.subTest(verdict=verdict),
+                chdir(work),
+                patch.object(sys, "argv", ["host.py", "compare"]),
+                patch.object(host.signal, "alarm"),
+                patch.object(
+                    host,
+                    "boot",
+                    return_value=(
+                        [] if eligible else ["observer"],
+                        ["llvmpipe"] if eligible else [],
+                    ),
+                ),
+                patch.object(host.release, "SIZE", 64),
+                patch.object(
+                    host.release,
+                    "copy_range",
+                    side_effect=OSError("PRIVATE_CANARY")
+                    if verdict == "unknown"
+                    else None,
+                ),
+                patch.object(host.witness, "detached_errors", return_value=[]),
+                patch.object(host.sp, "check_output", side_effect=stats) as query,
+                patch.object(host.sp, "run", side_effect=dump),
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()),
+            ):
+                Path("state.spec").write_text(str(uuid4()))
+                with Path("one.raw").open("xb") as disk:
+                    disk.truncate((8 << 20) + 64)
+                if verdict in ("failed", "unknown"):
+                    with self.assertRaises(
+                        ValueError if verdict == "failed" else OSError
+                    ):
+                        host.main()
+                else:
+                    self.assertEqual(host.main(), int(not eligible))
+                self.assertEqual(
+                    query.call_count, 5 if verdict in ("passed", "failed") else 0
+                )
+                self.assertIn("detached-receipts " + verdict + "\n", output.getvalue())
+                self.assertNotIn("PRIVATE_CANARY", output.getvalue())
+
+    def test_diagnostic_transport(self) -> None:
+        for key, value in (
+            ("primary", "B-runtime-late"),
+            ("agreement", "llvmpipe"),
+            ("validation", "passed"),
+            ("gates", "1" * len(evidence.GATES)),
+            ("vrquery", "failed"),
+            ("startup420", "within"),
+        ):
+            row = f"SWAP_DETAIL {key} {value}\r\n".encode()
+            for records in (
+                (row, row),
+                (row.rstrip(),),
+                (row.replace(value.encode(), b"PRIVATE_CANARY"),),
+                (row + b"x" * 100,),
+            ):
+                report = self.verifier_report(*records)
+                self.assertIn("detail " + key + " unknown\n", report)
+                self.assertNotIn("PRIVATE_CANARY", report)
 
     def test_drawable_unavailable(self) -> None:
         window = ["/usr/bin/python3", "seat_pixels.py", "window"]
@@ -680,9 +990,7 @@ raise SystemExit(rc)
                 self.assertRegex(summary, rf"^C \d+ \d+ {attempts}$")
                 if attempts == "Y N":
                     self.assertEqual(process.returncode, 124)
-                    console = self.failed_observation(
-                        process.stdout, process.returncode
-                    )
+                    console = self.observation(process.stdout, process.returncode)
                     self.assertNotIn("SWAP_ADAPTER", console)
                     self.assertLess(
                         console.index("SWAP_DETAIL verifier"),
@@ -847,6 +1155,13 @@ raise SystemExit(rc)
                     "detail wine zero unknown",
                     "detail steamvr failed",
                     "detail stop unknown",
+                    "detail startup420 unknown",
+                    "detail primary unknown",
+                    "detail agreement unknown",
+                    "detail validation unknown",
+                    "detail vrquery unknown",
+                    "detail gates unknown",
+                    "detail validated-adapter unknown",
                 ],
             )
         for fragment in (
@@ -953,6 +1268,10 @@ raise SystemExit(rc)
         ):
             self.assertEqual(observer.startup("steam", 760)[1], 761)
             self.assertIn("within-420 False", report.getvalue())
+            self.assertIn("SWAP_DETAIL startup420 over", report.getvalue())
+            unit["ActiveEnterTimestampMonotonic"] = "421000000"
+            observer.startup("steam", 760)
+            self.assertIn("SWAP_DETAIL startup420 within", report.getvalue())
             unit["ActiveEnterTimestampMonotonic"] = "761000001"
             with self.assertRaisesRegex(ValueError, "startup bound"):
                 observer.startup("steam", 760)

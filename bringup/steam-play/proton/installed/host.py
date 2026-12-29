@@ -18,6 +18,8 @@ from uuid import UUID
 
 import early
 from evidence import (
+    GATES,
+    PROGRESS_PATTERN,
     RETURNS,
     STAGE_LABELS,
     STAGE_PATTERN,
@@ -182,6 +184,12 @@ class Details:
         b"wine": rb"(?:zero|nonzero|unknown) (?:zero|nonzero|unknown)",
         b"steamvr": rb"active|failed|inactive|unknown",
         b"stop": rb"passed|unverified",
+        b"startup420": rb"within|over",
+        b"primary": PROGRESS_PATTERN,
+        b"agreement": rb"llvmpipe|lavapipe",
+        b"validation": rb"passed|failed|skipped",
+        b"vrquery": rb"passed|failed",
+        b"gates": rb"[01]{%d}" % len(GATES),
     }
 
     def __init__(self) -> None:
@@ -214,6 +222,20 @@ class Details:
 
     def report(self) -> None:
         for key in self.schema:
+            if key == b"gates":
+                bits = self.values.get(key, b"unknown")
+                if bits != b"unknown":
+                    failed = [
+                        name
+                        for name, bit in zip(GATES, bits, strict=True)
+                        if bit == ord("0")
+                    ]
+                    print(
+                        "detail gates",
+                        "failed " + ", ".join(failed) if failed else "passed",
+                        flush=True,
+                    )
+                    continue
             if key == b"verifier":
                 value = self.values.get(key, b"unknown").decode()
                 print("detail verifier", verifier_detail(value), flush=True)
@@ -231,6 +253,7 @@ class Details:
                 self.values.get(key, b"unknown").decode(),
                 flush=True,
             )
+        print("detail validated-adapter", self.adapter or "unknown", flush=True)
 
 
 class Outcome:
@@ -492,12 +515,26 @@ def main() -> int:
     Path("attempted").touch(exist_ok=False)
     errors, adapters = boot(identity)
     signal.alarm(900)
-    copy.touch(exist_ok=False)
-    release.copy_range(raw, copy, release.OFFSET, 0)
-    storage = witness.detached_errors(raw, copy, identity, release.SIZE)
+    try:
+        copy.touch(exist_ok=False)
+        release.copy_range(raw, copy, release.OFFSET, 0)
+        storage = witness.detached_errors(raw, copy, identity, release.SIZE)
+    except Exception:
+        print("detached-receipts unknown", flush=True)
+        raise
     print("detached", storage, flush=True)
     if not storage and len(adapters) == 1:
-        detached_receipts(copy, adapters[0])
+        print("detached-receipts checking", flush=True)
+        try:
+            detached_receipts(copy, adapters[0])
+        except Exception:
+            print("detached-receipts failed", flush=True)
+            raise
+        print("detached-receipts passed", flush=True)
+    else:
+        print(
+            "detached-receipts skipped", "storage" if storage else "adapter", flush=True
+        )
     return int(bool(storage or errors))
 
 

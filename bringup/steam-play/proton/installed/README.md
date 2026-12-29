@@ -222,3 +222,37 @@ state and `stop` the packaged Steam stop and drain verdict. Missing, malformed
 or duplicate detail records stay unknown. These diagnostics do not score the
 run. A unique validated adapter permits detached receipt checks on clean
 storage even when the application failed; readback cannot reverse that failure.
+
+### Locating an observer rejection
+
+`detail primary` identifies the first failed check before shutdown, or
+`passed`. After collection, distinguish post-application state references,
+foreground ownership, graphics, snapshot acquisition, identity comparison
+and helper continuity. For A and B, `ack` names the acknowledgment and
+`runtime` or `seat` names the reader. `missing` means no matching record
+(including malformed input), `duplicate` means multiple matches and `time`
+means a matched timestamp could not be parsed. `before-previous` precedes
+the previous acknowledgment; `late` includes equality with the current
+acknowledgment. `adapter` marks disagreement. Later checks may be unreached.
+
+`agreement` names the software adapter only after both readers agree across
+both phases in order. `validation` records whether live receipt checks ran
+and passed. A receipt failure identifies the run record, phase and operation
+(`stat`, `present`, `ack`) or alias check. Only the existing `SWAP_ADAPTER`
+record after validation supplies `validated-adapter` and can permit detached
+checks. Missing, malformed or repeated detail records give `unknown`.
+
+`gates` lists false predicates from collected output even if another check
+rejects first. It covers the invocation bound, application and stage zero
+returns, unique seat, child, inner and drain markers, exactly two packaged
+renderer markers, absence of the timeout diagnostic substring and both
+Wine zero exits. A false predicate includes missing proof. `startup420`
+classifies an admitted Steam start independently of its 760-second bound.
+`vrquery` describes querying SteamVR, independently of the unit state.
+Either a failed query or unverified packaged stop can still reject the
+observer after `primary passed`.
+
+`detached-receipts checking` records entry only. Require `passed` for
+success. `failed` preserves the original exception path; `skipped` names
+storage or adapter ineligibility. An interrupted or missing terminal report
+leaves the result unknown. None of these diagnostics changes qualification.
