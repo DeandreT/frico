@@ -83,7 +83,8 @@ def _query(
         rb"(initializing|starting|running|degraded|maintenance|stopping|offline)"
     )
     if not trial and kind != b"STATUS":
-        response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
+        body = rb" ([a-z0-9? /:-]+)" if kind == b"TRACKING3" else rb" ([a-z0-9? /-]+)"
+        response = re.compile(b"FRICO_" + kind + b"_V1 " + token + body)
     absolute_reply = kind in (
         b"PSI",
         b"PSI2",

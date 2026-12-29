@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: MIT
+from collections.abc import Generator
+from contextlib import contextmanager
+import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
+import tty
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +15,111 @@ import client
 import status_observations
 
 
+@contextmanager
+def wire_reply(kind: str, payload: str) -> Generator[int, None, None]:
+    master, slave = os.openpty()
+    try:
+        tty.setraw(slave)
+        token = "0123456789abcdef"
+        reply = f"FRICO_{kind}_V1 {token} {payload}\n".encode("ascii")
+        if os.write(master, reply) != len(reply):
+            raise OSError("short fixture reply")
+        with patch.object(client.secrets, "token_hex", return_value=token):
+            yield slave
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 class TrackingTests(unittest.TestCase):
+    def test_detailed_hold_values(self) -> None:
+        payload = "100 200 ok/3 ph:250:1/120 ph:0:65535/120 ph/122 ok/0 unknown"
+        with patch.object(client, "_query", return_value=payload) as query:
+            result = client.tracking_detail(7, 100, False)
+            query.assert_called_once_with(7, 4.5, False, b"TRACKING3", strict=True)
+        self.assertTrue(result["ties"] and result["gap"])
+        self.assertEqual(
+            result["lifecycle"]["events"],
+            [
+                {
+                    "event": "runaway-hold",
+                    "ms": 120,
+                    "speed_cm_s": 250,
+                    "velocity_disagreement_cm_s": 1,
+                },
+                {
+                    "event": "runaway-hold",
+                    "ms": 120,
+                    "speed_cm_s": 0,
+                    "velocity_disagreement_cm_s": 65535,
+                },
+                {"event": "runaway-hold", "ms": 122},
+            ],
+        )
+        for code in (
+            "ph:1",
+            "ph:0:1:2",
+            "ph:00:2",
+            "ph:1:-2",
+            "ph:1.0:2",
+            "ph:65536:0",
+            "ph:0:65536",
+            "rr:2:3",
+        ):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                status_observations.tracking_detail(
+                    f"0 10 ok/1 {code}/3 ok/0 unknown", None, False
+                )
+        with self.assertRaises(ValueError):
+            status_observations.interval("0 10 ok/1 ph:1:2/3 ok/0", None, 24)
+        with self.assertRaises(ValueError):
+            status_observations.tracking_detail(
+                "0 10 ok/0 ok/1 ph:1:2/3 unknown", None, False
+            )
+
+    def test_detailed_hold_frame_bound(self) -> None:
+        payload = (
+            "9999999969998 9999999999999 limited/127"
+            + " ph:65535:65535/9999999999998" * 16
+            + " limited/127"
+            + " mbs/9999999999998" * 16
+            + " 30000/baseline"
+            + "/18446744073709551500" * 3
+            + "/untracked/off/2147483647/2147483647" * 2
+        )
+        self.assertLessEqual(
+            len(f"FRICO_TRACKING3_V1 0123456789abcdef {payload}\n"), 1024
+        )
+        with wire_reply("TRACKING3", payload) as fd:
+            result = client.tracking_detail(fd, 9999999969998, False)
+        self.assertEqual(result["lifecycle"]["omitted"], 111)
+        self.assertTrue(result["gap"])
+
+    def test_hold_wire_grammar(self) -> None:
+        payload = "0 200 ok/2 ph:250:19/120 ph/121 ok/0"
+        with wire_reply("TRACKING3", payload + " unknown") as fd:
+            events = client.tracking_detail(fd, None, False)["lifecycle"]["events"]
+        self.assertEqual(events[0]["speed_cm_s"], 250)
+        self.assertEqual(events[0]["velocity_disagreement_cm_s"], 19)
+        self.assertEqual(events[1], {"event": "runaway-hold", "ms": 121})
+        for bad in ("ph:250", "ph:250:65536", "ph:-1:19", "ph:1:2:3"):
+            with (
+                self.subTest(bad=bad),
+                wire_reply("TRACKING3", f"0 200 ok/1 {bad}/120 ok/0 unknown") as fd,
+                self.assertRaises(ValueError),
+            ):
+                client.tracking_detail(fd, None, False)
+        for kind in ("TRACKING", "TRACKING2", "STOCK", "STOCK2"):
+            with (
+                self.subTest(kind=kind),
+                wire_reply(kind, payload) as fd,
+                self.assertRaisesRegex(ValueError, "unexpected trial reply"),
+            ):
+                client._query(fd, 4.5, False, kind.encode(), strict=True)
+        with wire_reply("TRACKING2", "0 200 ok/1 ph/120 ok/0") as fd:
+            legacy = client.tracking2(fd)["lifecycle"]["events"]
+        self.assertEqual(legacy, [{"event": "runaway-hold", "ms": 120}])
+
     def test_staged_client(self) -> None:
         with tempfile.TemporaryDirectory() as work:
             script = Path(work) / "client.py"

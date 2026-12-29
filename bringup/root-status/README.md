@@ -657,6 +657,15 @@ journal query. `FRICO_STOCK2_V1` adds the window start and both summaries
 to the stock reply. Both requests replace one 4.5-second slot. Each
 helper retains the 1.5-second timeout and 0.2-second kill grace.
 
+Only TRACKING3 can extend `ph/ms` to `ph:speed:disagreement/ms`.
+The matching client exposes `speed_cm_s` and `velocity_disagreement_cm_s`
+on that `runaway-hold` event. Both are unsigned integers (0–65535) from
+the same [driver warning](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_hmd.c#L438-L441),
+which already rounds to two decimal places in m/s. Older replies and
+unrepresentable pairs keep the bare marker and omit both fields. Zero
+disagreement can also mean no comparison was available. The warning
+does not identify a tracker generation, stillness or which guard fired.
+
 Read `controllers` alongside the headset evidence. The
 [driver](https://github.com/overpressure/packages/blob/a7886717/phoenix/pico4-monado/pico4_ctrack.cpp#L79-L118)
 emits `INFO [log_status]` every 250 submitted LED sets. Monado's
