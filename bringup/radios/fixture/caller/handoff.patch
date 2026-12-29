@@ -1,0 +1,165 @@
+--- welcome_observer.py
++++ welcome_observer.py
+@@ -67 +67 @@
+-def unit(name: str) -> dict[str, str]:
++def unit(name: str, *, exit_evidence: bool = False) -> dict[str, str]:
+@@ -68,0 +69,2 @@
++    if exit_evidence:
++        fields += ",ExecMainPID,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic"
+@@ -689 +691 @@
+-    def stop(self) -> None:
++    def close_visual(self) -> None:
+@@ -695 +697 @@
+-            except (BrokenPipeError, sp.TimeoutExpired):
++            except (OSError, sp.TimeoutExpired):
+@@ -698 +700,23 @@
+-        bridge.notify('stop','mark')
++
++    client_start = None
++    stop_rc = helper_wait = None
++
++    def pin_client(self) -> None:
++        if self.masked:
++            return
++        before = unit("steam", exit_evidence=True)
++        if not self.group and before["ControlGroup"].endswith("/steam.service"):
++            self.group = before["ControlGroup"]
++        start = before.get("ExecMainStartTimestampMonotonic", "")
++        check(
++            self.main and before["ControlGroup"] == self.group
++            and before["MainPID"] == before.get("ExecMainPID") == str(self.main[0][0])
++            and before.get("InvocationID") == self.main[1]
++            and before["SubState"] == "running"
++            and start.isdecimal() and int(start) > 0
++            and identity(self.main[0][0]) == self.main[0],
++            "client-unknown",
++        )
++        self.client_start = start
++
++    def stop(self) -> None:
+@@ -699,0 +724,33 @@
++        proc = None
++        try:
++            proc = sp.Popen(
++                [*USER, "systemctl", "--user", "stop", "steam.service"],
++                stdout=sp.DEVNULL,
++                stderr=sp.DEVNULL,
++            )
++            if self.masked:
++                masked_rc = proc.wait(50)
++                self.stop_rc = masked_rc
++                log("masked-stop", masked_rc)
++                check(masked_rc == 0, "masked-stop")
++                return
++            end = clock() + 50
++            while proc.poll() is None and clock() < end:
++                if self.helper and self.helper_wait is None:
++                    try:
++                        s = status(self.helper[0])
++                        if s[19] == self.helper[1] and s[0] == "Z":
++                            self.helper_wait = s[49]
++                    except FileNotFoundError:
++                        pass
++                time.sleep(0.02)
++            self.stop_rc = proc.wait(5)
++        finally:
++            if proc is not None and self.stop_rc is None:
++                signal.alarm(6)
++                try:
++                    proc.kill()
++                finally:
++                    proc.wait(5)
++
++    def drain(self) -> None:
+@@ -701,3 +758 @@
+-            status=sp.run([*USER,"systemctl","--user","stop","steam.service"],stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=50).returncode
+-            log("masked-stop",status)
+-            bridge.masked(USER,pids)
++            bridge.masked(USER, pids)
+@@ -705,26 +760,10 @@
+-        if not self.group:
+-            try:
+-                before = unit("steam")
+-                log("pre-stop", before["SubState"], before["MainPID"])
+-                if before["ControlGroup"].endswith("/steam.service"):
+-                    self.group = before["ControlGroup"]
+-            except (OSError, sp.SubprocessError, KeyError):
+-                log("pre-stop-unavailable")
+-        proc = sp.Popen(
+-            [*USER, "systemctl", "--user", "stop", "steam.service"],
+-            stdout=sp.DEVNULL,
+-            stderr=sp.DEVNULL,
+-        )
+-        exit_status = None
+-        end = clock() + 50
+-        while proc.poll() is None and clock() < end:
+-            if self.helper and exit_status is None:
+-                try:
+-                    s = status(self.helper[0])
+-                    if s[19] == self.helper[1] and s[0] == "Z":
+-                        exit_status = s[49]
+-                except FileNotFoundError:
+-                    pass
+-            time.sleep(0.02)
+-        rc = proc.wait(5)
+-        u = unit("steam")
++        u = unit("steam", exit_evidence=True)
++        exited = u.get("ExecMainExitTimestampMonotonic", "")
++        original = bool(
++            self.client_start and self.main
++            and u.get("InvocationID") == self.main[1]
++            and u.get("ExecMainPID") == str(self.main[0][0])
++            and u.get("ExecMainStartTimestampMonotonic") == self.client_start
++            and exited.isdecimal() and int(exited) >= int(self.client_start)
++        )
++        log("client-exit", "original" if original else "unknown")
+@@ -743 +782 @@
+-            rc,
++            self.stop_rc,
+@@ -745 +784 @@
+-            exit_status,
++            self.helper_wait,
+@@ -765 +804,3 @@
+-            not rc
++            self.stop_rc == 0
++            and self.helper_wait == "0"
++            and original
+@@ -793,2 +834,3 @@
+-    for fn in (trial.observe, trial.hold, trial.stop, trial.handback):
+-        signal.alarm(1900 if fn == trial.observe else max(1,int(1980-clock())) if fn == trial.hold else 120)
++
++    def phase(fn, seconds, *args):
++        nonlocal result
+@@ -796 +838,3 @@
+-            fn()
++            signal.alarm(seconds)
++            if fn(*args) is False:
++                result = 1
+@@ -797,0 +842 @@
++            signal.alarm(0)
+@@ -800 +845 @@
+-                fn.__name__,
++                getattr(fn, "__name__", "phase"),
+@@ -808,6 +853,16 @@
+-            if fn == trial.stop:
+-                signal.alarm(35)
+-                try:bridge.notify('after','done')
+-                except OSError:log('station-after-failure')
+-    signal.alarm(0)
+-    bridge.report()
++            signal.alarm(0)
++
++    phase(trial.observe, 1900)
++    phase(trial.hold, max(1, int(1980 - clock())))
++    phase(trial.close_visual, 12)
++    phase(trial.pin_client, 17)
++    phase(bridge.notify, 57, "stop", "mark")
++    try:
++        phase(trial.stop, 60)
++        phase(trial.drain, 30)
++    finally:
++        try:
++            phase(bridge.notify, 35, "after", "done")
++        finally:
++            phase(trial.handback, 120)
++    phase(bridge.report, 30)

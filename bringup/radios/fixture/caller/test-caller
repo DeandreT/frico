@@ -1,0 +1,598 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Run the generated caller with synthetic station, process and unit replies."""
+
+import ast
+from contextlib import redirect_stdout
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+HERE = Path(__file__).resolve().parent
+PIN = "0ee44ac4b7668b5d04ac8332b36cb511589bfacd:bringup/full/"
+
+
+def historical(name: str) -> bytes:
+    return sp.check_output(["git", "show", PIN + name], cwd=HERE)
+
+
+def setUpModule() -> None:
+    global package
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    source = Path(tmp.name) / "source"
+    source.write_bytes(historical("welcome_observer.py"))
+    source.with_name("observe-welcome.sh").write_bytes(historical("observe-welcome.sh"))
+    package = source.parent / "libexec"
+    runpy.run_path(str(HERE / "prepare"))["prepare"](source, package)
+
+
+class Package(unittest.TestCase):
+    def test_overlay(self) -> None:
+        self.assertEqual(
+            {p.name: p.stat().st_mode & 0o777 for p in package.iterdir()},
+            {
+                "bridge.py": 0o644,
+                "welcome_observer.py": 0o644,
+                "observe-welcome.sh": 0o755,
+                "radio": 0o755,
+                "station-functions": 0o755,
+                "observe-station": 0o755,
+                "station-timeline": 0o755,
+            },
+        )
+        for name, digest in {
+            "station-functions": "283ad140906ab16dd708598fbd9b082f11e9213160a8bb59d79e24792030e4ec",
+            "observe-station": "195c3a957fe3e634aeda94cf47c39a73fbae0cafd91f1b48c1740b5dc5abeb7c",
+            "station-timeline": "0cf8020f31d3bfbbfd73b26cbbec31123fb9f63ef0592e97a91048cf4bfffcaf",
+        }.items():
+            self.assertEqual(
+                hashlib.sha256((package / name).read_bytes()).hexdigest(), digest
+            )
+
+    def test_wrapper(self) -> None:
+        old = historical("observe-welcome.sh").replace(
+            b"welcome_observer.py", b"seat_settled.py"
+        )
+        actual = (package / "observe-welcome.sh").read_bytes()
+        self.assertEqual(
+            actual, old.replace(b"timeout -k 5 2050 ", b"timeout -k 5 2360 ")
+        )
+        sp.run(["bash", "-n", str(package / "observe-welcome.sh")], check=True)
+
+
+class Stop(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(redirect_stdout(io.StringIO()))
+        bridge = runpy.run_path(str(package / "bridge.py"))
+        self.api = Mock(masked=bridge["masked"])
+        self.enterContext(
+            patch.dict(
+                sys.modules, bridge=self.api, seat_foreground=Mock(), seat_memory=Mock()
+            )
+        )
+        with patch.object(Path, "exists", return_value=False):
+            module = runpy.run_path(str(package / "welcome_observer.py"))
+        trial = module["Trial"]
+        code = trial.stop.__code__
+        self.assertNotIn("status", code.co_varnames + code.co_cellvars)
+        passive = next(
+            n
+            for n in ast.parse(historical("seat_settled.py")).body
+            if isinstance(n, ast.ClassDef) and n.name == "Passive"
+        )
+        exec(compile(ast.Module([passive], []), "settled", "exec"), module)  # noqa: S102 - pinned class only
+        self.t = module["Passive"]()
+        self.assertIs(self.t.stop.__func__, trial.stop)
+        self.t.group = "/steam.service"
+        self.t.main = ((31, "70"), "a" * 32)
+        self.t.helper = (34, "99")
+        self.t.original = object()
+        self.t.observe = Mock()
+        self.t.observe.__name__ = "observe"
+        self.call = module["run"]
+        self.cmd = [*module["USER"], "systemctl", "--user", "stop", "steam.service"]
+        self.proc = Mock()
+        self.proc.poll.side_effect = [None, 0]
+        self.proc.wait.return_value = 0
+        self.shell = Mock(
+            Popen=Mock(return_value=self.proc), TimeoutExpired=sp.TimeoutExpired
+        )
+        self.shell.check_output.return_value = (
+            "LoadState=masked\nActiveState=inactive\nMainPID=0\n"
+        )
+        bridge["masked"].__globals__["subprocess"] = self.shell
+        self.state = {
+            "MainPID": "0",
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "ExecMainCode": "1",
+            "ExecMainStatus": "0",
+            "Result": "success",
+            "InvocationID": "a" * 32,
+            "ExecMainPID": "31",
+            "ExecMainStartTimestampMonotonic": "700000",
+            "ExecMainExitTimestampMonotonic": "1951000000",
+        }
+        self.before = dict(
+            self.state, MainPID="31", ControlGroup=self.t.group, SubState="running"
+        )
+        self.unit = Mock(side_effect=[self.before, self.state])
+        self.identity = Mock(return_value=(31, "70"))
+        self.paths = {
+            key: Mock()
+            for key in (
+                "/proc/cmdline",
+                "/proc/net/route",
+                "/sys/firmware/devicetree/base/compatible",
+                "/sys/fs/cgroup/steam.service",
+            )
+        }
+        self.paths["/proc/cmdline"].read_text.return_value = "marker"
+        self.paths["/proc/net/route"].read_text.return_value = "header"
+        self.paths[
+            "/sys/firmware/devicetree/base/compatible"
+        ].read_bytes.return_value = b"linux,dummy-virt"
+        self.events = Mock()
+        self.paths["/sys/fs/cgroup/steam.service"].__truediv__ = Mock(
+            return_value=self.events
+        )
+        self.events.read_text.return_value = "populated 0\n"
+        self.fields = ["Z"] + ["0"] * 49
+        self.fields[19] = "99"
+        self.stat = Mock()
+
+        def read() -> str:
+            self.shell.Popen.assert_called_once()
+            return "34 (name) with spaces) " + " ".join(self.fields)
+
+        self.stat.read_text.side_effect = read
+        self.process = Mock()
+        self.process.return_value.__truediv__ = Mock(return_value=self.stat)
+        self.pids = Mock(return_value=[])
+        self.seat = Mock()
+        self.screens = Mock()
+        self.logs = Mock()
+        self.clock = Mock(return_value=1950)
+        self.call.__globals__.update(
+            sp=self.shell,
+            clock=self.clock,
+            Path=self.paths.__getitem__,
+            signal=Mock(),
+            os=Mock(getuid=lambda: 0),
+            time=Mock(),
+            unit=self.unit,
+            identity=self.identity,
+            process=self.process,
+            seat=self.seat,
+            screens=self.screens,
+            survivors=Mock(),
+            pids=self.pids,
+            log=self.logs,
+        )
+
+    def verify(self, result: int) -> None:
+        self.assertEqual(self.call(self.t, "marker"), result)
+        self.seat.assert_called_once_with(self.t.original)
+        self.screens.assert_called_once()
+        self.assertEqual(
+            [c.args for c in self.api.notify.call_args_list],
+            [("stop", "mark"), ("after", "done")],
+        )
+        self.api.report.assert_called_once()
+
+    def test_automatic(self) -> None:
+        self.verify(0)
+        self.process.assert_called_once_with(34)
+        self.shell.Popen.assert_called_once()
+        self.assertEqual(self.shell.Popen.call_args.args, (self.cmd,))
+        self.proc.wait.assert_called_once_with(5)
+        self.logs.assert_any_call("client-exit", "original")
+        self.identity.assert_called_once_with(31)
+        self.assertEqual(self.unit.call_count, 2)
+
+    def test_phase_budgets(self) -> None:
+        self.clock.side_effect = [0, 1950, 1950, 1950]
+        self.verify(0)
+        alarms = [
+            c.args[0]
+            for c in self.call.__globals__["signal"].alarm.call_args_list
+            if c.args[0]
+        ]
+        self.assertEqual(alarms, [1900, 1980, 12, 17, 57, 60, 30, 35, 120, 30])
+        for start, elapsed in [(0, 0), (0, 1900), (900, 1900), (2050, 1900)]:
+            hold = max(1, int(1980 - start - elapsed))
+            self.assertLess(elapsed + hold + sum(alarms[2:]) + 6, 2360)
+        self.assertLess(60 + 6 + 30, 115)
+        self.assertLess(25 + 5, 32)
+
+    def test_late_observation(self) -> None:
+        self.clock.return_value = 2800
+        self.verify(0)
+        self.call.__globals__["signal"].alarm.assert_any_call(1)
+
+    def test_masked(self) -> None:
+        self.t.masked = True
+        self.verify(0)
+        self.assertEqual(self.shell.Popen.call_args.args, (self.cmd,))
+        self.proc.wait.assert_called_once_with(50)
+        self.assertEqual(self.shell.check_output.call_count, 2)
+        self.pids.assert_called_once_with("steam|steamwebhelper")
+        self.process.assert_not_called()
+        self.unit.assert_not_called()
+
+    def test_masked_failure(self) -> None:
+        self.t.masked = True
+        self.proc.wait.return_value = 1
+        self.verify(1)
+        self.assertEqual(self.shell.check_output.call_count, 2)
+
+    def test_masked_active(self) -> None:
+        self.t.masked = True
+        self.shell.check_output.return_value = (
+            "LoadState=masked\nActiveState=active\nMainPID=1\n"
+        )
+        self.verify(1)
+
+    def test_timeout(self) -> None:
+        self.proc.poll.side_effect = [None, None]
+        self.clock.side_effect = [1950, 1950, 1950, 1950, 2001]
+        self.proc.wait.side_effect = [sp.TimeoutExpired("stop", 5), -9]
+        self.verify(1)
+        self.proc.kill.assert_called_once_with()
+        self.assertEqual([c.args for c in self.proc.wait.call_args_list], [(5,), (5,)])
+        self.logs.assert_any_call(
+            "stop", "failure", "TimeoutExpired", "", unittest.mock.ANY
+        )
+        self.assertEqual(self.unit.call_count, 2)
+
+    def test_masked_alarm(self) -> None:
+        self.t.masked = True
+        self.proc.wait.side_effect = [TimeoutError(), -9]
+        self.verify(1)
+        self.proc.kill.assert_called_once_with()
+        self.assertEqual(self.shell.check_output.call_count, 2)
+
+    def test_alarm_during_poll(self) -> None:
+        def expire() -> None:
+            self.call.__globals__["signal"].signal.call_args.args[1]()
+
+        self.proc.poll.side_effect = expire
+        self.verify(1)
+        self.proc.kill.assert_called_once_with()
+        self.proc.wait.assert_called_once_with(5)
+        self.assertEqual(self.unit.call_count, 2)
+
+    def test_broken_stat(self) -> None:
+        self.stat.read_text.side_effect = OSError()
+        self.verify(1)
+        self.proc.kill.assert_called_once_with()
+        self.proc.wait.assert_called_once_with(5)
+        self.pids.assert_called_once()
+
+    def test_cleanup_timeout(self) -> None:
+        self.stat.read_text.side_effect = IndexError()
+        self.proc.wait.side_effect = sp.TimeoutExpired("stop", 5)
+        self.verify(1)
+        self.proc.kill.assert_called_once_with()
+        self.pids.assert_called_once()
+
+    def test_marker_failure(self) -> None:
+        self.api.notify.side_effect = [False, True]
+        self.verify(1)
+        self.shell.Popen.assert_called_once()
+
+    def test_visual_and_marker_timeout(self) -> None:
+        self.t.visual = Mock()
+        self.t.visual.wait.side_effect = sp.TimeoutExpired("visual", 5)
+        self.api.notify.side_effect = [TimeoutError(), True]
+        self.verify(1)
+        self.t.visual.kill.assert_called_once_with()
+        self.shell.Popen.assert_called_once()
+        self.pids.assert_called_once()
+
+    def test_replaced_client(self) -> None:
+        self.identity.return_value = (31, "71")
+        self.verify(1)
+        self.shell.Popen.assert_called_once()
+        self.logs.assert_any_call("client-exit", "unknown")
+
+    def test_later_invocation(self) -> None:
+        self.state["InvocationID"] = "b" * 32
+        self.verify(1)
+        self.logs.assert_any_call("client-exit", "unknown")
+
+    def test_new_main_same_invocation(self) -> None:
+        self.state["ExecMainStartTimestampMonotonic"] = "800000"
+        self.verify(1)
+        self.logs.assert_any_call("client-exit", "unknown")
+
+    def test_unknown_exit(self) -> None:
+        del self.state["ExecMainExitTimestampMonotonic"]
+        self.verify(1)
+        self.logs.assert_any_call("client-exit", "unknown")
+
+    def test_unknown_invocation(self) -> None:
+        del self.state["InvocationID"]
+        self.verify(1)
+        self.logs.assert_any_call("client-exit", "unknown")
+
+    def test_report_exception(self) -> None:
+        self.api.report.side_effect = ValueError()
+        self.verify(1)
+
+    def test_coverage_exception(self) -> None:
+        self.api.notify.side_effect = [True, ValueError()]
+        self.verify(1)
+
+    def test_reused(self) -> None:
+        self.fields[19] = "98"
+        self.verify(1)
+
+    def test_live(self) -> None:
+        self.fields[0] = "S"
+        self.verify(1)
+
+    def test_failed_helper(self) -> None:
+        self.fields[49] = "256"
+        self.verify(1)
+
+    def test_missing(self) -> None:
+        self.stat.read_text.side_effect = FileNotFoundError
+        self.verify(1)
+
+    def test_command(self) -> None:
+        self.proc.wait.return_value = 1
+        self.verify(1)
+
+    def test_client(self) -> None:
+        self.state["ExecMainStatus"] = "1"
+        self.verify(1)
+
+    def test_unit(self) -> None:
+        self.state["Result"] = "timeout"
+        self.verify(1)
+
+    def test_survivors(self) -> None:
+        self.pids.return_value = [1]
+        self.verify(1)
+
+    def test_populated(self) -> None:
+        self.events.read_text.return_value = "populated 1"
+        self.verify(1)
+
+    def test_after_alarm(self) -> None:
+        self.api.notify.side_effect = [True, TimeoutError()]
+        self.verify(1)
+
+    def test_after_missing(self) -> None:
+        self.api.notify.side_effect = [True, False]
+        self.verify(1)
+
+    def test_observer_exception(self) -> None:
+        self.t.observe.side_effect = RuntimeError()
+        self.verify(1)
+        self.shell.Popen.assert_called_once()
+
+
+class Watch(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.report = runpy.run_path(str(package / "bridge.py"))["report"]
+        self.enterContext(redirect_stdout(io.StringIO()))
+
+    def watch(
+        self,
+        tail: str = 'echo \'{"seen_ns":2000000000000,"closed":true}\'',
+        after: str = "after",
+    ) -> int:
+        def script(name: str, body: str) -> None:
+            path = self.root / name
+            path.write_text("#!/bin/bash\nset -eu\n[[ ! -e /dev/fd/9 ]]\n" + body)
+            path.chmod(0o700)
+
+        script(
+            "observe-station",
+            """
+phase=before
+now=800
+while read -r key; do
+    if [[ $key == teardown ]]; then
+        echo '{"event":"teardown","ns":'$((now*1000000000))'}'
+        phase=after
+    else
+        echo '{"phase":"'$phase'","start_ns":'$((now*1000000000))',"end_ns":'$(((now+1)*1000000000))'}'
+    fi
+    now=$((now+20))
+done
+""",
+        )
+        script(
+            "station-timeline",
+            """
+echo '{"seen_ns":9,"baseline":{"station_watch":true}}'
+if read -r; then exit 2; fi
+"""
+            + tail,
+        )
+        script(
+            "systemd-notify",
+            """
+[[ $1 == --ready ]]
+exec >station.pipe
+printf '%s\\n' ready helper paint visual
+printf 'periodic\\n%.0s' {1..51}
+printf '%s\\n' stop """
+            + after
+            + "\n",
+        )
+        functions = (package / "station-functions").read_text()
+        (self.root / "station-functions").write_text(
+            functions.replace("/usr/libexec/", "./")
+        )
+        radio = (
+            (package / "radio")
+            .read_text()
+            .replace("cd /run", "cd .")
+            .replace("/usr/libexec/", "./")
+        )
+        radio = radio.replace("</proc/uptime", "<<<'1 1'").replace(
+            "systemd-notify", "./systemd-notify"
+        )
+        radio = radio.replace("left=5", "left=1").replace(
+            "read_event 115", "read_event 1"
+        )
+        return sp.run(
+            ["bash", "-c", radio], cwd=self.root, timeout=5, check=False, stderr=sp.PIPE
+        ).returncode
+
+    def test_complete(self) -> None:
+        self.assertEqual(self.watch(), 0)
+        self.assertTrue(self.report(self.root))
+        self.assertTrue((self.root / "station.mark").exists())
+        points = [
+            line.split()[1]
+            for line in (self.root / "station.rows").read_text().splitlines()
+            if line.startswith("POINT ")
+        ]
+        self.assertEqual(
+            points,
+            [
+                "initial",
+                "ready",
+                "helper",
+                "paint",
+                "visual",
+                *(["periodic"] * 51),
+                "final",
+                "after",
+            ],
+        )
+
+    def test_gaps(self) -> None:
+        self.assertEqual(self.watch(), 0)
+        f = self.root / "station.events/timeline"
+        first, last = map(json.loads, f.read_text().splitlines())
+        for rows in (
+            [first],
+            [first, {"gap": "stream"}, last],
+            [first, {"incomplete": "limit"}, last],
+            [dict(first, seen_ns=801_000_000_000), last],
+            [dict(first, baseline={"station_watch": False}), last],
+            [first, dict(last, seen_ns=79)],
+        ):
+            f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            self.assertFalse(self.report(self.root))
+            self.assertTrue(self.report.__globals__["sample_coverage"](self.root))
+
+    def test_brackets(self) -> None:
+        self.assertEqual(self.watch(), 0)
+        f = self.root / "station.rows"
+        rows = [
+            json.loads(line[8:])
+            for line in f.read_text().splitlines()
+            if line.startswith("STATION ")
+        ]
+
+        def write(data: list[dict]) -> None:
+            f.write_text("".join("STATION " + json.dumps(r) + "\n" for r in data))
+
+        for index, field, value in [
+            (0, "end_ns", 1),
+            (1, "start_ns", 800_000_000_000),
+            (-2, "ns", 40),
+            (-2, "ns", 1990_000_000_000),
+            (-1, "start_ns", 1970_000_000_000),
+            (-1, "end_ns", 1),
+            (1, "phase", "after"),
+        ]:
+            bad = rows.copy()
+            bad[index] = {**bad[index], field: value}
+            write(bad)
+            self.assertFalse(self.report(self.root))
+        for bad in (
+            rows[6:],
+            rows[:48] + rows[-2:],
+            rows[:4] + rows[25:],
+            rows[:10] + rows[19:],
+            [dict(rows[0], start_ns=10, end_ns=80), dict(rows[-2], ns=40), rows[-1]],
+        ):
+            write(bad)
+            self.assertFalse(self.report(self.root))
+            self.assertTrue(self.report.__globals__["timeline_coverage"](self.root))
+        # Enough elapsed time since the first sample, but still before 1500.
+        write([dict(rows[0], start_ns=10, end_ns=80), *rows[1:35], *rows[-2:]])
+        self.assertFalse(self.report(self.root))
+
+    def test_read_limits(self) -> None:
+        radio = (package / "radio").read_text()
+        fn = radio[radio.index("read_event(){") : radio.index("take initial")]
+        script = (
+            fn
+            + """
+exec 8</dev/null
+read(){ echo "$2"; }
+deadline=$((SECONDS+200))
+read_event 20
+read_event 115
+deadline=$((SECONDS+4))
+read_event 20
+read_event 115
+deadline=$((SECONDS+1))
+! read_event 115
+"""
+        )
+        self.assertEqual(
+            sp.check_output(["bash", "-c", script]).split(), [b"20", b"115", b"3", b"3"]
+        )
+
+    def test_nonzero(self) -> None:
+        self.assertEqual(
+            self.watch('echo \'{"seen_ns":2000000000000,"closed":true}\'; exit 1'), 0
+        )
+        self.assertFalse(self.report(self.root))
+
+    def test_hung(self) -> None:
+        self.assertEqual(self.watch("read -r <>station.events/guard"), 0)
+        self.assertFalse(self.report(self.root))
+        self.assertIn(
+            "STATION_INCOMPLETE timeline", (self.root / "station.rows").read_text()
+        )
+
+    def test_missing_after(self) -> None:
+        self.assertEqual(self.watch(after=""), 1)
+        self.assertFalse(self.report(self.root))
+        self.assertIn(
+            '"closed":true', (self.root / "station.events/timeline").read_text()
+        )
+
+    def test_mark_timeout(self) -> None:
+        api = self.report.__globals__
+        api["os"] = Mock(open=Mock(return_value=42), O_WRONLY=1, O_NONBLOCK=2)
+        api["time"] = Mock(monotonic=Mock(side_effect=[10, 64, 65]))
+        api["Path"] = Mock(return_value=Mock(exists=lambda: False))
+        self.assertFalse(api["notify"]("stop", "mark"))
+        api["os"].close.assert_called_once_with(42)
+        self.assertTrue(api["missed"])
+
+    def test_after_allowance(self) -> None:
+        api = self.report.__globals__
+        api["os"] = Mock(open=Mock(return_value=42), O_WRONLY=1, O_NONBLOCK=2)
+        api["time"] = Mock(monotonic=Mock(side_effect=[2000, 2031]))
+        api["Path"] = Mock(return_value=Mock(exists=lambda: True))
+        self.assertTrue(api["notify"]("after", "done"))
+        api["time"].monotonic.side_effect = [2240, 2250]
+        self.assertFalse(api["notify"]("after", "done"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,17 +31,7 @@ EOF
 mkdir optical
 cd optical
 mkdir -p fixture/tests sdk/{openvr,xrt,util} src
-old=1cf31f1e76143ff7cc6d47537479a51b3df9164c
-host=ab91135ddcecd1ed672677d2876ab9f7f56f3805
-git -C "$repo" archive "$old:xr/driver/tests/optical_age" \
-    build.sh guest.sh native.cpp observe.cpp transport.c wire.h | tar -x -C fixture/tests
-git -C "$repo" archive "$host:xr/driver" src/frico_openvr_lifecycle.cpp \
-    tests/{driver_callbacks.cpp,driver_unload.cpp} | tar -x -C fixture
-git -C "$repo" show "$old:xr/driver/tests/pico_sensors.c" >fixture/pico_sensors.c
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_optical.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_tail.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_primer.patch"
-patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_icount.patch"
+bash "$here/frame_compose.sh"
 python3 -B - <<'PY'
 from pathlib import Path
 import hashlib
@@ -68,7 +58,7 @@ with tarfile.open("../packages.tar.gz") as archive:
         if member.name.startswith(prefix) and member.isfile():
             name = Path(member.name).name
             if name.startswith("pico4_ctrack") or name in (
-                "pico4_blemcu.h","pico4_tcam.h","pico4_tcam.c","pico4_cam.h","pico4_station.h","pico4_ssc.h"
+                "pico4_blemcu.h","pico4_blemcu.c","pico4_tcam.h","pico4_tcam.c","pico4_cam.h","pico4_station.h","pico4_ssc.h"
             ):
                 (Path("src") / name).write_bytes(archive.extractfile(member).read())
 transition(Path("src"), True)
@@ -83,5 +73,12 @@ with tarfile.open("../monado.tar.gz") as archive:
             data = archive.extractfile(prefix + folder + "/" + name + ".h").read()
             (Path("sdk") / dest / (name + ".h")).write_bytes(data)
 PY
+motion=85b088c1fe15a3469152e726ac681f89540a00d7:xr/driver/tests
+git -C "$repo" show "$motion/ctrack_motion.cpp" | sed -n '1,108p' >src/motion.inc
+git -C "$repo" show "$motion/ctrack_aim.cpp" | sed -n '4p;9,34p' >fixture/tests/aim.inc
+git -C "$repo" show aabdcadbdcda47c2912bcf9c6bd2f4d5cff02e33:xr/driver/tests/publication_oracle.hpp |
+    sed -n '44,55p' >src/replay.inc
+sed -n '43,48p' src/pico4_ctrack.cpp >src/axes.inc
+sed -n '235p;242p' src/pico4_ctrack.cpp >src/convert.inc
 bash fixture/tests/build.sh "$repo" "$w/Image" "$w/frame" "$w/frame" "$w/observed.so"
 touch built

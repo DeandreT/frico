@@ -1,0 +1,105 @@
+--- a/pico4_ctrack_imu.hpp
++++ b/pico4_ctrack_imu.hpp
+@@ -462,0 +463,3 @@
++	// Zero before any optical miss, negative while awaiting recovery, otherwise
++	// the accepted exposure actually consumed by the recovery publication.
++	int64_t recovery_ns = 0;
+@@ -770,1 +773,1 @@
+-	sample_output(const Sample &raw, const Sample &c, PoseInfo &out, bool six_dof, int64_t prior);
++	sample_output(const Sample &raw, const Sample &c, PoseInfo &out, bool six_dof, int64_t prior, bool reanchored);
+--- a/pico4_ctrack_imu.cpp
++++ b/pico4_ctrack_imu.cpp
+@@ -1270,1 +1270,1 @@
+-		sample_output(s, c, published, six, prior);
++		sample_output(s, c, published, six, prior, new_opt);
+@@ -1272,1 +1272,1 @@
+-		sample_output(s, c, out, six, prior);
++		sample_output(s, c, out, six, prior, new_opt);
+@@ -1309,1 +1309,2 @@
+-ControllerFusion::sample_output(const Sample &s, const Sample &c, PoseInfo &out, bool six, int64_t prior)
++ControllerFusion::sample_output(const Sample &s, const Sample &c, PoseInfo &out, bool six, int64_t prior,
++                                bool reanchored)
+@@ -1475,0 +1477,10 @@
++	// Initialization also publishes state 1, but only an accepted ordinary
++	// report establishes the local anchor. Never release on its frame alone.
++	if (out_.recovery_ns < 0 && reanchored && six && !strike_ && tracked_ && !lost_ &&
++	    local_valid_ && optical_state_ == 1 && pose.optical_state == 1 &&
++	    (pose.status == OutputStatus::kTracked || pose.status == OutputStatus::kStill)) {
++		const int64_t exposure = std::llround(optical_.t * 1e9);
++		if (pose.t_unpredicted_ns > exposure && pose.t_unpredicted_ns > out_.t_unpredicted_ns) {
++			pose.recovery_ns = exposure;
++		}
++	}
+@@ -1485,0 +1497,1 @@
++			const int64_t recovery = out_.recovery_ns;
+@@ -1486,0 +1499,1 @@
++			out_.recovery_ns = recovery;
+@@ -1490,0 +1504,1 @@
++		pose.recovery_ns = out_.recovery_ns;
+@@ -1494,0 +1509,3 @@
++		if (!pose.recovery_ns) {
++			pose.recovery_ns = out_.recovery_ns;
++		}
+@@ -1733,0 +1751,3 @@
++	if (!g.accept || g.force_reset) {
++		out_.recovery_ns = -1;
++	}
+@@ -1793,0 +1814,1 @@
++	out_.recovery_ns = -1;
+--- a/pico4_ctrack_runner.cpp
++++ b/pico4_ctrack_runner.cpp
+@@ -104,0 +105,10 @@
++		// A request may predate the sample selected under this lock.
++		if (o.recovery_ns != 0 && (o.t_unpredicted_ns <= o.recovery_ns ||
++		                          t_ns < o.t_unpredicted_ns || t_ns - o.t_unpredicted_ns > 25000000)) {
++			o.recovery_ns = -1;
++			o.valid = false;
++			o.has_position = false;
++			o.is_3dof = true;
++			if (o.status != OutputStatus::kStill) o.status = OutputStatus::kFallback;
++			o.startup_seconds = 0;
++		}
+@@ -149,0 +160,6 @@
++			if (o[h].recovery_ns < 0) {
++				o[h].has_position = false;
++				o[h].is_3dof = true;
++				if (o[h].status != OutputStatus::kStill) o[h].status = OutputStatus::kFallback;
++				o[h].startup_seconds = 0;
++			}
+--- a/pico4_ctrack.h
++++ b/pico4_ctrack.h
+@@ -52,2 +52,3 @@
+- * the pose PICO OS publishes, which it treats as the aim (pico4_aimgrip.h); false while the
+- * tracker has no 6DoF pose for it.
++ * the pose PICO OS publishes, which it treats as the aim (pico4_aimgrip.h).
++ * False permits the initial IMU arm model. True also covers optical loss:
++ * check the relation flags before using position or velocity.
+--- a/pico4_ctrack.cpp
++++ b/pico4_ctrack.cpp
+@@ -230,3 +230,6 @@
+-	// PICO OS's client publishes the record's pose whatever its 3DoF flag (spec 03 7): a still or
+-	// briefly unseen controller keeps its held position. Only one never placed has none.
+-	if (!o.valid || !o.has_position) {
++	if (o.recovery_ns < 0 && !o.valid) {
++		*out = XRT_SPACE_RELATION_ZERO;
++		return true;
++	}
++	// A handled orientation-only result must not trigger placeholder_pose.
++	if (o.recovery_ns >= 0 && (!o.valid || !o.has_position)) {
+@@ -246,0 +250,6 @@
++	if (o.recovery_ns < 0) {
++		out->relation_flags = (enum xrt_space_relation_flags)(
++		    XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
++		    XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT);
++		return true;
++	}
+--- a/ovrd_driver.cpp
++++ b/ovrd_driver.cpp
+@@ -1035,0 +1036,7 @@
++		// The origin transform cannot supply a missing controller position.
++		// Preserve radio connection and the separate IMU arm-model mode.
++		if (grip_name == XRT_INPUT_PICO4_AIM_POSE &&
++		    !(rel.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT)) {
++			m_pose.poseIsValid = false;
++			m_pose.result = vr::TrackingResult_Running_OutOfRange;
++		}

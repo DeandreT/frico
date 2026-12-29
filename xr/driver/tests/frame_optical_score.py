@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Stationary-only, exact sample identity. Keep delivery and pose verdicts separate."""
+"""Moving provider: keep delivery, cadence, pose and lifecycle verdicts separate."""
 
 from collections import Counter
 from collections.abc import Callable
@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 MS = 1_000_000
-WIRE = struct.Struct("<6q8i21d2iq4i")
+WIRE = struct.Struct("<6q8i21d2iq4i7d")
 
 
 Rows = list[list[int]]
@@ -225,7 +225,7 @@ def decode(data: bytes, lookup: Lookup, prev: list[int], index: int) -> tuple[in
         status,
         *values,
     ) = WIRE.unpack(data)
-    startup, still, role, cb, on, pose_valid, result, seq = values[20:]
+    startup, still, role, cb, on, pose_valid, result, seq = values[20:28]
     require(
         seq == index and h in (0, 1) and device == role == h + 1, "callback identity"
     )
@@ -489,6 +489,7 @@ def controls() -> None:
         + [0.007, 0, 1, 13 * MS, 1, 1, 200, 0]
     )
     row[17] = row[30] = 1.0
+    row.extend([0.0]*7)
     decode(WIRE.pack(*row), lookup, [0, 0], 0)
     for i, x in (
         (1, 4250000),
@@ -521,6 +522,25 @@ def controls() -> None:
         bad[i] += -1 if i in (3, 8) else 1
         require(not all(gates(*bad).values()), "invalid limits")
     print("Exact identity, slot, selection and gate controls passed")
+
+
+def callback_records(text: str) -> bytes:
+    streams = [
+        list(map(int, x.split()))
+        for x in re.findall(r"^STREAM ([-0-9 ]+)$", text, re.MULTILINE)
+    ]
+    saved = re.findall(
+        r"^UNLOAD role=(\d+) received=(\d+) saved=(\d+) late=(\d+)$", text, re.MULTILINE
+    )
+    require(len(streams) == 2 and len(saved) == 6, "callback stream count")
+    for index, (stream, summary) in enumerate(zip(streams, saved[-2:], strict=True), 1):
+        role, received, kept, late = map(int, summary)
+        require(stream == [index, role, received, late] and received == kept, "callback inventory")
+    return b"".join(
+        (line + "\n").encode("ascii")
+        for line in text.splitlines()
+        if line.startswith(("STREAM ", "CB "))
+    )
 
 
 def score(path: str, models: str) -> None:
@@ -656,7 +676,9 @@ def score(path: str, models: str) -> None:
     times = [{}, {}]
     ages = [[], []]
     distinct = [set(), set()]
+    fresh = [{}, {}]
     replay = bytearray(struct.pack("<q", origin))
+    callback_input = bytearray(struct.pack("<qq", origin, n))
     costs, spans = [], []
     initial = [0, 0]
     stamped = [0, 0]
@@ -666,6 +688,8 @@ def score(path: str, models: str) -> None:
             decode(data, lookup, prev, i)
         )
         costs.append(cost)
+        callback_input.extend(data)
+        callback_input.extend(struct.pack("<q", lookup[s][1] if s else -1))
         spans.append(span)
         t = q - origin
         age = q - s
@@ -715,6 +739,7 @@ def score(path: str, models: str) -> None:
         else:
             reason = "eligible"
             visits[h].append(t)
+            fresh[h].setdefault(s, t)
             replay.extend(data)
         counts[h][reason] += 1
         if term:
@@ -727,7 +752,7 @@ def score(path: str, models: str) -> None:
         statistics.median(spans),
     )
     print("Initial unstamped / exact stamped", initial, stamped)
-    passed = lifecycle and not errors and all(initial) and all(stamped)
+    passed = all(initial) and all(stamped)
     for h in (0, 1):
 
         def gap(lo: int, h: int = h) -> int:
@@ -739,6 +764,14 @@ def score(path: str, models: str) -> None:
             )
 
         lit = sum(i >= 8 for i in accepted[h])
+        post = 500 * MS + 250000 * h
+        for lo in (320 * MS, post):
+            selected = sorted(s-origin for s in fresh[h] if lo <= s-origin < 1000*MS)
+            first = [v for v in fresh[h].values() if v >= lo]
+            for label, points in (("source", selected), ("first request", first)):
+                peak_gap = max(b-a for a,b in pairwise([lo,*points,1000*MS]))
+                print("Distinct", h, lo, label, len(points), "gap ns", peak_gap)
+                passed &= peak_gap <= 100*MS
         print(
             "Sample 101 source/ingress ns",
             [v - origin for v in records[200 + h][5:7]],
@@ -788,23 +821,30 @@ def score(path: str, models: str) -> None:
         )
         passed &= (
             all(limits.values())
+            and gap(post) <= 100*MS
             and bool(tracked[h])
             and bool(visits[h])
             and not counts[h]["future"]
             and set(callbacks[h]) == {(1, 1, 200)}
         )
     print(
-        "Pose comparison",
-        "qualified inputs" if passed else "diagnostic only; acquisition gates failed",
+        "Provisional acquisition", passed, "literal spacing", not errors,
+        "accuracy pending independent clock replay"
+        if passed and not errors and lifecycle
+        else "accuracy diagnostic only; original input or lifecycle gate failed",
     )
     if any(visits):
         rc = subprocess.run(
             ["./native", models, "0"], input=replay, check=False
         ).returncode
-        print("Native criteria exit", rc)
+        print("Provisional pose criteria exit", rc)
         passed &= rc == 0
-    print("Acquisition", passed, "strict unload", strict)
-    sys.exit(0 if passed and strict else 1)
+    callback_input.extend(callback_records(text))
+    rc = subprocess.run(["./native", models, "callbacks"], input=callback_input, check=False).returncode
+    print("Provisional numerical callback exit", rc)
+    passed &= rc == 0
+    print("Provisional delivery and pose", passed, "before independent clock replay")
+    sys.exit(0 if passed and not errors and lifecycle and strict else 1)
 
 
 if __name__ == "__main__":
