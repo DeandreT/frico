@@ -12,33 +12,54 @@ import welcome_observer as observer
 
 
 class Welcome(unittest.TestCase):
-    def test_session_selectors(self) -> None:
-        rows = "User=1000\nSeat=seat0\nActive=yes\nRemote=no\nType=wayland"
-        with patch.object(observer, "command", return_value=rows) as query:
-            observer.verify_session("session")
-            query.assert_called_once_with(
-                "loginctl",
-                "show-session",
-                "session",
-                "-p",
-                "User",
-                "-p",
-                "Seat",
-                "-p",
-                "Active",
-                "-p",
-                "Remote",
-                "-p",
-                "Type",
-            )
-            for invalid in (
-                "",
-                rows.replace("Remote=no", "Remote=yes"),
-                rows + "\nUser=1000",
+    def test_type_is_independent(self) -> None:
+        rows = "User=1000\nSeat=seat0\nName=steamos\nActive=yes\nRemote=no\n"
+        for kind in ("wayland", "x11", "unspecified", ""):
+            with patch.object(
+                observer,
+                "login",
+                side_effect=["1", rows + ("Type=" + kind if kind else ""), "1"],
             ):
-                query.return_value = invalid
-                with self.assertRaisesRegex(RuntimeError, "seat-"):
-                    observer.verify_session("session")
+                self.assertEqual(observer.owner("1"), "1")
+                self.assertIn(
+                    f"session-type {kind or 'missing'} wayland-expectation {kind == 'wayland'}",
+                    self.output.getvalue(),
+                )
+        with (
+            patch.object(observer, "login", side_effect=["1", rows, "2"]),
+            self.assertRaisesRegex(RuntimeError, "generation changed"),
+        ):
+            observer.owner("1")
+
+    def test_output(self) -> None:
+        args = [
+            "--backend",
+            "headless",
+            "--xwayland-count",
+            "2",
+            "--nested-width",
+            "1280",
+            "--nested-height",
+            "800",
+            "--output-width",
+            "1280",
+            "--output-height",
+            "800",
+        ]
+        observer.output(args)
+        for invalid in (args[:-1], args + args, args[:-1] + ["720"]):
+            with self.assertRaisesRegex(RuntimeError, "graphics-"):
+                observer.output(invalid)
+        with patch.object(
+            observer,
+            "command",
+            return_value="  dimensions:    1280x800 pixels (325x203 millimeters)",
+        ) as q:
+            observer.screens()
+            self.assertEqual(q.call_count, 2)
+            q.return_value = "dimensions: 1280x720 pixels"
+            with self.assertRaisesRegex(RuntimeError, "screen-"):
+                observer.screens()
 
     def setUp(self) -> None:
         self.output = self.enterContext(redirect_stdout(io.StringIO()))

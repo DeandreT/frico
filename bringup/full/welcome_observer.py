@@ -13,6 +13,7 @@ import sys
 import time
 from typing import Never
 
+from seat_foreground import foreground, login
 from seat_memory import shared_pair
 
 clock = time.monotonic
@@ -63,7 +64,12 @@ def unit(name: str) -> dict[str, str]:
     return dict(
         row.split("=", 1)
         for row in command(
-            *USER, "systemctl", "--user", "show", name + ".service", "-p", fields
+            *USER,
+            "systemctl",
+            "--user",
+            "show",
+            name + ".service",
+            *(f"--property={key}" for key in fields.split(",")),
         ).splitlines()
     )
 
@@ -118,41 +124,84 @@ def pids(name: str) -> list[int]:
     return sorted(map(int, r.stdout.split()))
 
 
-def verify_session(session: str) -> None:
-    # loginctl 257 accepts one name per -p, unlike systemctl.
-    expected = {
-        "User": "1000",
-        "Seat": "seat0",
-        "Active": "yes",
-        "Remote": "no",
-        "Type": "wayland",
-    }
-    selectors = [arg for key in expected for arg in ("-p", key)]
-    props = command("loginctl", "show-session", session, *selectors).splitlines()
-    for key, value in expected.items():
-        rows = [row for row in props if row.startswith(key + "=")]
-        check(len(rows) == 1, "seat-missing-or-duplicate-" + key)
-        check(rows[0] == key + "=" + value, "seat-mismatch-" + key)
+def owner(previous: str | None) -> str:
+    def query(*args: str) -> str:
+        state = login(*args)
+        if args[0] == "show-session":
+            types = [s[5:] for s in state.splitlines() if s.startswith("Type=")]
+            kind = (
+                "missing"
+                if not types
+                else "duplicate"
+                if len(types) > 1
+                else types[0] or "empty"
+            )
+            if kind not in {
+                "missing",
+                "duplicate",
+                "empty",
+                "wayland",
+                "x11",
+                "tty",
+                "unspecified",
+                "mir",
+                "web",
+            }:
+                kind = "other"
+            log("session-type", kind, "wayland-expectation", kind == "wayland")
+        return state
+
+    try:
+        return foreground(previous, query)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
 
 
-def seat() -> tuple:
+def output(args: list[str]) -> None:
+    for key, value in (
+        ("backend", "headless"),
+        ("xwayland-count", "2"),
+        ("nested-width", "1280"),
+        ("nested-height", "800"),
+        ("output-width", "1280"),
+        ("output-height", "800"),
+    ):
+        flag = "--" + key
+        check(
+            args.count(flag) == 1
+            and args[args.index(flag) + 1 : args.index(flag) + 2] == [value],
+            "graphics-" + key,
+        )
+
+
+def screens() -> None:
+    for display in (":0", ":1"):
+        data = command(*USER, "xdpyinfo", "-display", display)
+        check(
+            re.findall(r"dimensions:\s+(\d+x\d+) pixels", data) == ["1280x800"],
+            "screen-" + display,
+        )
+        log("screen", display, "1280x800")
+
+
+def seat(prior: tuple | None = None) -> tuple:
+    session = owner(prior[1] if prior else None)
     g = unit("gamescope-session")
     pid = int(g["MainPID"])
     check(
         g["Type"] == "notify"
+        and g["ActiveState"] == "active"
+        and len(g["InvocationID"]) == 32
         and g["SubState"] == "running"
         and g["NRestarts"] == "0"
-        and (process(pid) / "exe").readlink() == Path("/usr/bin/gamescope"),
+        and (process(pid) / "exe").samefile("/usr/bin/gamescope"),
         "compositor",
     )
-    session = command(
-        "loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"
-    )
-    verify_session(session)
+    output(arguments(pid))
     servers = pids("Xwayland")
     check(len(servers) == 2, "xwaylands")
     manager = int(command("systemctl", "show", "user@1000", "-p", "MainPID", "--value"))
-    return (
+    current = (
         home(),
         session,
         identity(manager),
@@ -160,6 +209,9 @@ def seat() -> tuple:
         g["InvocationID"],
         tuple(map(identity, servers)),
     )
+    check(prior is None or prior == current, "seat-generation")
+    log("seat-verified", pid, "xwaylands", *servers)
+    return current
 
 
 def arguments(pid: int) -> list[str]:
@@ -238,6 +290,7 @@ def markers() -> list[int]:
 
 
 class Trial:
+    original = None
     main = helper = pair = visual = None
     group = ""
 
@@ -284,7 +337,14 @@ class Trial:
                 "install-stop",
             )
             args = arguments(main)[1:]
-            log("flags", len(args), "missing", *[f for f in FLAGS if f not in args])
+            log(
+                "flags",
+                len(args),
+                "ordered",
+                args == FLAGS,
+                "missing",
+                *[f for f in FLAGS if f not in args],
+            )
             check(args == FLAGS, "native-argv")
             verify_binary(
                 "steam",
@@ -300,7 +360,8 @@ class Trial:
             )
             log("stock-client-helper", u["TimeoutStartUSec"], u["TimeoutStopUSec"])
         helpers = []
-        for pid in pids("steamwebhelper"):
+        candidates = pids("steamwebhelper")
+        for pid in candidates:
             try:
                 if direct(pid, main, self.group):
                     helpers.append(identity(pid))
@@ -308,6 +369,7 @@ class Trial:
                 continue
         check(len(helpers) <= 1, "ambiguous-helper")
         if not helpers:
+            log("no-direct-helper", "candidates", len(candidates))
             check(not self.helper, "helper-lost")
             return False
         check(self.helper in (None, helpers[0]), "helper-replaced")
@@ -348,13 +410,17 @@ class Trial:
         log("fresh-before-provisioning", stamp)
         while not Path("/run/user/1000/systemd/private").is_socket() and clock() < 900:
             time.sleep(2)
+        if not Path("/run/user/1000/systemd/private").is_socket():
+            raise TimeoutError("manager-deadline")
         while clock() < 2100:
             g = unit("gamescope-session")
             if g["SubState"] == "running":
                 break
             check(g["ActiveState"] != "failed", "gamescope-start")
             time.sleep(5)
-        original = seat()
+        else:
+            raise TimeoutError("gamescope-deadline")
+        original = self.original = seat()
         vr = unit("steamvr")
         log("steamvr", vr["SubState"], vr["Result"], vr["NRestarts"])
         log(
@@ -364,12 +430,16 @@ class Trial:
             "xwayland",
             *(p[0] for p in original[-1]),
         )
-        for display in (":0", ":1"):
-            command(*USER, "xdpyinfo", "-display", display)
-        while clock() < 2100 and not self.live():
+        screens()
+        while clock() < 2100:
+            if self.live():
+                break
             time.sleep(5)
+        else:
+            raise TimeoutError("paint-pair-deadline")
         check(self.pair and self.helper and self.live(), "paint-pair")
-        check(seat() == original, "seat-changed")
+        seat(original)
+        screens()
         env = command(*USER, "systemctl", "--user", "show-environment")
         display = re.search(
             r"^GAMESCOPE_WAYLAND_DISPLAY=[a-zA-Z0-9_.-]+$", env, re.MULTILINE
@@ -393,15 +463,23 @@ class Trial:
                     break
                 print(row, end="", flush=True)
             else:
+                if self.visual.wait(5) == -signal.SIGALRM:
+                    raise TimeoutError("visual-sample-deadline")
                 raise RuntimeError("visual-exit")
             check(self.live(), "post-capture")
             log("interval", round(seconds, 3))
             if seconds >= 90:
-                check(seat() == original, "seat-replaced")
+                seat(original)
+                screens()
                 log("visual-pass")
                 return
             time.sleep(3)
-        raise RuntimeError("visual-deadline")
+        raise TimeoutError("visual-deadline")
+
+    def handback(self) -> None:
+        if self.original:
+            seat(self.original)
+            screens()
 
     def stop(self) -> None:
         if self.visual:
@@ -499,7 +577,7 @@ if __name__ == "__main__":
         raise TimeoutError()
 
     signal.signal(signal.SIGALRM, expired)
-    for fn in (trial.observe, trial.stop):
+    for fn in (trial.observe, trial.stop, trial.handback):
         signal.alarm(1900 if fn == trial.observe else 120)
         try:
             fn()
@@ -508,7 +586,7 @@ if __name__ == "__main__":
                 fn.__name__,
                 "failure",
                 type(e).__name__,
-                str(e) if type(e) is RuntimeError else "",
+                str(e) if type(e) in (RuntimeError, TimeoutError) else "",
                 e.__traceback__.tb_next.tb_lineno,
             )
             result = 1
