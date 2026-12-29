@@ -20,6 +20,7 @@ from storage import prepare, require_guarded_init, reuse
 from frico_system.native_boundary import verify_static_aarch64_elf
 
 TRIAL_MARKER = b"FRICO_INSTALLED_TRIAL_V1\n"
+PERMANENT_MARKER = b"FRICO_PERMANENT_RETURN_V1\n"
 TRIAL_DROP_IN = (
     b"[Service]\nExecStart=\nExecStart=/usr/lib/frico/root-status --allow-bootloader\n"
 )
@@ -154,6 +155,20 @@ def display_profile(
     if any(e.path in tree for e in additions):
         raise ValueError("conflicting display-test profile")
     archive.extend(additions)
+
+
+def permanent_profile(archive: list[CpioEntry], binary: bytes, selected: bool) -> None:
+    if selected != (PERMANENT_MARKER in binary):
+        raise ValueError("use matching --permanent-return and permanent-return init")
+    if selected:
+        if TRIAL_MARKER in binary or any(
+            e.path.endswith("/root-status") or "frico-root-status.service" in e.path
+            for e in archive
+        ):
+            raise ValueError("permanent return excludes trial status")
+        archive.append(
+            CpioEntry("permanent-return.spec", stat.S_IFREG | 0o400, PERMANENT_MARKER)
+        )
 
 
 def installed_trial_profile(
@@ -385,7 +400,17 @@ def pack(
     state_spec_sha256: str | None = None,
     stock_ram_trial: bool = False,
     installed_trial: bool = False,
+    permanent_return: bool = False,
 ) -> None:
+    if permanent_return and (
+        installed_trial
+        or stock_ram_trial
+        or display_test is not None
+        or state_spec is None
+        or state_spec_sha256 is None
+        or cv_kernel is None
+    ):
+        raise ValueError("permanent return requires a guarded CV repack without trials")
     if installed_trial and (
         state_spec is None or state_spec_sha256 is None or cv_kernel is None
     ):
@@ -440,6 +465,7 @@ def pack(
     if guarded_state or state_spec_sha256 is not None:
         require_guarded_init(binary)
     archive = entries(firmware, overlays)
+    permanent_profile(archive, binary, permanent_return)
     installed_trial_profile(archive, binary, installed_trial)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
     if cv_kernel is not None:
@@ -611,6 +637,11 @@ if __name__ == "__main__":
         help="activate the separately staged tracker only in a CV-selected RAM trial",
     )
     parser.add_argument(
+        "--permanent-return",
+        action="store_true",
+        help="confirmed early bootloader return for permanent guarded CV repacks only",
+    )
+    parser.add_argument(
         "--installed-trial",
         action="store_true",
         help="temporary physical root ACM for a guarded verified CV repack only",
@@ -680,4 +711,5 @@ if __name__ == "__main__":
         state_spec_sha256=args.state_spec_sha256,
         stock_ram_trial=args.stock_ram_trial,
         installed_trial=args.installed_trial,
+        permanent_return=args.permanent_return,
     )
