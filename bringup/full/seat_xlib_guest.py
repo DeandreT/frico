@@ -167,7 +167,7 @@ for lib in ("libXcomposite.so.1","libpng16.so.16"): c.CDLL(lib)
     stage("both screens verified")
 
 
-def prepare() -> None:
+def prepare(*, graphical_client: bool = True) -> None:
     stage("home")
     check(
         Path("/home").samefile("/run/frico-home") and HOME.stat().st_uid == 1000,
@@ -234,7 +234,12 @@ def prepare() -> None:
     for option, path in (
         ("-w", "var"),
         ("-x", "./_v2-entry-point"),
-        ("-x", "../client"),
+        (
+            "-x",
+            "../client"
+            if graphical_client
+            else str(next(RT.glob("steamrt4_platform_*/files/bin/bash"))),
+        ),
         ("-x", "../linuxarm64/steam-launch-wrapper"),
         ("-x", "../steamrtarm64/reaper"),
         ("-x", "/usr/bin/FEX"),
@@ -472,7 +477,7 @@ def exercise(identity: Identity) -> None:
         stage("PASS drained")
 
 
-def main() -> None:
+def ready(*, graphical_client: bool = True) -> Identity:
     signal.alarm(3400)
     check(
         os.geteuid() == 0
@@ -525,8 +530,13 @@ def main() -> None:
     check(len(sockets) == 1 and bool(sockets[0]), "Gamescope socket")
     ENV["GAMESCOPE_WAYLAND_DISPLAY"] = sockets[0]
     screens()
-    prepare()
+    prepare(graphical_client=graphical_client)
     seat(identity)
+    return identity
+
+
+def main() -> None:
+    identity = ready()
     try:
         exercise(identity)
     finally:

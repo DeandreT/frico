@@ -73,6 +73,29 @@ a comma-separated list can select a single nonexistent property.
 Report field verdicts only. Reject changes of session or compositor
 generation across staging, capture and handback.
 
+### Isolate runtime startup
+
+For the [exit-37 shell probe](../steam-play/STEAMRT4.md#run-an-x86-64-probe-with-local-fex)
+use a separate fresh guest. Add `exit37=1` to the guest command line and
+install and run `seat_exit37.py` alongside the same observer modules in
+place of the graphical observer entry point. Replace the client in the
+payload checklist with the platform's `files/bin/bash` hash. Keep the
+stock wrapper setting, launcher paths, provider, FEX server and seat
+checks. Disable core dumps in this disposable guest.
+
+The observer gates the wrapper until a private tracefs instance follows
+its PID and future descendants. The global clock orders events across
+CPUs. ARM64 raw exit arguments are hexadecimal; `25` means decimal 37.
+The Unix socket supplies sender credentials for stdout and stderr.
+Correlate each writer with the exec history and signal records. A relay
+can report a different process's failure. A shell pass requires both
+challenge markers from the same translated descendant, platform and
+namespace checks, a matching exit request and process exit without a
+fatal signal or trace loss. Keep server and shutdown results separate.
+The shell probe does not exercise Xlib presentation.
+
+### Check the graphical client
+
 Check active local `steamos` on seat0, the existing user manager, the
 notified Gamescope executable, PID, start time, invocation and restart
 count before and after. Require both Steam units masked and inactive
