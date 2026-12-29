@@ -1,0 +1,24 @@
+[Unit]
+Description=Observe idle DRM in the calling Frame login
+ConditionArchitecture=arm64
+ConditionKernelCommandLine=frico.drm-session=once
+ConditionPathExists=/run/seat-keys-virt
+Requires=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+After=systemd-user-sessions.service getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=steamos
+PAMName=login
+Environment=XDG_SESSION_CLASS=user
+StandardInput=tty-force
+TTYPath=/dev/tty1
+StandardOutput=journal+console
+StandardError=journal+console
+LogRateLimitIntervalSec=0
+ExecStart=/usr/bin/python3 -IBu /opt/idle/supervisor.py
+TimeoutStartSec=620
+TimeoutStopSec=3
+Restart=no
