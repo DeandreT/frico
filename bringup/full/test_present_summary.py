@@ -9,6 +9,9 @@ from unittest.mock import patch
 import test_installed_trial_host as installed
 import transfer
 
+POLL = b"observed/time/wait-zero/?/?/?/?/?/? overlap"
+INIT = b"partial ready valid/8/1 ok ? ? ? ? ?"
+
 
 class PresentTests(unittest.TestCase):
     def test_strict_projection(self) -> None:
@@ -31,6 +34,62 @@ class PresentTests(unittest.TestCase):
 
 
 class InstalledPresent(installed.InstalledTrialFixture):
+    def test_preflight(self) -> None:
+        graphical = [*self.args, "--display"]
+        with patch.object(transfer, "_installed") as attach:
+            for name in ("present_poll", "pico_init"):
+                flag = "--" + name.replace("_", "-")
+                for args in (self.args, ["1-3", "stream", "pin", "--display"]):
+                    with self.assertRaises(SystemExit):
+                        transfer.main([*args, flag])
+                for target in (transfer.client, transfer.client.observations):
+                    with (
+                        patch.object(target, name, None),
+                        self.assertRaises(SystemExit),
+                    ):
+                        transfer.main([*graphical, "--present-poll", "--pico-init"])
+            with self.assertRaises(SystemExit):
+                transfer.main([*graphical, "--present-summary", "--present-poll"])
+            with (
+                patch.object(transfer.client, "observations", None),
+                self.assertRaises(SystemExit),
+            ):
+                transfer.main([*graphical, "--pico-init"])
+            attach.assert_not_called()
+
+    def test_default(self) -> None:
+        self.schedule()
+
+    def test_poll(self) -> None:
+        self.schedule(poll=POLL)
+
+    def test_init(self) -> None:
+        self.schedule(init=INIT)
+
+    def test_both(self) -> None:
+        self.schedule(poll=POLL, init=INIT, persistence=True)
+
+    def test_unavailable_preserves_incomplete(self) -> None:
+        self.schedule(poll=b"missing lost", init=b"unavailable", incomplete=True)
+
+    def test_v1_with_init(self) -> None:
+        self.schedule(b"missing missing", init=b"ambiguous")
+
+    def test_malformed_poll_stops(self) -> None:
+        self.schedule(poll=b"missing private", init=INIT, failure=b"PRESENT2")
+
+    def test_malformed_init_stops(self) -> None:
+        self.schedule(poll=POLL, init=b"private", failure=b"PICOINIT")
+
+    def test_replaced_poll_stops(self) -> None:
+        self.schedule(poll=POLL, init=INIT, failure=b"PRESENT2", replace=True)
+
+    def test_replaced_init_stops(self) -> None:
+        self.schedule(poll=POLL, init=INIT, failure=b"PICOINIT", replace=True)
+
+    def test_timeout_stops(self) -> None:
+        self.schedule(poll=POLL, init=INIT, failure=b"PRESENT2", timeout=True)
+
     def test_order_and_return(self) -> None:
         self.schedule(b"observed/truncated/rt/timeout-rt/advanced-nextadvanced missing")
 
@@ -40,8 +99,31 @@ class InstalledPresent(installed.InstalledTrialFixture):
     def test_phase_race_still_returns(self) -> None:
         self.schedule(b"phase-race/truncated unknown/unknown")
 
-    def schedule(self, slots: bytes) -> None:
+    def schedule(
+        self,
+        slots: bytes | None = None,
+        *,
+        poll: bytes | None = None,
+        init: bytes | None = None,
+        failure: bytes | None = None,
+        replace: bool = False,
+        timeout: bool = False,
+        incomplete: bool = False,
+        persistence: bool = False,
+    ) -> None:
         now = 0.0
+        probes = [
+            (b"PRESENT", "present-summary", slots, 1.0),
+            (b"PRESENT2", "present-poll", poll, 1.0),
+            (b"PICOINIT", "pico-init", init, 8.0),
+        ]
+        requested = [
+            "--" + label for _, label, body, _ in reversed(probes) if body is not None
+        ]
+        tokens: list[bytes] = []
+        received: list[bytes] = []
+        if persistence:
+            requested.append("--persistence")
 
         def pause(seconds: float) -> None:
             nonlocal now
@@ -89,10 +171,28 @@ class InstalledPresent(installed.InstalledTrialFixture):
                         b"PSI2",
                         f"{stamp} {stamp + 30} 1 8 3 7 0 / {stamp + 40} {stamp + 50} 0 0 1 2 {stamp} 5 0 0 0 0".encode(),
                     )
-            answer(b"VOLUME", b"same 2 1")
-            prior = answer(b"PRESENT", slots)
+            tokens.append(
+                answer(b"VOLUME", b"unavailable" if incomplete else b"same 2 1")
+            )
+            for kind, _, body, _ in probes:
+                if body is None:
+                    continue
+                token = self.token(kind)
+                self.assertEqual(now, 30)
+                tokens.append(token)
+                received.append(kind)
+                if kind == failure:
+                    if timeout:
+                        return
+                    if replace:
+                        (self.device / "devnum").write_text("18\n")
+                self.reply(b"FRICO_" + kind + b"_V1 " + token + b" " + body)
+                if kind == failure:
+                    return
+            if persistence:
+                tokens.append(answer(b"PERSISTENCE", b"verified"))
             challenge = self.token(b"STATUS_BOOTLOADER")
-            self.assertNotIn(challenge, (status, prior))
+            self.assertNotIn(challenge, (status, *tokens))
             self.reply(
                 b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
             )
@@ -119,20 +219,23 @@ class InstalledPresent(installed.InstalledTrialFixture):
                 "--psi",
                 "--interface-progress",
                 "--volume-metadata",
-                "--present-summary",
+                *requested,
                 "--reboot-bootloader",
-                "--return-on-unavailable",
+                *(["--return-on-unavailable"] if incomplete or failure else []),
             )
-            self.assertEqual(result, 0, self.errors.getvalue())
-            for kind, timeout, count in (
+            self.assertEqual(
+                result, int(incomplete or failure is not None), self.errors.getvalue()
+            )
+            for kind, budget, count in (
                 (b"TRACKING3", 4.5, 2),
                 (b"PSI2", 0.5, 7),
-                (b"PRESENT", 1.0, 1),
+                *((k, budget, int(k in received)) for k, _, _, budget in probes),
+                (b"STATUS_BOOTLOADER", 10, int(failure is None)),
             ):
                 calls = [c for c in query.call_args_list if c.args[3:] == (kind,)]
                 self.assertEqual(len(calls), count)
                 self.assertTrue(
-                    all(c.args[1] == timeout and c.kwargs["strict"] for c in calls)
+                    all(c.args[1] == budget and c.kwargs["strict"] for c in calls)
                 )
         out = self.output.getvalue()
         rows = [
@@ -141,5 +244,28 @@ class InstalledPresent(installed.InstalledTrialFixture):
             if l.startswith("tracking ")
         ]
         self.assertEqual([r["controllers"]["sets"] for r in rows], [500, 750])
-        self.assertIn('present-summary {"order": "claim-only"', out)
-        self.assertIn("root USB detached", out)
+        errors = self.errors.getvalue()
+        self.assertNotIn("private", out + errors)
+        for token in tokens:
+            self.assertNotIn(token.decode(), out + errors)
+        for kind, label, body, _ in probes:
+            lines = [
+                line.split(" ", 1)[1]
+                for line in out.splitlines()
+                if line.startswith(label + " ")
+            ]
+            if kind not in received or kind == failure:
+                self.assertEqual(lines, [])
+            else:
+                assert body is not None
+                decoder = getattr(transfer.client.observations, label.replace("-", "_"))
+                self.assertEqual(lines, [json.dumps(decoder(body.decode()))])
+        self.assertEqual("root USB detached" in out, failure is None)
+        if failure:
+            self.assertEqual(received[-1], failure)
+            if replace:
+                self.assertIn("changed", errors)
+            if timeout:
+                self.assertIn("no matching", errors)
+        if incomplete:
+            self.assertIn("Incomplete observations: volume-metadata", errors)
