@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: MIT
 from ctypes.util import find_library
+import os
+from pathlib import Path
 import struct
 import unittest
+from unittest.mock import Mock, patch
 import zlib
 
+import seat_xlib
 from seat_xlib import (
     HEIGHT,
     PATCH,
@@ -20,6 +24,29 @@ TOKEN = "124568abcdef" + "0" * 20
 
 
 class SeatXlib(unittest.TestCase):
+    def test_failed_capture_cannot_be_replaced(self) -> None:
+        for failure in (
+            TimeoutError("pending"),
+            RuntimeError("missing completion"),
+            b"partial",
+        ):
+            helper = Mock()
+            helper.capture.side_effect = [failure, AssertionError("replacement")]
+            with (
+                self.subTest(failure=failure),
+                patch.dict("sys.modules", seat_capture=helper),
+                patch.dict(os.environ, XDG_RUNTIME_DIR="/generated"),
+                patch.object(seat_xlib.signal, "alarm"),
+                patch.object(seat_xlib, "drawable"),
+            ):
+                with self.assertRaises(
+                    ValueError if isinstance(failure, bytes) else type(failure)
+                ) as caught:
+                    seat_xlib.compare(77, TOKEN, 0)
+                if isinstance(failure, Exception):
+                    self.assertIs(caught.exception, failure)
+                helper.capture.assert_called_once_with(Path("/generated"), 38)
+
     def test_early_return_keeps_history_without_live_identity(self) -> None:
         trace = """sched_process_exec: filename=/wrapper pid=19 old_pid=19
 other-32 [001] ... sys_exit_execve: -13
@@ -65,6 +92,16 @@ sched_process_exec: filename=/runtime pid=24 old_pid=24"""
                 frame[i : i + PATCH * 3] = color * PATCH
         self.assertTrue(pixels(bytes(frame), expected(TOKEN, 0)))
         self.assertFalse(pixels(bytes(frame), expected(TOKEN, 1)))
+        with (
+            patch.object(seat_xlib.signal, "alarm"),
+            patch.object(seat_xlib, "drawable") as drawable,
+            patch.object(
+                seat_xlib, "capture", side_effect=[bytes(len(frame)), bytes(frame)]
+            ) as capture,
+        ):
+            seat_xlib.compare(77, TOKEN, 0)
+            self.assertEqual(capture.call_count, 2)
+            self.assertEqual(drawable.call_count, 3)
         frame[3 * (423 * WIDTH + 343)] ^= 1
         self.assertFalse(pixels(bytes(frame), expected(TOKEN, 0)))
 
