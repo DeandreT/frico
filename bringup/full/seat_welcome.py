@@ -22,6 +22,13 @@ def log(*fields: object) -> None:
     print("VIS", f"{clock():.3f}", *fields, flush=True)
 
 
+def optional_log(*fields: object) -> None:
+    try:
+        log(*fields)
+    except Exception:  # noqa: BLE001 - a failed diagnostic has no fallback sink
+        return
+
+
 def score(data: bytes | None, target: bytes) -> tuple[str, float | None]:
     if data is None:
         return "unreadable", None
@@ -103,6 +110,7 @@ class Sequence:
 
 RUNTIME = Path("/run/user/1000")
 pending = False
+progress: Callable[[Path, dict], None] | None = None
 
 
 def request() -> bytes:
@@ -115,13 +123,18 @@ def request() -> bytes:
     records: list[dict[str, object]] = []
     pending = True
     try:
-        data = seat_capture.capture(RUNTIME, timeout=22, report=records.append)
+        options = {} if progress is None else {"progress": progress}
+        data = seat_capture.capture(
+            RUNTIME, timeout=22, report=records.append, **options
+        )
     finally:
         if len(records) == 1:
             info = records[0]
             # An initial failure is still a failure even with a matched event.
             pending = info["request"] is not None and info["completion"] is None
-            log(
+            if info.get("progress_lost"):
+                optional_log("progress-coverage", "lost")
+            optional_log(
                 "typed-transfer",
                 info["outcome"],
                 "request",

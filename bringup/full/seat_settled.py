@@ -227,6 +227,16 @@ class Settled(Surfaces):
 class Passive(Trial):
     settled = True
 
+    def stop(self) -> None:
+        try:
+            super().stop()
+        finally:
+            if self.journal is not None:
+                try:
+                    self.journal.finish()
+                except Exception:  # noqa: BLE001 - preserve the original stop outcome
+                    visual.optional_log("journal-coverage", "unavailable")
+
 
 def main() -> int:
     markers = Path("/proc/cmdline").read_text().split()
@@ -240,12 +250,21 @@ def main() -> int:
         trial = Passive()
         if MISMATCH in markers:
             trial.roles = set()
-        result = run(trial, MARKER)
+        if trial.roles is not None and "frico.progress=once" in markers:
+            from seat_progress import observe
+
+            result = observe(trial, MARKER)
+        else:
+            result = run(trial, MARKER)
         if trial.roles is not None:
             log("prelogin-labels", *sorted(trial.roles or {"none-observed"}))
         return result
     if MISMATCH in markers:
         Settled.comparison = Comparison(float(os.environ["SEAT_MISMATCH_UNTIL"]))
+        if "SEAT_PROGRESS_FD" in os.environ:
+            from seat_progress import record
+
+            visual.progress = record
     return visual.main(Settled)
 
 
