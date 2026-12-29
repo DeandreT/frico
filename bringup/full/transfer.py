@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import termios
 import time
@@ -30,6 +31,29 @@ _RETURN_SECONDS = 30.0
 # Full strict request budget in the paired client.hands().
 _HANDS_SECONDS = 12.0
 _PLATFORM_SECONDS = 8.0
+
+
+def _setup_window(
+    fd: int, minutes: int, check: Callable[[], None], finish: Callable[[], bool]
+) -> None:
+    """Keep the installed connection until the final scheduled sample."""
+    start = time.monotonic()
+    deadline = start + minutes * 60
+    print(f"setup-window started minutes={minutes}", flush=True)
+    while True:
+        check()
+        state = client.status_once(fd, timeout=5)
+        check()
+        print(f"setup-window systemd state={state}", flush=True)
+        now = time.monotonic()
+        if finish() or now >= deadline:
+            reason = "early" if now < deadline else "elapsed"
+            print(f"setup-window {reason} seconds={now - start:.1f}", flush=True)
+            return
+        # Keep checks on the original clock grid. Never replay a missed check.
+        due = min(deadline, start + ((now - start) // 30 + 1) * 30)
+        while not finish() and (remaining := due - time.monotonic()) > 0:
+            time.sleep(min(1.0, remaining))
 
 
 def _psi_window(
@@ -374,6 +398,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="attach on fresh enumeration without a stream or pin (default wait 7200s)",
     )
+    parser.add_argument(
+        "--extra-minutes",
+        type=int,
+        metavar="N",
+        help="hold an installed observation 1–60 extra minutes before the last login; SIGUSR1 finishes the hold",
+    )
     persistence = getattr(client, "persistence", None)
     if callable(persistence):
         parser.add_argument(
@@ -519,6 +549,15 @@ def main(argv: list[str] | None = None) -> int:
         help="read two optional claim-order hints after installed display observations",
     )
     args = parser.parse_args(argv)
+    if args.extra_minutes is not None and (
+        not args.installed_trial
+        or args.persistence
+        or not 1 <= args.extra_minutes <= 60
+        or not callable(getattr(client, "status_once", None))
+    ):
+        parser.error(
+            "--extra-minutes requires 1–60, --installed-trial and the matching client; excludes --persistence"
+        )
     if args.present_summary and (
         not args.installed_trial
         or not args.display
@@ -634,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
     login = any(
         (
             args.login,
+            args.extra_minutes is not None,
             args.display,
             args.login_samples is not None,
             args.power,
@@ -741,7 +781,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(stage, json.dumps(states), flush=True)
 
+    finish_requested = False
+
+    def finish_setup(_signum: int, _frame: object) -> None:
+        nonlocal finish_requested
+        finish_requested = True
+
+    previous_handler = None
     try:
+        if args.extra_minutes is not None:
+            previous_handler = signal.signal(signal.SIGUSR1, finish_setup)
         capture = (
             _prepare_capture(args.capture_ufs) if args.capture_ufs is not None else None
         )
@@ -815,6 +864,16 @@ def main(argv: list[str] | None = None) -> int:
                         early_sent = False
                         if sample > 1:
                             time.sleep(delay)
+                        extended = sample == count and args.extra_minutes is not None
+                        if extended:
+                            stage = "installed setup window"
+                            assert check is not None
+                            _setup_window(
+                                fd, args.extra_minutes, check, lambda: finish_requested
+                            )
+                            previous_psi = previous_interface = None
+                            # Retain the last clock for regression checks only.
+                            previous_sample = 0
                         stage = f"login {sample}"
                         print(
                             stage, json.dumps(client.login(fd, **options)), flush=True
@@ -893,17 +952,27 @@ def main(argv: list[str] | None = None) -> int:
                                         if time.monotonic() + 4.5 > started + 30:
                                             print(stage, "skipped_budget", flush=True)
                                             break
+                                        baseline = None if extended else previous_ms
                                         observation: dict[str, Any] = dict(
                                             client.tracking_detail(
-                                                fd, previous_ms, args.stock_tracking
+                                                fd, baseline, args.stock_tracking
                                             )
                                             if args.tracking_detail
-                                            else client.stock_tracking(fd, previous_ms)
+                                            else client.stock_tracking(fd, baseline)
                                             if args.stock_tracking
-                                            else client.tracking2(fd, previous_ms)
+                                            else client.tracking2(fd, baseline)
                                             if args.tracking2
-                                            else client.tracking(fd, previous_ms)
+                                            else client.tracking(fd, baseline)
                                         )
+                                        if (
+                                            extended
+                                            and previous_ms is not None
+                                            and observation["sample_ms"] is not None
+                                            and observation["sample_ms"] <= previous_ms
+                                        ):
+                                            raise ValueError(
+                                                "tracking clock did not advance"
+                                            )
                                         interval_gap = observation.pop("gap", False)
                                         print(
                                             stage,
@@ -911,7 +980,8 @@ def main(argv: list[str] | None = None) -> int:
                                                 {
                                                     "previous_sample": previous_sample
                                                     or None,
-                                                    "gap": sample > previous_sample + 1
+                                                    "gap": extended
+                                                    or sample > previous_sample + 1
                                                     or interval_gap,
                                                     **observation,
                                                 }
@@ -1161,6 +1231,9 @@ def main(argv: list[str] | None = None) -> int:
     ) as exc:
         print(f"{stage}: {exc}", file=sys.stderr, flush=True)
         return 1
+    finally:
+        if previous_handler is not None:
+            signal.signal(signal.SIGUSR1, previous_handler)
     return 0
 
 

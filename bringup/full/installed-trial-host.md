@@ -33,6 +33,34 @@ then exits nonzero for incomplete observations even after detach.
 Stream and pin paths, `--feed-only`, interactive `--wait`, the
 RAM-only `--direct` test and UFS capture are incompatible with this mode.
 
+### Allow more time for Steam setup
+
+For a separate temporary installed observation, add `--login-samples 11
+--extra-minutes 25` to the example above. This gives roughly 30 minutes
+from the first login sample, plus probe and return time. The observer
+cannot tell whether Steam finished. At the deadline it proceeds even if an
+update is still running. Omit the return options for observation alone.
+
+`--extra-minutes N` accepts 1–60 whole minutes, implies login sampling
+(two samples by default), and excludes `--persistence`. It delays only
+the final sample. Without it, the usual timing and 11-sample cap stand.
+After `setup-window started`, the supervisor can send `SIGUSR1` to its
+own running **transfer.py child** to finish the extra wait early. A request
+after arming but before the window skips the extra wait. Neither request
+interrupts a probe, shortens the regular schedule or commands a reboot.
+
+The host keeps the exclusive descriptor, checks the endpoint and requests
+strict systemd status at entry, every 30 seconds and on exit. Each request
+has a five-second timeout. Missed checks are skipped. A failed check stops
+observation before return. There are no login or progress samples during
+the wait. The final login and selected probes run afresh; pressure and
+interface counters start new baselines and tracking reports a gap. Guest
+intervals and counters may span the pause and cannot show continuous
+progress. Terminal probes and any requested fresh bootloader challenge
+follow as usual.
+
+### Persistence and return
+
 With the paired persistence client and responder, add `--persistence` to
 read the trial service's result once after the other observations. This
 4.5-second query never starts a write. `written` records the first start;
