@@ -129,6 +129,9 @@ fn emitted(text: &str, level: Option<&str>, emitter: &str, pattern: &str) -> boo
     for literal in parts {
         // The four-camera stall report ends directly in the last gain.
         let (number, tail) = if literal.is_empty() {
+            if !rest.bytes().all(|b| b.is_ascii_digit()) || rest.parse::<u32>().is_err() {
+                return false;
+            }
             (rest, "")
         } else if let Some(pair) = rest.split_once(literal) {
             pair
