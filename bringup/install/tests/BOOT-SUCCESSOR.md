@@ -49,3 +49,20 @@ cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml \
   --locked --offline --target-dir "$WORK/native" --test return_order \
   --run-ignored only -E 'test(=prefix::versioned::successor::boot_successor)'
 ```
+
+## Direct maintenance with a captured suffix
+
+The separate [update path](../README.md#guarded-boot-updates) keeps the
+short canonical image intact and delivers the complete partition. The
+fixture installs the longer image first, then uses private PTYs for the
+shorter update and exact return without an intervening stock write. It
+uses generated kernel, DT and installer bytes in the host packaging step;
+the Rust session runs on regular files. The test checks the nonzero stock
+suffix, host input and kit changes, missing, stale and wrong installation
+records, live suffix and companion drift, and the complete used userdata.
+
+```sh
+cargo +nightly nextest run --manifest-path bringup/install/Cargo.toml \
+  --locked --offline --target-dir "$WORK/native" --test return_order \
+  --run-ignored only -E 'test(=prefix::versioned::update::direct_update)'
+```

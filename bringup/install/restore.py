@@ -10,7 +10,7 @@ import sys
 import uuid
 
 from installer import BLOCK, HEADER, package, sha, transfer
-from provision import embedded, file_hash, layout
+from provision import Layout, embedded, file_hash, layout
 from state_spec import MARKER, parse
 from storage import require_guarded_init, reuse
 
@@ -37,16 +37,8 @@ def chunks(data: bytes) -> bytes:
     )
 
 
-def restore_plan(
-    images: Path,
-    capture_sha256: str,
-    media: Path,
-    receipt: str,
-    *,
-    state_spec_sha256: str | None = None,
-    root: Path | None = None,
-) -> bytes:
-    """Use independently retained pins, never a new capture of the installed system."""
+def capture(images: Path, capture_sha256: str) -> tuple[bytes, Layout, bytes, bytes]:
+    """Verify the complete original boot and companions against the retained pin."""
     if images.resolve() != images.absolute() or images.name != "images":
         raise ValueError("expected original installed images directory")
     manifest = regular(images / "installed.json", 4096)
@@ -80,6 +72,39 @@ def restore_plan(
         b"ANDROID!"
     ):
         raise ValueError("invalid installed capture")
+    return geometry, target, stock, bytes(context)
+
+
+def installation(
+    payload: bytes, geometry: bytes, identity: bytes, spec: bytes
+) -> bytes:
+    return (
+        HEADER.pack(
+            b"FRICOI02" if spec else b"FRICOI01",
+            1,
+            len(payload),
+            sha(geometry),
+            identity,
+        )
+        + chunks(payload)
+        + spec
+    )
+
+
+def restore_plan(
+    images: Path,
+    capture_sha256: str,
+    media: Path,
+    receipt: str,
+    *,
+    state_spec_sha256: str | None = None,
+    root: Path | None = None,
+    stock_suffix: bool = False,
+) -> bytes:
+    """Use independently retained pins, never a new capture of the installed system."""
+    geometry, target, stock, context = capture(images, capture_sha256)
+    if stock_suffix and (root is None or state_spec_sha256 is None):
+        raise ValueError("stock suffix requires a guarded pair")
     paired = regular(media / "boot.img", len(stock))
     path = media / "state.spec"
     raw = regular(path, 256)
@@ -109,20 +134,11 @@ def restore_plan(
         or paired == stock[: len(paired)]
     ):
         raise ValueError("invalid paired boot")
-    original = (
-        HEADER.pack(
-            b"FRICOI02" if spec else b"FRICOI01",
-            1,
-            len(paired),
-            sha(geometry),
-            identity,
-        )
-        + chunks(paired)
-        + spec
-    )
+    full = paired + stock[len(paired) :]
+    original = installation(full if stock_suffix else paired, geometry, identity, spec)
     if sha(original).hex() != receipt:
         raise ValueError("wrong final boot installation receipt")
-    current = sha(paired + stock[len(paired) :])
+    current = sha(full)
     return (
         HEADER.pack(
             b"FRICOR02" if spec else b"FRICOR01", 1, len(stock), sha(geometry), identity
@@ -145,6 +161,11 @@ def main() -> None:
             cmd.add_argument("--" + name, type=Path, required=True)
         cmd.add_argument("--capture-sha256", required=True)
         cmd.add_argument("--boot-receipt", required=True)
+        cmd.add_argument(
+            "--stock-suffix",
+            action="store_true",
+            help="reconstruct a guarded boot_update.py full-partition installation",
+        )
         cmd.add_argument("--state-spec-sha256")
         cmd.add_argument("--root", type=Path)
     prepare.add_argument("--bundle", type=Path, required=True)
@@ -163,6 +184,7 @@ def main() -> None:
         a.boot_receipt,
         state_spec_sha256=a.state_spec_sha256,
         root=a.root,
+        stock_suffix=a.stock_suffix,
     )
     if a.command == "prepare":
         package(a.bundle, a.init, a.installer, raw)
