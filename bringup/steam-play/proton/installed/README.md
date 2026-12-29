@@ -10,6 +10,10 @@ physical support or Steam-managed launch.
 
 ## Public sources and generated controls
 
+On this diagnostic topic use [early boot evidence](EARLY.md) for the
+instrumented PID 1 and its paired host. An ordinary init lacks the required
+stage records.
+
 Use a complete repository with the objects listed in [sources.py](sources.py).
 From the topic root, with `W` an empty absolute private directory:
 
