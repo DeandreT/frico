@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, pipe};
 use std::process::{Command, Stdio};
 
+#[cfg(all(feature = "tracking-detail", not(feature = "display-test")))]
+pub(crate) mod detail;
 #[cfg(all(feature = "tracking2", not(feature = "display-test")))]
 pub(crate) mod interval;
 
@@ -218,6 +220,10 @@ fn window(data: &[u8]) -> Option<(&'static str, Spans)> {
 const FILTER: &str = "--grep=IMU stream|Wear sensor:|SLAM tracking|frame set |6DoF:|HMD pose update thread|Headset worn|Headset taken off";
 
 fn query(lines: &str, filter: &str) -> Option<Vec<u8>> {
+    journal(lines, filter, false, false)
+}
+
+fn journal(lines: &str, filter: &str, detail: bool, stock: bool) -> Option<Vec<u8>> {
     // journalctl --grep returns 1 with no output for a valid empty search.
     // Bound diagnostics in the same pipe; any diagnostic invalidates JSON.
     let (reader, writer) = pipe().ok()?;
@@ -233,18 +239,26 @@ fn query(lines: &str, filter: &str) -> Option<Vec<u8>> {
             "-o",
             "json",
             lines,
-            "--output-fields=_UID,_SYSTEMD_USER_UNIT,_TRANSPORT,SYSLOG_IDENTIFIER,MESSAGE",
+            if detail {
+                "--output-fields=_UID,_SYSTEMD_USER_UNIT,_SYSTEMD_UNIT,_TRANSPORT,_STREAM_ID,SYSLOG_IDENTIFIER,MESSAGE"
+            } else {
+                "--output-fields=_UID,_SYSTEMD_USER_UNIT,_TRANSPORT,SYSLOG_IDENTIFIER,MESSAGE"
+            },
             "--case-sensitive=yes",
             filter,
             "_UID=1000",
             "_SYSTEMD_USER_UNIT=steamvr.service",
             "_TRANSPORT=stdout",
+        ])
+        .args(if stock {
+            ["+", "_UID=0", "_SYSTEMD_UNIT=pico4-slamd.service", "_TRANSPORT=stdout", "SYSLOG_IDENTIFIER=pico4-slamd"]
+        } else {[
             "+",
             "_UID=1000",
             "_SYSTEMD_USER_UNIT=steamvr-logs.service",
             "_TRANSPORT=journal",
             "SYSLOG_IDENTIFIER=vrserver",
-        ])
+        ]})
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
