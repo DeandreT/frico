@@ -12,6 +12,7 @@ from typing import cast
 
 from ._paths import SessionAuditError, TwoLayerRoot, read_json_vpath
 from ._steamvr import DRIVER_MONADO_PATH, REMAP_DEST_PATH, REMAP_LINK_PATH
+from ._volume import volume_fragment
 from .handoff import (
     STEAM_RECOVERY_ARGS_REL,
     STEAM_USER_ENV_DROPIN_REL,
@@ -41,7 +42,10 @@ def build(
     output: Path,
     *,
     frame_recovery_steam_client_env: bool = False,
+    steam_volume_only: bool = False,
 ) -> None:
+    if steam_volume_only and frame_recovery_steam_client_env:
+        raise SessionAuditError("Select only one Steam client option")
     root = TwoLayerRoot(base, pico, strict=True)
     dest = _validate_fresh_seed_dir(output, protected_roots=[base, pico])
     contract = _load_steamvr_contract_module()
@@ -107,7 +111,9 @@ def build(
         raise SessionAuditError("Invalid merged PICO controller layouts")
 
     client: list[tuple[str, bytes]] = []
-    if frame_recovery_steam_client_env:
+    if steam_volume_only:
+        client = [volume_fragment(root)]
+    elif frame_recovery_steam_client_env:
         # Use the image's user-unit directory even before SteamOS creates home.
         directory = "etc/systemd/user/steam.service.d"
         args = recovery_steam_args(root)
@@ -148,7 +154,13 @@ def main() -> None:
     parser.add_argument("--base-root", type=Path, required=True)
     parser.add_argument("--pico-overlay", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
+    client = parser.add_mutually_exclusive_group()
+    client.add_argument(
+        "--steam-volume-only",
+        action="store_true",
+        help="Request only the Steam volume handler on the reviewed Frame image",
+    )
+    client.add_argument(
         "--frame-recovery-steam-client-env",
         action="store_true",
         help="Stage PICO Steam client settings for the reviewed Frame recovery image",
@@ -160,6 +172,7 @@ def main() -> None:
             args.pico_overlay,
             args.output,
             frame_recovery_steam_client_env=args.frame_recovery_steam_client_env,
+            steam_volume_only=args.steam_volume_only,
         )
     except (OSError, SessionAuditError) as exc:
         parser.error(str(exc))

@@ -99,8 +99,9 @@ _RECOVERY_INPUTS = {
 }
 
 
-def recovery_steam_args(root: TwoLayerRoot) -> bytes:
-    """Keep the vendor basename so later owner and update overrides still win."""
+def check_recovery_steam(root: TwoLayerRoot, fragment: str) -> list[str]:
+    """Verify the recovery launch chain and return distinct user unit roots."""
+    directories = []
     for name, digest in _RECOVERY_INPUTS.items():
         data, entry, _ = root.read_bytes(name, max_bytes=16384)
         if (
@@ -109,13 +110,14 @@ def recovery_steam_args(root: TwoLayerRoot) -> bytes:
             or hashlib.sha256(data).hexdigest() != digest
         ):
             raise _paths.SessionAuditError("Unrecognized Frame recovery Steam inputs")
+    # System-wide portion of the default user-manager search order.
     for prefix in (
-        "etc",
         "etc/xdg",
+        "etc",
         "run",
-        "usr/local/lib",
         "usr/local/share",
         "usr/share",
+        "usr/local/lib",
         "usr/lib",
     ):
         if prefix == "etc/xdg":
@@ -128,7 +130,7 @@ def recovery_steam_args(root: TwoLayerRoot) -> bytes:
                     raise _paths.SessionAuditError(
                         "Conflicting Frame recovery Steam override"
                     )
-            # The stock XDG alias repeats the already checked /etc directory.
+            # The stock XDG alias repeats the /etc directory checked next.
             # A missing child below a valid alias resolves as unresolved_symlink.
             alias = root.resolve(path)
             if (
@@ -140,7 +142,8 @@ def recovery_steam_args(root: TwoLayerRoot) -> bytes:
             ):
                 continue
         unit = f"{prefix}/systemd/user/steam.service"
-        paths = [unit + ".d/60-pico4-env.conf"]
+        directories.append(f"{prefix}/systemd/user")
+        paths = [unit + ".d/" + fragment]
         if prefix != "usr/lib":
             paths.extend((unit, unit + ".d/disable_bootstrapper.conf"))
         for path in paths:
@@ -148,6 +151,12 @@ def recovery_steam_args(root: TwoLayerRoot) -> bytes:
                 raise _paths.SessionAuditError(
                     "Conflicting Frame recovery Steam override"
                 )
+    return directories
+
+
+def recovery_steam_args(root: TwoLayerRoot) -> bytes:
+    """Keep the vendor basename so later owner and update overrides still win."""
+    check_recovery_steam(root, "60-pico4-env.conf")
     return b'[Service]\nEnvironment="STEAM_EXTRA_ARGS=-skipinitialbootstrap -cef-use-vulkan"\n'
 
 
