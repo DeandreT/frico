@@ -165,7 +165,9 @@ fn scan(path: &Path, uid: u32, cancelled: &AtomicBool) -> Result<String> {
         return Err("incomplete");
     }
     // SAFETY: fstatfs succeeded above.
-    if unsafe { fs.assume_init() }.f_type != libc::TMPFS_MAGIC {
+    let kind = unsafe { fs.assume_init() }.f_type;
+    // musl uses unsigned long for f_type; libc exports the magic as long.
+    if i128::from(kind) != i128::from(libc::TMPFS_MAGIC) {
         return Err("mismatch");
     }
     let before = root.metadata().map_err(error)?;
