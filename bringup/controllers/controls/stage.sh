@@ -1,7 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 set -eu
-test "$#" = 3 || exit 2
+if [ "$#" != 3 ]; then
+    [ "$#" = 4 ] && [ "$4" = --permanent-maintenance ] || exit 2
+fi
 root=$1
 here=$(dirname "$0")
 unit=frico-pico-controls.service
@@ -10,6 +12,11 @@ wants=$root/etc/systemd/user/steamvr.service.wants
 mkdir "$root"
 mkdir -p "$bin" "$wants"
 install -m644 "$here/dashboard.py" "$here/panel.py" "$bin/"
+if [ "$#" = 4 ]; then
+    install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$bin/"
+    sed -i 's/^from panel import Panel$/from maintenance_panel import MaintenancePanel as Panel/' "$bin/dashboard.py"
+    grep -qx 'from maintenance_panel import MaintenancePanel as Panel' "$bin/dashboard.py"
+fi
 install -m644 "$2" "$bin/libpico_panel.so"
 install -m755 "$3" "$bin/pico-station"
 install -Dm644 "$here/$unit" "$root/usr/lib/systemd/user/$unit"

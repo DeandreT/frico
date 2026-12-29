@@ -1,6 +1,7 @@
 # Opt-in bootloader request
 
-`maintenance.py` stays outside `stage.sh` and the dashboard. It has no
+Only the [permanent-install option](README.md#maintenance-optional)
+stages `maintenance.py` and its dashboard panel. The backend has no
 command-line entry point. The only intended caller is the `steamos`
 PICO Controls user service (UID 1000, unified cgroup, `NoNewPrivileges=yes`).
 The context check prevents accidental use; login1 and polkit decide access.

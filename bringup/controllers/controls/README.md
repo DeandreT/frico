@@ -51,6 +51,28 @@ holds the fan/driver UART lock per transaction. One panel instance and
 one operation at a time are allowed. Do not use another motor client
 concurrently.
 
+## Maintenance (optional)
+
+**Only enable this on a working permanent Frico boot. Never enable it
+for an Android-selected temporary trial.** The panel cannot verify what
+the device will boot next. The standard build below omits Maintenance.
+For a future permanent installation, pass `--permanent-maintenance`
+after the build directory argument to `build.sh`. This adds the panel and
+[login1 backend](MAINTENANCE.md) to that new overlay only.
+
+Save your work. Choose **Maintenance → Restart to Fastboot** to check
+availability. **Cancel**, switching tabs or closing the dashboard before
+confirmation declines the request. Only **Yes, Restart** authorizes the
+worker to proceed. It checks again; the earlier check reserves nothing.
+After confirmation you cannot cancel, and the tab offers no second attempt
+in that dashboard process.
+
+**Request accepted** acknowledges the request only. Unsaved work can be
+lost and the device may restart normally. A failed request can still
+leave Fastboot selected for a later restart. If the outcome is uncertain,
+the restart may already be in progress. Do not retry. A displayed selection
+is the last observation; another caller can change it.
+
 ## Assemble a new overlay
 
 Use the [full Phoenix assembly](../../full/ASSEMBLY.md), including the
@@ -80,6 +102,6 @@ and event layout are pinned to [OpenVR](https://github.com/ValveSoftware/openvr/
 `IVROverlay_028` and `IVRCompositor_028`. No Valve code ships here.
 
 For generated controls run `python3 -B -m unittest discover -s
-bringup/controllers/controls -p test_controls.py`. These use fake commands
+bringup/controllers/controls -p 'test_*.py'`. These use fake commands
 and input events. They cannot establish optical aim, headset visibility,
 real pairing, motor travel or live compositor compatibility.
