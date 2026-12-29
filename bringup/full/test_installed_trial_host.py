@@ -104,6 +104,12 @@ class InstalledTrialTests(InstalledTrialFixture):
     def test_setup_replacement_stops(self) -> None:
         self.setup_schedule("replacement")
 
+    def test_setup_late_status_at_expiry_stops(self) -> None:
+        self.setup_schedule("late-expiry")
+
+    def test_setup_late_status_after_signal_stops(self) -> None:
+        self.setup_schedule("late-signal")
+
     def test_setup_missed_checks_do_not_accumulate(self) -> None:
         now = 0.0
         checks = []
@@ -131,7 +137,7 @@ class InstalledTrialTests(InstalledTrialFixture):
         prior = signal.getsignal(signal.SIGUSR1)
         count = 11 if case == "elapsed" else 2
         start = (count - 1) * 30
-        end = start + (1500 if case == "elapsed" else 7)
+        end = start + (1500 if case in ("elapsed", "late-expiry") else 7)
 
         def pause(seconds: float) -> None:
             nonlocal now
@@ -139,7 +145,7 @@ class InstalledTrialTests(InstalledTrialFixture):
                 time.sleep(seconds)
                 return
             now += seconds
-            if case == "early" and now == end:
+            if case in ("early", "late-signal") and now == end:
                 signal.raise_signal(signal.SIGUSR1)
 
         def answer(kind: bytes, body: bytes) -> bytes:
@@ -148,6 +154,7 @@ class InstalledTrialTests(InstalledTrialFixture):
             return token
 
         def peer(status: bytes) -> None:
+            nonlocal now
             self.status(status)
             check = status
             for i in range(count):
@@ -156,6 +163,10 @@ class InstalledTrialTests(InstalledTrialFixture):
                     for due in [*range(start, end, 30), end]:
                         check = self.token(b"STATUS")
                         self.assertEqual(now, due)
+                        if case.startswith("late-") and due == end:
+                            now += 6 if case == "late-signal" else 5
+                            self.status(check)
+                            return
                         if case == "invalid":
                             self.reply(
                                 b"FRICO_OS_V1 " + check + b" pid1=systemd state=offline"
@@ -226,7 +237,12 @@ class InstalledTrialTests(InstalledTrialFixture):
         self.assertEqual(signal.getsignal(signal.SIGUSR1), prior)
         out = self.output.getvalue()
         self.assertEqual(result, int(case != "elapsed"), self.errors.getvalue())
-        if case in ("invalid", "replacement"):
+        if case.startswith("late-"):
+            self.assertIn(
+                "installed status exceeded its deadline", self.errors.getvalue()
+            )
+            self.assertNotIn("login 2 ", out)
+        if case in ("invalid", "replacement", "late-expiry", "late-signal"):
             self.assertIn("installed setup window:", self.errors.getvalue())
             self.assertNotIn("root USB detached", out)
             self.assertNotIn("present-summary", out)

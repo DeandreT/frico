@@ -42,7 +42,11 @@ def _setup_window(
     print(f"setup-window started minutes={minutes}", flush=True)
     while True:
         check()
-        state = client.status_once(fd, timeout=5)
+        timeout = 5
+        status_deadline = time.monotonic() + timeout
+        state = client.status_once(fd, timeout=timeout)
+        if time.monotonic() >= status_deadline:
+            raise TimeoutError("installed status exceeded its deadline")
         check()
         print(f"setup-window systemd state={state}", flush=True)
         now = time.monotonic()
