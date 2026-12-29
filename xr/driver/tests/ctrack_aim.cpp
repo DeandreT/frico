@@ -120,6 +120,8 @@ struct Result {
     Error conversion, motion, peak, fallback, unpredicted, lookup_delta, optical;
 };
 
+#include "ctrack_shadow.hpp"
+
 struct Session {
     const Rig &rig;
     const Models &models;
@@ -131,6 +133,7 @@ struct Session {
     timing::Before pre[2];
     OutputPose previous[2];
     bool ok = true;
+    std::shared_ptr<timing::Log> trace;
     uint64_t count = 0;
     pico4_ctrack wrapper{}; // Destroy Runner before the callback's other state.
 
@@ -143,6 +146,10 @@ struct Session {
         };
         auto observe = [this](int64_t t, const Pose &, const HandFrameStats *, const OutputPose *out) {
             std::lock_guard<std::mutex> lock(mutex);
+            if (!trace)
+                trace = timing::logbook;
+            if (!t)
+                trace->batches.push_back(out[kRight].t_unpredicted_ns);
             if (t) {
                 image_time = t;
                 std::copy_n(out, 2, raw);
@@ -203,6 +210,8 @@ struct Session {
                     &wrapper, h == kLeft ? PICO4_BLEMCU_LEFT : PICO4_BLEMCU_RIGHT, t, &rel);
                 const auto flags = rel.relation_flags;
                 bool flagged = flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+                if (std::string(name) == "left" && h == kRight && i >= 45)
+                    shadow::visibility(t, o, valid, flags, st);
                 s.valid += valid;
                 s.flagged += flagged;
                 if (valid && !flagged && previous[h].has_position &&
@@ -239,6 +248,8 @@ struct Session {
                     continue;
                 }
                 Pose actual(rotation, position);
+                if (restore && h == kLeft && score)
+                    shadow::save(i, t, pre[h], o, actual);
                 if (restore && h == kLeft && score && i >= 8 && i <= 48) {
                     auto query = runner.pose_at(h, t).T_WM;
                     restored.observe(pre[h], o, st, query, actual, xyz[h], t);
@@ -268,6 +279,7 @@ struct Session {
         if (restore) {
             restored.report(41);
             failures.report(9);
+            shadow::reference(restored, failures);
         }
         for (Hand h : {kLeft, kRight}) {
             const auto &s = results[h];
@@ -295,14 +307,17 @@ struct Session {
                             "misses=%d first=%d last=%d\n",
                             s.optical.mm, s.optical.deg, s.unpredicted.mm, s.unpredicted.deg,
                             s.lookup_delta.mm, s.lookup_delta.deg, s.misses, s.first_miss, s.last_miss);
+            shadow::baseline(s, pass, restore && h == kLeft);
             ok &= pass;
         }
     }
 };
 
 int main(int argc, char **argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc != 2)
         return 2;
+    shadow::controls();
     fs::path path(argv[1]);
     Models models;
     Levers lever;
@@ -326,5 +341,8 @@ int main(int argc, char **argv) {
     both.run("restore", 50, 3, 3, 1);
     std::printf("Delivered %llu sets, 10 IMU/hand/set, no drops, missing heads or timeouts\n",
                 (unsigned long long)(left.count + right.count + both.count));
+    for (Session *session : {&left, &right, &both})
+        session->wrapper.runner->stop();
+    shadow::report(*left.trace, *right.trace, *both.trace, xyz[kLeft]);
     return left.ok && right.ok && both.ok ? 0 : 1;
 }

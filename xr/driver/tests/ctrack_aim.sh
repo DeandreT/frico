@@ -22,8 +22,24 @@ src = p.read_text()
 anchor = "if (!hfkf_.update(p, v, q, gain, params_.rate_flag)) {"
 if src.count(anchor) != 1:
     raise SystemExit("unexpected prediction source")
-p.write_text(src.replace(anchor, """::timing::record(hand_, pose.t_ns, p, v, q, ramp * hT, hR);
-        """ + anchor))
+def insert(key, text, count=1):
+    global src
+    if src.count(key) != count:
+        raise SystemExit("unexpected smoother boundary: " + key)
+    src = src.replace(key, key + "\n" + text)
+
+src = src.replace(anchor, """::timing::record(hand_, pose.t_ns, p, v, q, ramp * hT, hR);
+        ::timing::begin(hand_, pose.t_ns);
+        """ + anchor)
+insert("hfkf_.reset();", "::timing::reset(hand_);", 2)
+insert("HighFreqSmoother::update(Vec3 &p, Vec3 &v, Quat &q, double s, bool rate_flag)\n{",
+       "::timing::start(initialized_, p, v, q, s, rate_flag);")
+insert("P_[i] *= 1.0 - K;", "::timing::channel(i, K, P_[i]);")
+insert("q = (q_ref_ * quat_exp(Vec3(x_[6], x_[7], x_[8]))).normalized();",
+       "::timing::finish(p, v, q);")
+insert("finish_output(pose, s, zero_acc, zero_ang_acc);",
+       "::timing::observe(hand_, s.t, still3dof_, tracked_, out_);")
+p.write_text(src)
 PY
 flags=(-std=c++17 -O2 -ffp-contract=off -pthread -ffunction-sections -fdata-sections
        -isystem /usr/include/eigen3 -isystem "$xrt/include" -isystem "$xrt/auxiliary" -I.)

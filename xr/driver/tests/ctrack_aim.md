@@ -1,5 +1,44 @@
 # Offline CTrack Runner to aim
 
+## Same-input timing comparison
+
+Use the command below once for both the reference and the shadow. The
+launcher adds read-only observations to a disposable copy of the pinned
+IMU source. Keep models and per-sample observations private. The original
+strict exposure test keeps its failure exit status. Require the original
+stage and exposure gates, the fixed recurrence check and the final shadow
+summary before interpreting any comparison. An exception or missing
+summary leaves the comparison unqualified.
+
+Each worker records the ramped inputs, source time, reset generation,
+initialization, confidence, rate flag, gains, posterior variances and
+outputs of every smoother update. After joining all workers, reconstruct
+the nine fixed-step channels independently. Reject differences of 1e-12
+or more in gain, variance, position (m) or velocity (m/s), and rotation
+differences of 1e-8 rad or more. Direct controls cover first use, reset,
+4 and 8 ms intervals and a deliberately corrupted output.
+
+For the left position shadow, retain the original first result after
+each initialization. On subsequent calls advance the shadow position by
+the **previous** output velocity times elapsed source seconds, then apply
+the original component gains to the original ramped input positions.
+Carry only that position forward. Do not shift timestamps to account
+for the ramp or change the measurement, velocity or rotation. Substitute
+the resulting position in a copy of the observed output for the original
+signed lookup and independent aim transform. The exposure comparison
+includes restoration sets 8–49; the prediction-stamp comparison stops
+at 48 so truth remains in range. Negative signed changes mean smaller
+position error. The shadow never changes the next fused input.
+
+The right-hand diagnostic distinguishes current source timestamps from
+optical acceptance. Count repeated model origins (within 1e-9 m of the
+prior input), 3DoF flags and tracker lock separately. IMU-only publication
+callbacks can repeat a right timestamp or skip intermediate states.
+The actual wrapper flags are observed only at the original exposure
+queries. These observations do not establish wall-clock selection,
+physical behavior or the effect of feeding altered positions back into
+the estimator.
+
 Use the [motion fixture](ctrack_motion.md) and its private scratch rules. The
 second argument here is the parent of both `include` and `auxiliary` in the
 same pinned Monado revision. Only public headers are needed. From the repo root:
