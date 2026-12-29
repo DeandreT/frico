@@ -1,0 +1,463 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Guest-only companion to observe-station. No calls to the supplicant."""
+
+import ctypes as c
+import json
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import time
+
+BUS = "org.freedesktop.DBus"
+SYSTEM = "org.freedesktop.systemd1"
+NM = "org.freedesktop.NetworkManager"
+WPA = "fi.w1.wpa_supplicant1"
+UNITS = {"wpa_supplicant.service": "wpa", "NetworkManager.service": "nm"}
+NAMES = {WPA: "wpa", NM: "nm", SYSTEM: "manager"}
+MANAGER = "/org/freedesktop/systemd1"
+DAEMON = "/org/freedesktop/DBus"
+NETWORK = "/org/freedesktop/NetworkManager"
+RESULTS = "success exit-code signal core-dump timeout watchdog start-limit-hit oom-kill resources protocol exec-condition"
+JOBS = "done canceled timeout failed dependency skipped invalid assert unsupported collected once frozen"
+FIELDS = (
+    "Id,LoadState,ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus,"
+    "ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic,NRestarts"
+)
+ROOT = Path("/")
+now = time.monotonic_ns
+
+
+def known(value, options):
+    return value if value in options.split() else "unknown"
+
+
+def number(text):
+    return int(text) if re.fullmatch("[0-9]{1,20}", text) else None
+
+
+def unit(data, generations):
+    if data.get("LoadState") != "loaded":
+        return {"load": known(data.get("LoadState"), "not-found masked error")}
+    start = number(data.get("ExecMainStartTimestampMonotonic", ""))
+    end = number(data.get("ExecMainExitTimestampMonotonic", ""))
+    pid = number(data.get("MainPID", ""))
+    process = "unknown"
+    if pid == 0:
+        process = "none"
+    elif pid and start:
+        process = generations.setdefault((pid, start), len(generations) + 1)
+    code = {"1": "exit", "2": "signal", "3": "core"}.get(data.get("ExecMainCode"))
+    status = number(data.get("ExecMainStatus", ""))
+    return {
+        "process": process,
+        "start_us": start or None,
+        "exit_us": end or None,
+        "exit": [code, status] if end and code and status is not None else None,
+        "restarts": number(data.get("NRestarts", "")),
+        "active": known(
+            data.get("ActiveState"), "active inactive failed activating deactivating reloading"
+        ),
+        "sub": known(
+            data.get("SubState"),
+            "running dead failed start start-pre stop stop-sigterm stop-sigkill auto-restart exited",
+        ),
+        "result": known(data.get("Result"), RESULTS),
+    }
+
+
+def services(generations):
+    # One root manager query, independent of the monitored connection.
+    try:
+        reply = subprocess.run(
+            [
+                "/usr/bin/systemctl",
+                "--system",
+                "--no-pager",
+                "--no-ask-password",
+                "show",
+                "--property=" + FIELDS,
+                *UNITS,
+            ],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=3,
+            text=True,
+            env={"LC_ALL": "C", "PATH": "/usr/bin"},
+        )
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except (OSError, UnicodeError):
+        return "unknown"
+    result = {"nm": "unknown", "wpa": "unknown"}
+    for block in reply.stdout.strip().split("\n\n"):
+        data = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        label = UNITS.get(data.get("Id"))
+        if label and (reply.returncode == 0 or data.get("LoadState") == "not-found"):
+            result[label] = unit(data, generations[label])
+    return result
+
+
+def radio():
+    base = ROOT / "sys/class/rfkill"
+    try:
+        entries = list(base.iterdir())
+    except FileNotFoundError:
+        return "no-class"
+    except OSError:
+        return "read-error"
+    try:
+        return (
+            sorted(
+                [{"0": False, "1": True}[(entry / k).read_text().strip()] for k in ("soft", "hard")]
+                for entry in entries
+                if (entry / "type").read_text().strip() == "wlan"
+            )
+            or "no-wlan"
+        )
+    except (OSError, KeyError, UnicodeError):
+        return "read-error"
+
+
+def counters():
+    # Cumulative, guest-wide context only. Never assign a victim from these.
+    out = {}
+    for key, path, pattern in (
+        ("oom_kill", "proc/vmstat", r"^oom_kill (\d+)$"),
+        ("memory_full_us", "proc/pressure/memory", r"^full .* total=(\d+)$"),
+    ):
+        try:
+            found = re.search(pattern, (ROOT / path).read_text(), re.M)
+            out[key] = number(found[1]) if found else None
+        except (OSError, UnicodeError):
+            out[key] = None
+    return out
+
+
+def snapshot(processes):
+    start = now()
+    result = services(processes)
+    end = now()
+    try:
+        (ROOT / "etc/NetworkManager/conf.d/99-valve-wifi-backend.conf").lstat()
+        override = True
+    except FileNotFoundError:
+        override = False
+    except OSError:
+        override = None
+    return dict(
+        start_ns=start,
+        unit_end_ns=end,
+        services=result,
+        rfkill=radio(),
+        backend_override_present=override,
+        pressure=counters(),
+    )
+
+
+def check(rc):
+    if rc < 0:
+        raise OSError(-rc, "bus")
+    return rc
+
+
+def fields(lib, message, signature):
+    values = []
+    for kind in signature:
+        value = {"s": c.c_char_p, "o": c.c_char_p, "u": c.c_uint32, "b": c.c_int}[kind]()
+        if check(lib.sd_bus_message_read_basic(message, ord(kind), c.byref(value))) != 1:
+            raise ValueError
+        item = value.value
+        values.append(item.decode() if isinstance(item, bytes) else item)
+    return values
+
+
+class Bus:
+    """One ordinary system connection. AddMatch only; never become a monitor."""
+
+    def __init__(self):
+        self.lib = c.CDLL("libsystemd.so.0")
+        self.lib.sd_bus_message_get_sender.restype = c.c_char_p
+        self.lib.sd_bus_message_get_path.restype = c.c_char_p
+        self.ptr = c.c_void_p()
+        check(self.lib.sd_bus_open_system(c.byref(self.ptr)))
+
+    def close(self):
+        self.lib.sd_bus_close_unref(self.ptr)
+
+    def call(self, name, path, interface, method, signature="", *args):
+        lib = self.lib
+        m, reply = c.c_void_p(), c.c_void_p()
+        try:
+            check(
+                lib.sd_bus_message_new_method_call(
+                    self.ptr,
+                    c.byref(m),
+                    name.encode(),
+                    path.encode(),
+                    interface.encode(),
+                    method.encode(),
+                )
+            )
+            check(lib.sd_bus_message_set_auto_start(m, 0))
+            for arg in args:
+                check(lib.sd_bus_message_append_basic(m, ord("s"), arg.encode()))
+            check(lib.sd_bus_call(self.ptr, m, c.c_uint64(2_000_000), None, c.byref(reply)))
+            return fields(lib, reply, signature)
+        finally:
+            lib.sd_bus_message_unref(m)
+            lib.sd_bus_message_unref(reply)
+
+    def daemon(self, method, signature="", *args):
+        return self.call(BUS, DAEMON, BUS, method, signature, *args)
+
+    def subscribe(self):
+        for name in NAMES:
+            self.daemon(
+                "AddMatch",
+                "",
+                f"type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{name}'",
+            )
+        for member in ("JobNew", "JobRemoved"):
+            for name in UNITS:
+                self.daemon(
+                    "AddMatch",
+                    "",
+                    f"type='signal',sender='{SYSTEM}',interface='{SYSTEM}.Manager',member='{member}',arg2='{name}'",
+                )
+        self.daemon(
+            "AddMatch",
+            "",
+            f"type='signal',sender='{NM}',interface='{NM}.Device',member='StateChanged'",
+        )
+        self.daemon(
+            "AddMatch",
+            "",
+            f"type='signal',sender='{NM}',path='{NETWORK}',interface='{NM}',member='DeviceRemoved'",
+        )
+        self.call(SYSTEM, MANAGER, SYSTEM + ".Manager", "Subscribe")
+
+    def ready(self):
+        # v257.7: require running, not just an open connection or dispatch progress.
+        if self.lib.sd_bus_is_ready(self.ptr) <= 0:
+            raise Disconnected("not-ready")
+
+    def next(self, *, draining=False):
+        lib = self.lib
+        m = c.c_void_p()
+        try:
+            progress = check(lib.sd_bus_process(self.ptr, c.byref(m)))
+            if (
+                m
+                and lib.sd_bus_message_is_signal(m, b"org.freedesktop.DBus.Local", b"Disconnected")
+                > 0
+            ):
+                raise Disconnected("local-disconnect")
+            self.ready()
+            if not progress:
+                if not draining:
+                    check(lib.sd_bus_wait(self.ptr, c.c_uint64(500_000)))
+                return None
+            if not m:
+                return ()
+            for interface, member, signature in (
+                (BUS, "NameOwnerChanged", "sss"),
+                (SYSTEM + ".Manager", "JobNew", "uos"),
+                (SYSTEM + ".Manager", "JobRemoved", "uoss"),
+                (NM + ".Device", "StateChanged", "uuu"),
+                (NM, "DeviceRemoved", "o"),
+            ):
+                if lib.sd_bus_message_is_signal(m, interface.encode(), member.encode()) > 0:
+                    return (
+                        member,
+                        (lib.sd_bus_message_get_sender(m) or b"").decode(),
+                        (lib.sd_bus_message_get_path(m) or b"").decode(),
+                        fields(lib, m, signature),
+                    )
+            return ()
+        finally:
+            lib.sd_bus_message_unref(m)
+
+
+class Watch:
+    def __init__(self, bus):
+        self.bus = bus
+        self.owners = {}
+        self.device = None
+        self.jobs = {}
+
+    def baseline(self):
+        for name in NAMES:
+            (present,) = self.bus.daemon("NameHasOwner", "b", name)
+            self.owners[name] = self.bus.daemon("GetNameOwner", "s", name)[0] if present else None
+        if not self.owners[SYSTEM]:
+            raise ValueError
+        if self.owners[NM]:
+            try:
+                (self.device,) = self.bus.call(
+                    self.owners[NM], NETWORK, NM, "GetDeviceByIpIface", "o", "wlan0"
+                )
+            except OSError:
+                self.device = None
+        return {
+            **{label: "owned" if self.owners[name] else "absent" for name, label in NAMES.items()},
+            "station_watch": self.device is not None,
+        }
+
+    def event(self, member, sender, path, args):
+        if member == "NameOwnerChanged" and sender == BUS and path == DAEMON:
+            name, old, new = args
+            if name not in NAMES:
+                return None
+            if self.owners[name] != (old or None):
+                raise ValueError
+            self.owners[name] = new or None
+            if name == NM:
+                self.device = None
+            return {
+                "owner": NAMES[name],
+                "change": "replace" if old and new else "gain" if new else "loss",
+            }
+        if sender == self.owners[NM] and path == self.device and member == "StateChanged":
+            state, old, reason = args
+            return {"station": [old, state, reason]}
+        if (
+            member == "DeviceRemoved"
+            and sender == self.owners[NM]
+            and path == NETWORK
+            and args == [self.device]
+        ):
+            self.device = None
+            return {"station_removed": True}
+        if sender == self.owners[SYSTEM] and path == MANAGER and member in ("JobNew", "JobRemoved"):
+            key, _, name, *result = args
+            if name not in UNITS:
+                return None
+            if not result:
+                self.jobs[key] = name
+                return {"job": UNITS[name], "new": True}
+            return {
+                "job": UNITS[name],
+                "paired": self.jobs.pop(key, None) == name,
+                "result": known(result[0], JOBS),
+            }
+        return None
+
+
+class Disconnected(Exception):
+    pass
+
+
+class Limit(Exception):
+    pass
+
+
+class Budget:
+    def __init__(self):
+        self.deadline = now() + 2_400_000_000_000
+        self.count = 0
+
+    def check(self):
+        stamp = now()
+        if self.count >= 512 or stamp >= self.deadline:
+            raise Limit
+        return stamp
+
+    def emit(self, *, observation=False, **data):
+        stamp = self.check()
+        if observation:
+            self.count += 1
+        print(json.dumps({"seen_ns": stamp, **data}), flush=True)
+
+    def sample(self, processes):
+        self.check()
+        self.emit(observation=True, **snapshot(processes))
+        self.check()
+
+
+def run(open_bus=Bus):
+    try:
+        return observe(open_bus, Budget())
+    except Limit:
+        print(json.dumps({"seen_ns": now(), "incomplete": "limit"}), flush=True)
+        return 1
+
+
+def observe(open_bus, budget):
+    processes = {"nm": {}, "wpa": {}}
+    buses = {}
+    for epoch in range(1, 4):
+        bus = None
+        stage = "connect"
+        try:
+            start = budget.check()
+            bus = open_bus()
+            (identity,) = bus.daemon("GetId", "s")
+            stage = "subscribe"
+            bus.subscribe()
+            watch = Watch(bus)
+            stage = "baseline"
+            budget.emit(
+                epoch=epoch,
+                bus=buses.setdefault(identity, len(buses) + 1),
+                start_ns=start,
+                baseline=watch.baseline(),
+            )
+            stage = "stream"
+            due = 0
+            earliest = 0
+            draining = False
+            while True:
+                draining = draining or bool(select.select([sys.stdin], [], [], 0)[0])
+                if budget.check() >= due and not draining:
+                    budget.sample(processes)
+                    due = now() + 20_000_000_000
+                    earliest = now() + 2_000_000_000
+                # EOF requests a nonblocking drain. Only an idle, ready bus
+                # qualifies; progress without a delivered message is not idle.
+                message = bus.next(draining=draining)
+                budget.check()
+                if draining and message is None:
+                    if not due:
+                        budget.emit(incomplete="no-sample")
+                        return 1
+                    budget.emit(closed=True)
+                    return 0
+                event = watch.event(*message) if message else None
+                if event:
+                    budget.emit(observation=True, **event)
+                    if event.get("station_removed"):
+                        stage = "device-removed"
+                        break
+                    if event.get("owner") in ("nm", "manager"):
+                        stage = "rebind"
+                        break
+                    due = earliest
+        except Disconnected as exc:
+            stage = str(exc)
+        except (OSError, ValueError):
+            pass
+        finally:
+            if bus:
+                bus.close()
+        budget.emit(gap=stage)
+        budget.sample(processes)
+        if select.select([sys.stdin], [], [], 1)[0]:
+            break
+    budget.emit(incomplete="subscription")
+    return 1
+
+
+if __name__ == "__main__":
+    if (
+        os.geteuid() != 0
+        or b"linux,dummy-virt"
+        not in (ROOT / "sys/firmware/devicetree/base/compatible").read_bytes().split(b"\0")
+        or "wifi.phase=seat" not in (ROOT / "proc/cmdline").read_text().split()
+        or not (ROOT / "sys/module/mac80211_hwsim").is_dir()
+    ):
+        raise SystemExit("requires disposable hwsim seat")
+    raise SystemExit(run())
