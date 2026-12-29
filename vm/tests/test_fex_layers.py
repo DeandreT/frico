@@ -20,8 +20,9 @@ from tests.test_guest_fex_visible import NONCE
 from tests.test_guest_xr_visible import Image
 
 if TYPE_CHECKING:
-    import numpy as numpy_types
-    from numpy.typing import NDArray
+    # NumPy is optional and outside the portable quality lock.
+    import numpy as numpy_types  # ty: ignore[import-not-found]
+    from numpy.typing import NDArray  # ty: ignore[import-not-found]
 
 try:
     np = import_module("numpy")
