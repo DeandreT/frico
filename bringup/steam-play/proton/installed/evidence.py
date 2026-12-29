@@ -203,21 +203,23 @@ def unavailable(surface: str, value: str) -> bool:
     if value in ("unavailable XID changed", "unavailable incorrect RGB extent"):
         return True
     command = re.fullmatch(
-        r"unavailable Command '\['/usr/bin/python3(?:\.[0-9]{1,2})?', "
-        rf"'seat_pixels\.py', '{surface}'\]' (.+)",
+        r"unavailable Command ('?)\['/usr/bin/python3(?:\.[0-9]{1,2})?', "
+        rf"'seat_pixels\.py', '{surface}'\]\1 (.+)",
         value,
     )
     if not command:
         return False
-    reason = command[1]
+    quoted, reason = bool(command[1]), command[2]
+    status = re.fullmatch(r"returned non-zero exit status ([1-9][0-9]{0,2})\.", reason)
+    if status:
+        return int(status[1]) <= 255
+    if not quoted:
+        return False
     timeout = re.fullmatch(
         r"timed out after ([0-9](?:\.[0-9]{1,20})?(?:e-[0-9]{2})?) seconds", reason
     )
     if timeout:
         return 0 < float(timeout[1]) <= 8
-    status = re.fullmatch(r"returned non-zero exit status ([1-9][0-9]{0,2})\.", reason)
-    if status:
-        return int(status[1]) <= 255
     return bool(
         re.fullmatch(r"died with <Signals\.SIG[A-Z0-9]{1,12}: [1-9][0-9]?>\.", reason)
     )
