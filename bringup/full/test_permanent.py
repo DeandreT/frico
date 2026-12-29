@@ -36,15 +36,15 @@ class Permanent(unittest.TestCase):
 
     def test_reject_before_pack(self) -> None:
         p = Path("unused")
-        for invalid in (
-            {"installed_trial": True},
-            {"stock_ram_trial": True},
-            {"display_test": p},
-            {"cv_kernel": None},
-            {"state_spec": None},
-            {"state_spec_sha256": None},
+        pin = "a" * 64
+        for installed, stock, display, kernel, spec, digest in (
+            (True, False, None, p, p, pin),
+            (False, True, None, p, p, pin),
+            (False, False, p, p, p, pin),
+            (False, False, None, None, p, pin),
+            (False, False, None, p, None, pin),
+            (False, False, None, p, p, None),
         ):
-            opts = {"state_spec": p, "state_spec_sha256": "a" * 64, "cv_kernel": p}
             with self.assertRaisesRegex(ValueError, "permanent return"):
                 pack.pack(
                     p,
@@ -58,7 +58,12 @@ class Permanent(unittest.TestCase):
                     False,
                     [],
                     permanent_return=True,
-                    **(opts | invalid),
+                    installed_trial=installed,
+                    stock_ram_trial=stock,
+                    display_test=display,
+                    cv_kernel=kernel,
+                    state_spec=spec,
+                    state_spec_sha256=digest,
                 )
 
 
