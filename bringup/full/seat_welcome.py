@@ -234,6 +234,8 @@ def function(lib: c.CDLL, name: str, result: type, *args: type) -> Callable[...,
 
 
 class Surfaces:
+    settled = False
+
     def __init__(self, displays: tuple[str, ...] = (":0", ":1")) -> None:
         x = c.CDLL("libX11.so.6")
         self.errors: list[tuple[int, int, int, int, int, int]] = []
@@ -301,6 +303,8 @@ class Surfaces:
                 if e.display != conn:
                     raise RuntimeError("event-display")
                 changed = True
+                if self.settled and (e.kind != 22 or e.sent):
+                    fatal = True
                 if e.kind in STRUCTURE:
                     geometry = (
                         (e.x, e.y, e.width, e.height, e.border) if e.kind == 22 else ()
@@ -357,7 +361,7 @@ class Surfaces:
                 or (phase != "images" and not same_window)
             ):
                 fatal = True
-        if fatal or len(self.errors) > 32:
+        if fatal or len(self.errors) > 32 or (self.settled and self.errors):
             raise RuntimeError("unattributed-x")
         self.errors.clear()
         for conn in self.connections.values():
@@ -463,6 +467,21 @@ class Surfaces:
                 self.destroy(im)
         return tuple(result)
 
+    def drawables(self, conn: int, win: int) -> list[tuple[bytes | None, ...]]:
+        self.window_depth = None
+        window = self.regions(conn, win, "window")
+        pix = self.name(conn, win)
+        self.sync(conn, 0)
+        if self.errors or not pix:
+            log("name-pixmap-failed")
+            named = (None, None)
+        else:
+            try:
+                named = self.regions(conn, pix, "pixmap")
+            finally:
+                self.free(conn, pix)
+        return [window, named]
+
     def capture(self, seq: Sequence) -> float:
         changed = self.barrier("before")
         found = self.candidates()
@@ -506,19 +525,7 @@ class Surfaces:
             raise RuntimeError("class-lost")
         seq.bind(found[0])
         log("window-read", seq.generation, display, win, a.x, a.y, a.width, a.height)
-        self.window_depth = None
-        window = self.regions(conn, win, "window")
-        pix = self.name(conn, win)
-        self.sync(conn, 0)
-        if self.errors or not pix:
-            log("name-pixmap-failed")
-            named = (None, None)
-        else:
-            try:
-                named = self.regions(conn, pix, "pixmap")
-            finally:
-                self.free(conn, pix)
-        frames = [window, named]
+        frames = self.drawables(conn, win)
         log(
             "pre-composition",
             *[
@@ -535,14 +542,14 @@ class Surfaces:
             if self.barrier("composition"):
                 seq.reset("composition")
                 return 0
-            if after != window:
+            if after != frames[0]:
                 log("changed-during-composition")
                 seq.sample(frames[:2], clock())
                 return 0
         return seq.sample(frames, clock())
 
 
-def main() -> int:
+def main(surface_type: type[Surfaces] = Surfaces) -> int:
     if (
         os.getuid() != 1000
         or "frico.welcome=once" not in Path("/proc/cmdline").read_text().split()
@@ -552,7 +559,7 @@ def main() -> int:
     if hashlib.sha256(ref).hexdigest() != REFERENCE:
         return 1
     seq = Sequence(ref)
-    x = Surfaces()
+    x = surface_type()
     for line in sys.stdin:
         if line != "sample\n":
             return 1

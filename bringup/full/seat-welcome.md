@@ -66,3 +66,32 @@ pair can begin a diagnostic interval from zero. Preserve stale-frame history
 and the original deadline. Stop on ambiguity or unattributed errors.
 Report the last diagnostic and drainage independently. The test never
 activates Continue and cannot establish that a later page was reached.
+
+## Opt-in settled-window observation
+
+Use the passive welcome fixture alone. Add `frico.settled=once` alongside
+`frico.welcome=once` and install `seat_settled.py` beside both observers.
+In the disposable observer wrapper only, invoke `seat_settled.py` in
+place of `welcome_observer.py`. Keep the fresh-home and login gates.
+Do not combine this mode with neutral hotplug or selection.
+
+Only a server ConfigureNotify on the original watched window can start
+a later interval. Discard the interrupted sample. Require the same
+display and XID, root, Steam class, viewability, zero border, local and
+root origin (0,0), and 1280×800 size. Reject destruction, unmap,
+reparenting, ambiguity, X errors or drift. Verify the seat and live
+client around each sample. Keep both original region thresholds and
+require all four drawable checks before requesting composition. Compare
+both regions again on the window and a freshly named pixmap. Keep prior
+region history across resets. Once the pre-read barrier clears, remember
+each readable, nonuniform region that agrees byte for byte on both
+drawables. That history can reject a stale composition even if configuration
+interrupts the request or post-read. It earns no time. Require exact
+drawable agreement as well as the existing template thresholds in this arm.
+
+The request has one 22-second budget including command completion.
+Report only reason, bytes, elapsed times to first byte, PNG end and
+completion or failure, and command status including forced cleanup.
+Never retry an incomplete request. A later `settled-pass` requires its
+own 90 seconds with gaps at most 30 seconds. It leaves generation one
+failed and the observer exit unsuccessful. It cannot trigger device work.
