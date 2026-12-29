@@ -16,6 +16,10 @@ mod tests;
 pub(crate) mod tracking;
 
 pub(super) fn run(args: &[&str], limit: u64) -> Option<Vec<u8>> {
+    run_checked(args, limit).ok()
+}
+
+pub(super) fn run_checked(args: &[&str], limit: u64) -> Result<Vec<u8>, &'static str> {
     let mut child = Command::new(args[0])
         .args(&args[1..])
         .env_clear()
@@ -24,11 +28,24 @@ pub(super) fn run(args: &[&str], limit: u64) -> Option<Vec<u8>> {
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .ok()?;
+        .map_err(|_| "spawn")?;
     let mut data = Vec::new();
-    let read = child.stdout.take()?.take(limit + 1).read_to_end(&mut data);
-    let status = child.wait().ok()?;
-    (status.success() && read.is_ok() && data.len() as u64 <= limit).then_some(data)
+    let read = child
+        .stdout
+        .take()
+        .ok_or("io")?
+        .take(limit + 1)
+        .read_to_end(&mut data);
+    let status = child.wait().map_err(|_| "io")?;
+    read.map_err(|_| "io")?;
+    if data.len() as u64 > limit {
+        return Err("size");
+    }
+    match status.code() {
+        Some(0) => Ok(data),
+        Some(124) => Err("exit124"),
+        _ => Err("query"),
+    }
 }
 
 fn node(prefix: &str) -> Option<PathBuf> {

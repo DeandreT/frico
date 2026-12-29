@@ -183,8 +183,14 @@ class RootAcmFixture(unittest.TestCase):
 
     def token(self, kind: bytes) -> bytes:
         prefix = b"\nFRICO_OS_" + kind + b" "
+        detail = None
+        if kind == b"PANEL":
+            detail = self.token(b"PANEL_REASON")
+            prefix = prefix[1:]
         self.assertEqual(self.read(len(prefix)), prefix)
         token = self.read(16)
+        if detail is not None:
+            self.assertEqual(token, detail)
         self.assertEqual(self.read(1), b"\n")
         return token
 
@@ -1006,7 +1012,7 @@ class RootAcmTests(RootAcmFixture):
                     + (
                         b"limited 70/80/read ? ? 90/95/short"
                         if case == "complete"
-                        else b"unavailable ? ? ? ?"
+                        else b"unavailable ? ? ? ? message"
                     )
                 )
             challenge = self.token(b"STATUS_BOOTLOADER")
@@ -1063,6 +1069,7 @@ class RootAcmTests(RootAcmFixture):
                 self.assertEqual(sample["latest"]["wake1"]["result"], "short")
             else:
                 self.assertEqual(sample["journal"], "unavailable")
+                self.assertEqual(sample["journal_reason"], "message")
         if samples is not None:
             self.assertEqual(elapsed, [30] * (samples - 1))
             self.assertIn(f"login {samples} ", output.getvalue())

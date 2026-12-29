@@ -14,7 +14,7 @@ fn record(message: &str) -> String {
 }
 
 fn parse(text: &str) -> Option<String> {
-    history(text.as_bytes(), BOOT, 200)
+    history(text.as_bytes(), BOOT, 200).ok()
 }
 
 #[test]
@@ -90,16 +90,66 @@ fn bounded_dsi_sample_survives_query_failure_and_ambiguity() {
     fs::write(drm.join("card3-DSI-1/enabled"), "disabled\n").unwrap();
     let probe = |data, bounds: [u64; 2]| {
         let mut times = bounds.into_iter();
-        sample(&drm, Some(BOOT), data, || times.next())
+        sample(&drm, Some(BOOT), data, false, || times.next())
     };
     let row = record(PREP);
-    let data = Some(row.as_bytes());
-    assert_eq!(probe(None, [90, 98]), "90 98 0 unavailable ? ? ? ?");
+    let data = Ok(row.as_bytes());
+    assert_eq!(probe(Err("query"), [90, 98]), "90 98 0 unavailable ? ? ? ?");
     assert_eq!(probe(data, [200, 204]), "200 204 0 tail 120/150/read ? ? ?");
     assert_eq!(probe(data, [204, 200]), "? ? 0 unavailable ? ? ? ?");
+    fs::write(drm.join("card3-DSI-1/enabled"), "enabled\n").unwrap();
+    for (input, reason) in [
+        (Err("query"), "query"),
+        (Ok(b"invalid".as_slice()), "export"),
+        (Ok(record("private payload").as_bytes()), "message"),
+        (Ok(row.replace("120", "151").as_bytes()), "order"),
+        (
+            Ok(row.replace("TIMESTAMP=120", "TIMESTAMP=0").as_bytes()),
+            "stamp",
+        ),
+        (
+            Ok(row
+                .replace("BOOTTIME_TIMESTAMP=120", "BOOTTIME_TIMESTAMP=119")
+                .as_bytes()),
+            "boottime",
+        ),
+        (Ok(row.replace(DEVICE, "other").as_bytes()), "identity"),
+        (
+            Ok(row
+                .replace("MESSAGE=", "MESSAGE=extra\nMESSAGE=")
+                .as_bytes()),
+            "duplicate",
+        ),
+    ] {
+        assert_eq!(
+            sample(&drm, Some(BOOT), input, true, || Some(200)),
+            format!("200 200 1 unavailable ? ? ? ? {reason}")
+        );
+    }
+    assert_eq!(
+        sample(&drm, None, Err("boot"), true, || Some(200)),
+        "200 200 1 unavailable ? ? ? ? boot"
+    );
+    assert_eq!(
+        sample(&drm, Some(BOOT), data, true, || None),
+        "? ? 1 unavailable ? ? ? ? clock"
+    );
     fs::create_dir(drm.join("card3-DSI-2")).unwrap();
     assert_eq!(probe(data, [210, 214]), "210 214 ? tail 120/150/read ? ? ?");
     fs::remove_dir_all(drm).unwrap();
+}
+
+#[test]
+fn bounded_query_outcomes() {
+    use startup::run_checked;
+    assert_eq!(run_checked(&["/usr/bin/true"], 10), Ok(vec![]));
+    assert_eq!(run_checked(&["/usr/bin/false"], 10), Err("query"));
+    assert_eq!(
+        run_checked(&["/bin/sh", "-c", "exit 124"], 10),
+        Err("exit124")
+    );
+    assert_eq!(run_checked(&["/usr/bin/printf", "1234"], 3), Err("size"));
+    assert_eq!(run_checked(&["/dev/null/missing"], 10), Err("spawn"));
 }
 
 #[test]

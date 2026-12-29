@@ -18,7 +18,7 @@ const SELECT: &[&str] = &[
     "_KERNEL_DEVICE=+mipi-dsi:ae94000.dsi.0",
 ];
 
-fn query(boot: &str) -> Option<Vec<u8>> {
+fn query(boot: &str) -> Result<Vec<u8>, &'static str> {
     let filter = format!("_BOOT_ID={boot}");
     let mut args = vec![
         "/usr/bin/timeout",
@@ -29,7 +29,7 @@ fn query(boot: &str) -> Option<Vec<u8>> {
     ];
     args.extend_from_slice(SELECT);
     args.push(&filter);
-    startup::run(&args, 128 * 1024)
+    startup::run_checked(&args, 128 * 1024)
 }
 
 fn byte(s: &str) -> Option<u8> {
@@ -100,28 +100,31 @@ fn stamp(s: &str) -> Option<u64> {
     (n != 0 && n.to_string() == s).then_some(n)
 }
 
-fn history(data: &[u8], boot: &str, before: u64) -> Option<String> {
+fn history(data: &[u8], boot: &str, before: u64) -> Result<String, &'static str> {
     let mut slots = ["?".to_owned(), "?".into(), "?".into(), "?".into()];
     if data.is_empty() {
-        return Some("empty ? ? ? ?".into());
+        return Ok("empty ? ? ? ?".into());
     }
     // journal export encodes binary values as a bare key, LE length and bytes.
     // Abort on that header, never try to resynchronize inside a binary field.
-    let text = std::str::from_utf8(data).ok()?.strip_suffix("\n\n")?;
+    let text = std::str::from_utf8(data)
+        .map_err(|_| "export")?
+        .strip_suffix("\n\n")
+        .ok_or("export")?;
     let mut coverage = "tail";
     let mut previous = (0, 0);
     for (index, record) in text.split("\n\n").enumerate() {
         if index >= 128 || record.len() > 4096 {
-            return None;
+            return Err("size");
         }
         if index == 127 {
             coverage = "limited";
         }
         let mut fields = BTreeMap::new();
         for line in record.split('\n') {
-            let (key, value) = line.split_once('=')?;
+            let (key, value) = line.split_once('=').ok_or("export")?;
             if fields.insert(key, value).is_some() {
-                return None;
+                return Err("duplicate");
             }
         }
         for (key, want) in [
@@ -132,31 +135,36 @@ fn history(data: &[u8], boot: &str, before: u64) -> Option<String> {
             ("_KERNEL_SUBSYSTEM", "mipi-dsi"),
             ("_KERNEL_DEVICE", DEVICE),
         ] {
-            if *fields.get(key)? != want {
-                return None;
+            if fields.get(key).copied() != Some(want) {
+                return Err("identity");
             }
         }
-        let message = *fields.get("MESSAGE")?;
+        let message = *fields.get("MESSAGE").ok_or("message")?;
         if message == format!("{PREFIX}DSC configuration matches the panels' parameter set") {
             continue;
         }
-        let (slot, result) = event(message)?;
-        let source = stamp(fields.get("_SOURCE_MONOTONIC_TIMESTAMP")?)?;
-        let receipt = stamp(fields.get("__MONOTONIC_TIMESTAMP")?)?;
+        let (slot, result) = event(message).ok_or("message")?;
+        let source = fields
+            .get("_SOURCE_MONOTONIC_TIMESTAMP")
+            .and_then(|v| stamp(v))
+            .ok_or("stamp")?;
+        let receipt = fields
+            .get("__MONOTONIC_TIMESTAMP")
+            .and_then(|v| stamp(v))
+            .ok_or("stamp")?;
         if fields
             .get("_SOURCE_BOOTTIME_TIMESTAMP")
             .is_some_and(|v| *v != fields["_SOURCE_MONOTONIC_TIMESTAMP"])
-            || source < previous.0
-            || receipt < previous.1
-            || source > receipt
-            || receipt > before
         {
-            return None;
+            return Err("boottime");
+        }
+        if source < previous.0 || receipt < previous.1 || source > receipt || receipt > before {
+            return Err("order");
         }
         previous = (source, receipt);
         slots[slot] = format!("{source}/{receipt}/{result}");
     }
-    Some(format!("{coverage} {}", slots.join(" ")))
+    Ok(format!("{coverage} {}", slots.join(" ")))
 }
 
 fn now(clock: libc::clockid_t) -> Option<u64> {
@@ -171,15 +179,16 @@ fn now(clock: libc::clockid_t) -> Option<u64> {
     Some(ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000)
 }
 
-pub(super) fn snapshot() -> String {
+pub(super) fn snapshot(detail: bool) -> String {
     let boot = display::read(Path::new("/proc/sys/kernel/random/boot_id"), 64)
         .map(|s| s.trim().replace('-', ""))
         .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-    let data = boot.as_deref().and_then(query);
+    let data = boot.as_deref().ok_or("boot").and_then(query);
     sample(
         Path::new("/sys/class/drm"),
         boot.as_deref(),
-        data.as_deref(),
+        data.as_deref().map_err(|e| *e),
+        detail,
         || now(libc::CLOCK_MONOTONIC),
     )
 }
@@ -187,7 +196,8 @@ pub(super) fn snapshot() -> String {
 fn sample(
     drm: &Path,
     boot: Option<&str>,
-    data: Option<&[u8]>,
+    data: Result<&[u8], &'static str>,
+    detail: bool,
     mut clock: impl FnMut() -> Option<u64>,
 ) -> String {
     let path = display::dsi_path(drm, true);
@@ -200,13 +210,22 @@ fn sample(
         Some("disabled\n") => "0",
         _ => "?",
     };
-    let Some((a, b)) = start.zip(clock()).filter(|(a, b)| *a > 0 && a <= b) else {
-        return format!("? ? {enabled} unavailable ? ? ? ?");
+    let bounds = start.zip(clock()).filter(|(a, b)| *a > 0 && a <= b);
+    let (times, result) = match bounds {
+        Some((a, b)) => (
+            format!("{a} {b}"),
+            data.and_then(|d| history(d, boot.ok_or("boot")?, a)),
+        ),
+        None => ("? ?".into(), Err("clock")),
     };
-    let evidence = data
-        .and_then(|d| history(d, boot?, a))
-        .unwrap_or_else(|| "unavailable ? ? ? ?".into());
-    format!("{a} {b} {enabled} {evidence}")
+    let evidence = result.unwrap_or_else(|reason| {
+        if detail {
+            format!("unavailable ? ? ? ? {reason}")
+        } else {
+            "unavailable ? ? ? ?".into()
+        }
+    });
+    format!("{times} {enabled} {evidence}")
 }
 
 #[cfg(test)]
