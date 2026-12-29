@@ -178,20 +178,8 @@ def check_overlap(layer: Path, names: set[str]) -> None:
                 raise ValueError(f"layer conflict: {name}")
 
 
-def stage(inputs: Path, output: Path, layers: tuple[Path, ...] = ()) -> None:
-    for directory in (inputs, output.parent, *layers):
-        if (
-            not directory.is_dir()
-            or directory.resolve() != directory
-            or directory == Path("/")
-        ):
-            raise ValueError("use physical absolute offline directories")
-    if (
-        output.exists()
-        or output.is_symlink()
-        or any(output.is_relative_to(root) for root in (inputs, *layers))
-    ):
-        raise ValueError("use a fresh output outside supplied roots")
+def projection(inputs: Path) -> tuple[dict[str, bytes], dict[str, int]]:
+    """Return the same verified public files for staging or offline inspection."""
     files = {LIB: pinned(inputs / "lib.sh", 5351, LIB_SHA)}
     modes = {LIB: 0o644}
     for package in PACKAGES:
@@ -209,8 +197,31 @@ def stage(inputs: Path, output: Path, layers: tuple[Path, ...] = ()) -> None:
             raise ValueError("duplicate support destination")
         files.update(select(package, decoded))
         modes.update(package.files)
+    return files, modes
+
+
+def stage(inputs: Path, output: Path, layers: tuple[Path, ...] = ()) -> None:
+    for directory in (inputs, output.parent, *layers):
+        if (
+            not directory.is_dir()
+            or directory.resolve() != directory
+            or directory == Path("/")
+        ):
+            raise ValueError("use physical absolute offline directories")
+    if (
+        output.exists()
+        or output.is_symlink()
+        or any(output.is_relative_to(root) for root in (inputs, *layers))
+    ):
+        raise ValueError("use a fresh output outside supplied roots")
+    files, modes = projection(inputs)
     for layer in layers:
         check_overlap(layer, set(files) | set(MOUNTS))
+    _publish(output, files, modes)
+
+
+def _publish(output: Path, files: dict[str, bytes], modes: dict[str, int]) -> None:
+    """Publish an already verified projection without replacing an existing tree."""
     with TemporaryDirectory(dir=output.parent) as tmp:
         tree = Path(tmp) / "overlay"
         for name in MOUNTS:
