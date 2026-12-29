@@ -22,6 +22,7 @@ ARCTURUS = b"/opt/steamvr/drivers/cv/bin/linuxarm64/libArcturusPerception.so"
 PACKAGE = Path("/run/frame-package")
 PRESTOP = Path("/run/frame-prestop")
 LATE = Path("/run/frame-late")
+REQUIREMENTS = Path("/run/vrreq")
 CHILDREN = ("vrserver", "vrcompositor")
 LOADER = r"|cannot open shared object|undefined symbol|not found|dlopen|error|failed|drivers/cv|perception"
 
@@ -118,18 +119,33 @@ def child_snapshot(
     return ok
 
 
-def observe_return(code: int, *, prestop: bool, original: Identities | None) -> None:
+def observe_return(
+    code: int, *, prestop: bool, original: Identities | None, probe: bool = False
+) -> None:
     if not prestop:
         return
+    delay = 15.0
     if original is not None:
         live = child_snapshot(original, "begin")
-        print("FRAME-WINDOW", time.monotonic_ns(), code)
+        begin = time.monotonic_ns()
+        print("FRAME-WINDOW", begin, code)
+        if probe and code == 0 and live:
+            try:
+                runpy.run_path("/run/requirements.py")["observe"](
+                    REQUIREMENTS, STEAM / "logs", original, child_snapshot, begin
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print("REQ-UNAVAILABLE", type(error).__name__)
+        elif probe:
+            print("REQ-SKIP startup-or-pair")
+        if probe:
+            delay = max(0, 15 - (time.monotonic_ns() - begin) / 1e9)
         if code != 0 and not (code == 255 and live):
             print("FRAME-SKIP", code)
             return
     elif code != 0:
         return
-    time.sleep(15)
+    time.sleep(delay)
     print("FRAME-PRESTOP", time.monotonic_ns())
     if original is not None:
         child_snapshot(original, "end")
@@ -298,8 +314,10 @@ def main(*, trace: bool = False) -> None:
             time.monotonic_ns(),
             lead.is_file() and lead.read_bytes() == b"5000\n",
         )
-    observe_return(launch.returncode, prestop=observe, original=original)
-    if "vrserver" in running():
+    probe = original is not None and REQUIREMENTS.is_file()
+    observe_return(launch.returncode, prestop=observe, original=original, probe=probe)
+    shutdown = "vrserver" in running()
+    if shutdown:
         mark("shutdown")
         stop = subprocess.run(
             ["timeout", "-k", "4", "40", *SELECTOR, "-shutdown"],
@@ -334,6 +352,20 @@ def main(*, trace: bool = False) -> None:
     logs = STEAM / "logs"
     if trace:
         runpy.run_path("/run/bootstrap.py")["report"](logs, clocks)
+    if probe:
+        print("REQ-SHUTDOWN", "invoked" if shutdown else "no-live-server")
+        try:
+            text = (logs / "vrserver.txt").read_text()
+            print(
+                "REQ-SERVER idle/graceful/unexpected/launches/quit-sent",
+                text.count("Shutting down server after"),
+                text.count("Graceful exit"),
+                text.lower().count("compositor exited unexpectedly"),
+                text.count("Starting vrcompositor process: "),
+                text.count("Sending Quit event"),
+            )
+        except (OSError, UnicodeError):
+            print("REQ-SERVER unavailable")
     for path in [
         Path("startup.log"),
         *(logs / f"{name}.txt" for name in ("vrserver", "vrcompositor", "vrstartup")),

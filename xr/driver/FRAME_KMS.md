@@ -394,6 +394,10 @@ to the pinned Mesa source. Add `board/run/frame-first` alongside the late,
 pre-stop, package and false motion controls. The marker selects the host
 decoder. It does not change the client, observer timing or launch commands.
 
+To query the original live pair after successful startup, see the separate
+[native Background client](tests/frame_requirements.md). Omit `board/run/vrreq`
+for the original observation.
+
 Read the physical slot numbers in the original 128-record log. Kinds 1–9
 alone establish creation, acquisition and presentation results. The
 additional records use the same clock and commit protocol:
