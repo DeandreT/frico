@@ -52,6 +52,7 @@ def observe(
     *,
     delay: Callable[[float], None] = time.sleep,
     open_port: Callable[[str, int], int] = os.open,
+    observe_until: float | None = None,
 ) -> None:
     """Drain serial0 concurrently with the two login queries on serial1.
 
@@ -86,7 +87,12 @@ def observe(
                 if not finish.is_set():
                     writer.write(b"SEAT_LOGIN_OK\n")
                     writer.flush()
-                if not finish.wait(1490):
+                remaining = (
+                    1490
+                    if observe_until is None
+                    else max(0, observe_until - time.monotonic())
+                )
+                if not finish.wait(remaining):
                     failures.append("guest observer deadline")
                 if gate_failed.is_set():
                     return
