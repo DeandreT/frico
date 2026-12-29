@@ -151,6 +151,12 @@ def initramfs(
     if selection:
         if direct == "pico-trace":
             (tree / "trace-display").touch()
+            if (inputs / "board/run/vrreq").is_file():
+                helper = tree / "board/run/requirements.py"
+                if helper.parent.is_symlink() or helper.is_symlink() or helper.exists():
+                    raise ValueError("Expected a fresh requirements helper path")
+                shutil.copyfile(HERE / "frame_requirements.py", helper)
+                helper.chmod(0o644)
             shutil.copyfile(HERE / "frame_bootstrap.py", tree / "bootstrap.py")
             (tree / "bootstrap.py").chmod(0o644)
         shutil.copyfile(HERE / "frame_selection.py", tree / "selection.py")
@@ -257,6 +263,13 @@ def boot(
     prestop = direct == "pico-trace" and (inputs / "board/run/frame-prestop").exists()
     late = direct == "pico-trace" and (inputs / "board/run/frame-late").exists()
     first = direct == "pico-trace" and (inputs / "board/run/frame-first").exists()
+    probe = inputs / "board/run/vrreq"
+    requirements = direct == "pico-trace" and probe.is_file()
+    matched = False
+    if requirements and (
+        not first or probe.is_symlink() or not probe.stat().st_mode & 1
+    ):
+        raise ValueError("Use a guest-executable vrreq with the first-image trace")
     if first and not late:
         raise ValueError("First-image trace requires late observation")
     if late and not prestop:
@@ -355,6 +368,9 @@ def boot(
             import runpy
 
             trace = runpy.run_path(str(HERE / "frame_trace.py"))
+            if requirements:
+                report = runpy.run_path(str(HERE / "frame_requirements.py"))["report"]
+                matched = report(lines)
             if late:
                 if incomplete:
                     print("Incomplete guest boot; diagnostic evidence only")
@@ -366,6 +382,8 @@ def boot(
             if prestop and not late:
                 trace["check_prestop"](lines)
         check_selection(lines)
+        if requirements and not matched:
+            raise RuntimeError("Post-startup requirements incomplete")
         print(
             "Clean process exit; inspect display selection and presentation separately"
         )
