@@ -14,6 +14,16 @@ After capture, systemd reported `degraded`. A requested reboot returned the head
 
 On a [second full RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8129493024), Linux detected the panel but the DSI display was disabled at every check. Gamescope and Steam crashed repeatedly. The headset returned to Fastboot without another capture. Neither a reported graphical session nor panel detection establishes visible scanout or gameplay. [#688](https://github.com/DeandreT/frico/issues/688) tracks the unresolved failures.
 
+### Visible Steam setup from RAM
+
+On the engineering bootloader, an [isolated RAM display check](https://github.com/DeandreT/frico/issues/688#issuecomment-8171507259) passed active KMS presentation and showed a cross without Gamescope or SteamVR. This checks the panel path independently of the Steam session.
+
+A [later graphical RAM boot](https://github.com/DeandreT/frico/issues/688#issuecomment-8172004770) with the SteamVR CV files excluded showed the Steam logo, then controls, Wi-Fi and language setup. Gamescope and SteamVR were active in later samples. CV exclusion coincided with visibility; this single comparison cannot establish why. Seeing setup does not confirm controller input, connectivity, frame timing or gameplay.
+
+Tracking felt laggy. A position hold and tracker reset occurred while the headset was worn. Hand tracking results are unknown. An early presentation wait failed and the compositor reported a SIGXCPU fault; whether they came from the same attempt is unknown. Samples can miss exits, and missing Sharp panel journal history left the host check incomplete.
+
+Both trials returned to stable Fastboot without installing Frame. See the [RAM comparison and installed profiles](../bringup/README.md#frame-and-steam). Neither trial establishes a supported retail boot path or exact stock rollback.
+
 ### RAM startup and interrupted root transfer
 
 On a standard PICO 4 with the engineering bootloader already installed, the first full-system RAM request timed out on the host after 75 seconds. The last completed stage is unknown. The same USB device remained present. A product query also timed out, then succeeded after a USB reset limited to that device.
