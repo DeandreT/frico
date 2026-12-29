@@ -10,6 +10,7 @@ use std::time::Duration;
 use stock_return::{Approval, StockTarget};
 use whole_return::Target;
 
+mod interrupted;
 mod trial;
 
 const LINKS: [u8; 6] = [2, 5, 3, 0, 1, 4];
@@ -27,6 +28,7 @@ struct Files<'a> {
     before: (u64, u64, i64, i64),
     opens: Cell<usize>,
     writes: RefCell<Vec<(u64, usize)>>,
+    window: Option<std::ops::Range<u64>>,
 }
 
 impl Target for Files<'_> {
@@ -67,6 +69,18 @@ impl StockTarget for Files<'_> {
         require(stamp(file)? == self.before, "changed claim")
     }
     fn write_at(&self, file: &File, at: u64, bytes: &[u8]) -> io::Result<()> {
+        // The wire still authenticates whole chunks. Only the detached
+        // comparison can narrow writes in the interrupted-file exercise.
+        let (at, bytes) = if let Some(window) = &self.window {
+            let start = at.max(window.start);
+            let end = (at + bytes.len() as u64).min(window.end);
+            if start >= end {
+                return Ok(());
+            }
+            (start, &bytes[(start - at) as usize..(end - at) as usize])
+        } else {
+            (at, bytes)
+        };
         self.writes.borrow_mut().push((at, bytes.len()));
         file.write_all_at(bytes, at)
     }
@@ -106,6 +120,21 @@ impl Write for Link<'_> {
     }
 }
 
+fn original_table(original: &[u8], end: u64, geometry: &[u8]) -> Vec<u8> {
+    let mut table = b"FRICOS01\0".to_vec();
+    table.extend(end.to_le_bytes());
+    table.extend(hash(geometry));
+    table.extend([0; 16]);
+    for chunk in original[..end as usize].chunks(BLOCK as usize) {
+        table.extend(if chunk.iter().all(|b| *b == 0) {
+            [0; 32]
+        } else {
+            hash(chunk)
+        });
+    }
+    table
+}
+
 fn exercise(case: &str, end: u64) -> io::Result<()> {
     peer_case(case, end, false)
 }
@@ -114,7 +143,10 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
     let tmp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
-    let dir = tmp.path();
+    run_in(tmp.path(), case, end, used).map(|_| ())
+}
+
+fn run_in(dir: &Path, case: &str, end: u64, used: bool) -> io::Result<Option<trial::Checkpoints>> {
     fs::write(dir.join("generated-only"), [])?;
     let mut key = [0; 32];
     getrandom::getrandom(&mut key).unwrap();
@@ -189,7 +221,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
             assert!(!dir.join("receipt").exists());
             assert!(fs::read(current)? == start);
         }
-        return Ok(());
+        return Ok(None);
     }
     assert_eq!(&signal, b"READY");
     let socket = UnixStream::connect(dir.join("prepared.sock"))?;
@@ -218,17 +250,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
         let stage = fs::read(dir.join("media/state.ext4"))?;
         assert!(start[..k] == stage[..k] && start[k..] == original[k..]);
     }
-    let mut table = b"FRICOS01\0".to_vec();
-    table.extend(end.to_le_bytes());
-    table.extend(hash(&geometry));
-    table.extend([0; 16]);
-    for chunk in original[..k].chunks(BLOCK as usize) {
-        table.extend(if chunk.iter().all(|b| *b == 0) {
-            [0; 32]
-        } else {
-            hash(chunk)
-        });
-    }
+    let mut table = original_table(&original, end, &geometry);
     assert_eq!(fs::read(dir.join("table"))?, table);
     assert!(plan::Plan::parse(&table).is_err());
     if case == "purpose" {
@@ -248,6 +270,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
         before,
         opens: Cell::new(0),
         writes: RefCell::default(),
+        window: None,
     };
     if case == "stale" {
         File::options()
@@ -315,7 +338,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
     }
     let reopened = fs::read(current)?;
     assert!(reopened == detached);
-    if let Some(seal) = trial {
+    if let Some(seal) = &trial {
         seal.verify(dir, &request, &original)?;
         if ok || case == "reply" {
             assert!(reopened == original);
@@ -325,7 +348,7 @@ fn peer_case(case: &str, end: u64, used: bool) -> io::Result<()> {
         }
     }
     assert_eq!(stamp(&File::open(boot)?)?, untouched);
-    Ok(())
+    Ok(trial)
 }
 
 #[test]
