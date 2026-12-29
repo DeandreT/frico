@@ -23,7 +23,11 @@ import wait_root
 
 @contextmanager
 def transition(
-    port: str, *, measurement: bool = False, recovery: bool = False
+    port: str,
+    *,
+    measurement: bool = False,
+    recovery: bool = False,
+    paired: bool = False,
 ) -> Generator[int, None, None]:
     try:
         device = root_acm.direct_device(port)
@@ -33,7 +37,13 @@ def transition(
         if not wait_root._fastboot(device):
             raise ValueError("start before the RAM boot")
     profile = (
-        "stock recovery" if recovery else "measurement" if measurement else "backup"
+        "paired recovery"
+        if paired
+        else "stock recovery"
+        if recovery
+        else "measurement"
+        if measurement
+        else "backup"
     )
     print(f"Waiting for dedicated {profile} transition", flush=True)
     with wait_root.wait_root(port, 300) as fd:

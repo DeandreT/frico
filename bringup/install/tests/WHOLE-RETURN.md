@@ -1,10 +1,9 @@
 # First whole-userdata return from guarded use
 
 `whole_return.prepare` and `Prepared.send` are the host endpoints.
-`src/whole_return.rs` supplies `Return::session`. Only the native
-`return_order` test links the receiver. The only `Target` implementation
-uses generated regular files. There is no packaging command, physical
-adapter, CLI or production installer dispatch. Never pass a return table to
+`src/whole_return.rs` supplies `Return::session`. This fixture uses
+generated regular files. The [paired RAM adapter](../../ufs/PAIRED-RECOVERY.md)
+uses the same engine with dedicated packaging. Never pass a return table to
 an ordinary installer: its userdata operation stages Linux without these
 recovery checks. [Boot-only return](../RESTORE.md) remains separate.
 

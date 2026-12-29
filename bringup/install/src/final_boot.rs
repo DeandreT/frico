@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Separate final boot operation. Only the generated integration adapter links it.
+//! Separate final boot operation after full original userdata verification.
 use crate::inventory::{Partition, ROLES, check_file, invalid};
 use crate::plan::{BLOCK, Hash, Plan, hash};
 use crate::{protocol, require};

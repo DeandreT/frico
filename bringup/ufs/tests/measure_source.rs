@@ -83,6 +83,12 @@ mod recovery_io {
         file.sync_all()
     }
 }
+#[path = "../../install/src/final_boot.rs"]
+mod final_boot;
+#[path = "paired/adapter.rs"]
+mod paired;
+#[path = "../src/paired_recovery.rs"]
+mod paired_recovery;
 #[path = "../../install/src/plan.rs"]
 mod plan;
 #[path = "../../install/src/protocol.rs"]
@@ -92,6 +98,7 @@ mod stock_prefix;
 mod stock_return;
 #[path = "../../install/src/whole_return.rs"]
 mod whole_return;
+use paired::paired_io;
 
 fn require(ok: bool, why: &'static str) -> io::Result<()> {
     if ok {

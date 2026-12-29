@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! First return only. Compiled by the regular-file integration test, not PID 1.
+//! First whole-userdata return only. No boot transition or resume.
 use crate::inventory::{Partition, ROLES, check_file, geometry, invalid};
 use crate::plan::{BLOCK, Hash, Plan, hash, state_spec};
 use crate::{protocol, require};
@@ -54,7 +54,7 @@ pub struct Return<'a> {
     pub measurement: &'a [u8; 562],
 }
 
-// The caller owns exclusive quiescence across reopens. No production adapter.
+// The caller owns exclusive quiescence across reopens.
 pub trait Target {
     fn scan(&self) -> io::Result<(Vec<Partition>, [u8; 6])>;
     fn read_only(&self, row: &Partition) -> io::Result<File>;
