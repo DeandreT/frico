@@ -50,9 +50,11 @@ def compare(server: sp.Popen[bytes], env: dict[str, str]) -> bool:
     if not ok or not alive:
         return False
     try:
-        return run_probe(env, direct=True)
+        matched = run_probe(env, direct=True)
     finally:
-        stage(f"same server after entry={server.poll() is None}")
+        alive = server.poll() is None
+        stage(f"same server after entry={alive}")
+    return matched and alive
 
 
 def passive(server: sp.Popen[bytes]) -> bool:

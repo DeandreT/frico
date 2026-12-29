@@ -13,6 +13,36 @@ from test_seat_exit37 import TRACE
 
 
 class Direct(unittest.TestCase):
+    def test_original_server_at_entry_return(self) -> None:
+        for status in (None, 0, -11):
+            server = Mock()
+            server.poll.side_effect = [None, None, status]
+            with (
+                self.subTest(status=status),
+                patch.object(direct, "provider", return_value=True),
+                patch.object(direct, "run_probe", return_value=True) as probe,
+                patch.object(direct, "stage") as stage,
+            ):
+                self.assertIs(direct.compare(server, {}), status is None)
+                probe.assert_called_once_with({}, direct=True)
+                self.assertEqual(server.poll.call_count, 3)
+                stage.assert_called_with(f"same server after entry={status is None}")
+
+    def test_entry_exception_keeps_server_evidence(self) -> None:
+        server = Mock()
+        server.poll.side_effect = [None, None, 0]
+        failure = RuntimeError("entry failed")
+        with (
+            patch.object(direct, "provider", return_value=True),
+            patch.object(direct, "run_probe", side_effect=failure),
+            patch.object(direct, "stage") as stage,
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            direct.compare(server, {})
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(server.poll.call_count, 3)
+        stage.assert_called_with("same server after entry=False")
+
     def test_provider_status_and_same_server(self) -> None:
         env = direct.environment()
         self.assertNotIn("FEX_ROOTFS", env)

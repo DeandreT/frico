@@ -112,6 +112,8 @@ point directly. Do not set `FEX_ROOTFS` on that invocation. The emulator
 descriptor selects the outer root and clears it inside the container.
 No Steam launch wrapper or reaper participates. Require direct wait
 status 37 separately from the translated process and marker checks.
+The original foreground server must still be alive when the entry
+probe returns. Even a clean exit by that point fails the comparison.
 Report handled signals separately from default fatal dispositions.
 
 Wait passively for the server even on probe failure, then check the
