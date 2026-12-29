@@ -6,6 +6,7 @@ import ctypes
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import time
 
@@ -64,6 +65,7 @@ def main() -> int:
     time.sleep(1)
     (RUN / "start").touch()
     paired = False
+    context = False
     found = set()
     deadline = time.monotonic() + 30
     while client.poll() is None and time.monotonic() < deadline:
@@ -71,6 +73,14 @@ def main() -> int:
             found.update(servers())
             paired = bool(found) and mapped(
                 client.pid, b"/libopenvr_api.so", b"/vrclient.so"
+            )
+        if paired and not context and LOG.exists():
+            context = (
+                b"AUDIO: Pulse context ready" in LOG.read_bytes()
+                and selector.pid in found
+                and mapped(selector.pid, b"/bin/linuxarm64/vrserver")
+                and client.poll() is None
+                and (RUN / "pulse/native").is_socket()
             )
         time.sleep(0.1)
     server = next(iter(found)) if len(found) == 1 else None
@@ -83,6 +93,7 @@ def main() -> int:
         if re.fullmatch(r"AIM [a-z_0-9= -]{1,220}", line):
             print(line)
     print(f"AIM client={result}")
+    print("AIM live Pulse context/socket", context)
     status = None
     compositor = None
     deadline = time.monotonic() + 38
@@ -140,9 +151,30 @@ def main() -> int:
         f"AIM selector={selector.returncode} mapped_server={status} drain={drain} "
         f"stopped={stopped} graceful={graceful} gone={gone} passive={passive}"
     )
+    stdio = Path("server.log").read_bytes()
+    motor = re.findall(rb"^FIXTURE motor calls ([0-9]{1,5})$", stdio, re.MULTILINE)
+    print(
+        "AIM motor count",
+        int(motor[0]) if len(motor) == 1 else None,
+        "hand stops",
+        text.count(b"Stopping controller pose update thread"),
+        "audio clean",
+        b"Finished cleaning up audio defaults" in text,
+        "station/SSC close",
+        b"FIXTURE station close" in stdio,
+        b"FIXTURE SSC close" in stdio,
+    )
+    try:
+        diagnostic = runpy.run_path("/run/aim_trace.py")["analyze"](RUN)
+    except Exception as exc:  # noqa: BLE001 - do not export private rows
+        print("AIM diagnostic unavailable", type(exc).__name__)
+        diagnostic = False
     return int(
         not (
             paired
+            and context
+            and diagnostic
+            and selector.pid == server
             and result == 0
             and passive
             and count == 0

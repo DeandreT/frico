@@ -2,7 +2,7 @@
 
 Use a fresh private [first-use guest](../FIRST_USE.md) with audio, its
 owned manifest and the pinned #472 driver. Replace the client with
-`imu_aim.c`, install `aim_guest.py` as `/run/aim_guest.py`, and replace
+`imu_aim.c`, install `aim_guest.py` and `aim_trace.py` under `/run`, and replace
 the sensor build as below. For future runs use the public #745
 `xr/driver/tests/hand_transport.c` from `824812caa1412901c7e0a05cbb4292859b8fdf38`.
 Supply it explicitly as `$transport`; do not reuse a guest or copy it
@@ -37,7 +37,9 @@ HMD and controllers, and a two-hand SSC event no older than 50 ms in
 the simultaneous turn. Freshness measures fixture output, not fusion
 latency. Fail closed before requesting aim if the gate misses.
 
-Take 16 left/right pairs 40 ms apart before 12 s. Check raw health
+Take up to 16 right/left pairs 40 ms apart before 12 s. Hand 1 remains
+right and hand 0 left. Require the first pre-call gate on the first
+ordinal (right), and stop if any subsequent prerequisite fails. Check raw health
 and packet freshness immediately before and after each restricted
 zero-prediction pose call. Preserve the first result and any first
 failure. Score each hand independently: every update and pose read
@@ -52,3 +54,19 @@ processes, no compositor request or launch, no Quit or forced shutdown.
 Compare the logged requester PID with the client. Log visibility brackets
 do not identify the initiating API. Keep raw logs and samples in the
 guest. This check makes no accuracy, timing or dashboard delivery claim.
+
+The observer holds bounded counter intervals in memory until shutdown.
+Intervals report start, end and duration in ms relative to the fixture
+epoch. The raw pose call sits inside the baseline, before reading complete
+transport lines. Compare the last visible dual and right events separately;
+each IMU sample predates its event by 1 ms. Keep the 50 ms dual-event gate
+independent of the 12 s cutoff. At 12 s left input stops and right input
+continues until 14 s. The 200 ms comparison is a sample-age reference.
+
+After shutdown check the recorded prefix for source identity, sequence,
+offsets, signed gyro values and agreement of the monotonic clock and
+counter brackets within 2 ms. The row counter ends **before** packet
+construction. It bounds which sample could be available; a complete line
+establishes visibility only when read. Neither establishes callback return,
+driver consumption or the instant represented by an action. Preserve
+missing observations on interruption. Velocity signs are diagnostic only.
