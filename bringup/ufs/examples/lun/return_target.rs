@@ -101,6 +101,8 @@ pub(super) struct Disks {
 impl Disks {
     pub(super) fn discover(host: PathBuf, phase: &str) -> io::Result<Self> {
         let writable = match phase {
+            #[cfg(feature = "stock-recovery")]
+            "stock" if TOTAL == (64 << 20) + 69_017_600 => Some(0),
             "stage" | "use" | "data" | "cut" | "data-loss" => Some(0),
             "boot" | "final" | "boot-loss" | "refuse" => Some(4),
             "cold" | "measure" | "battery" => None,
@@ -204,7 +206,7 @@ fn digest(mut file: &File) -> io::Result<Hash> {
     Ok(h.finalize().into())
 }
 
-fn invalidate(file: &File) -> io::Result<()> {
+pub(super) fn invalidate(file: &File) -> io::Result<()> {
     // SAFETY: BLKFLSBUF takes no pointer. Caller synced this exclusive file.
     if unsafe { libc::ioctl(file.as_raw_fd(), 0x1261, 0) } != 0 {
         return Err(io::Error::last_os_error());

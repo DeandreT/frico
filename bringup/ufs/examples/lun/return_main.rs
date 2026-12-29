@@ -15,6 +15,15 @@ mod protocol;
 mod quiet;
 #[path = "../../../install/examples/return_reader.rs"]
 mod reader;
+#[cfg(feature = "stock-recovery")]
+#[path = "../../src/stock_recovery.rs"]
+mod recovery;
+#[cfg(feature = "stock-recovery")]
+#[path = "stock_io.rs"]
+mod recovery_io;
+#[cfg(feature = "stock-recovery")]
+#[path = "../../../install/src/stock_return.rs"]
+mod stock_return;
 use reader::inventory;
 #[path = "../../src/session_source.rs"]
 mod session_source;
@@ -234,6 +243,21 @@ fn run(phase: &str, disks: &mut Disks) -> io::Result<()> {
         .write(true)
         .open("/dev/vport0p1")?;
     port.write_all(b"READY\n")?;
+    #[cfg(feature = "stock-recovery")]
+    if phase == "stock" {
+        let initial = disks.scan()?;
+        let request = recovery::Request::new(
+            fs::read("/geometry.txt")?,
+            &fs::read("/stock.plan")?,
+            &pin("/stock.key")?,
+            &initial,
+        )?;
+        request
+            .run(&port, initial, || disks.scan(), expired)
+            .map_err(|(_, e)| e)?;
+        println!("STOCK verified and acknowledged");
+        return Ok(());
+    }
     if phase == "measure" {
         let initial = disks.scan()?;
         let request = measurement::Request::new(

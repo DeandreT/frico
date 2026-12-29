@@ -53,6 +53,7 @@ LINKS = bytes(range(6))
 BASELINE = Path("measurement.bin")
 CASES = ("success", "cut", "tail", "data-loss", "boot-loss", "battery")
 WRITABLE = {
+    "stock": 0,
     "stage": 0,
     "boot": 4,
     "use": 0,
