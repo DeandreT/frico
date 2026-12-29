@@ -13,6 +13,28 @@ client = transfer.client
 
 
 class PressureTests(unittest.TestCase):
+    def test_status_reads_ready_reply_before_retry_after_slow_send(self) -> None:
+        with (
+            patch.object(client, "_raw"),
+            patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            patch.object(client.time, "monotonic", return_value=0.0) as clock,
+            patch.object(client, "_send") as sent,
+            patch.object(client.select, "select", return_value=([7], [], [])),
+            patch.object(
+                client.os,
+                "read",
+                return_value=b"FRICO_OS_V1 aaaaaaaaaaaaaaaa pid1=systemd state=running\n",
+            ),
+        ):
+
+            def slow_send(*_: object) -> None:
+                sent.assert_called_once()
+                clock.return_value = 1.1
+
+            sent.side_effect = slow_send
+            self.assertEqual(client._query(7, 3, False, strict=True), "running")
+            sent.assert_called_once()
+
     def test_absolute_deadline(self) -> None:
         for send, ready, received, accept in (
             (0.4, 0.45, 0.49, True),
