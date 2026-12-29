@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 #[cfg(test)]
 mod tests;
@@ -142,6 +143,25 @@ fn writable() -> Option<bool> {
     }
 }
 
+fn boot_seconds() -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is writable and read only after a successful call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) } != 0 {
+        return None;
+    }
+    ts.tv_sec.try_into().ok()
+}
+
+fn worn_age(modified: SystemTime, now: SystemTime, uptime: Option<u64>) -> Option<u64> {
+    // This marker lives in volatile /run. A wall-clock step can make its
+    // apparent age exceed the entire boot, even including suspend.
+    let age = now.duration_since(modified).ok()?.as_secs();
+    (age <= uptime?).then_some(age)
+}
+
 fn worn(path: &Path, uid: u32) -> Option<(char, String)> {
     let file = File::options()
         .read(true)
@@ -159,10 +179,11 @@ fn worn(path: &Path, uid: u32) -> Option<(char, String)> {
         b"1" | b"1\n" => '1',
         _ => return None,
     };
-    Some((
-        value,
-        number(meta.modified().ok()?.elapsed().ok().map(|t| t.as_secs())),
-    ))
+    let age = meta
+        .modified()
+        .ok()
+        .and_then(|modified| worn_age(modified, SystemTime::now(), boot_seconds()));
+    Some((value, number(age)))
 }
 
 fn processes(root: &Path, uid: u32) -> Option<String> {
