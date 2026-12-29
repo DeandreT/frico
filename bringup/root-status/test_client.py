@@ -67,7 +67,7 @@ def exercise_pty(trial: bool) -> None:
     assert (display["xwayland_exit_us"], display["x11_io_abort_us"]) == (199, 200)
     assert display["station_socket"] is True and display["worn"] is False
     # Disabled requests must produce no reply ahead of the strict V1 reply.
-    for kind in ("STARTUP2", "VOLUME"):
+    for kind in ("STARTUP2", "VOLUME", "TRACKING2"):
         if os.environ[f"FRICO_TEST_{kind}"] == "0":
             os.write(0, f"FRICO_OS_{kind} {client.secrets.token_hex(8)}\n".encode())
     early = client.startup(0)
@@ -89,6 +89,13 @@ def exercise_pty(trial: bool) -> None:
     assert tracking["events"]["imu-request"]["latest"] == "previous"
     assert tracking["events"]["pose-thread"]["latest"] == "since_previous"
     assert tracking["tail"] == "limited"
+    if os.environ.get("FRICO_TEST_TRACKING2") == "1":
+        with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+            assert client.status(0, 3) == "degraded"
+        interval = client.tracking2(0, 300)
+        assert interval["ties"] and not interval["gap"]
+        assert interval["camera"]["events"][0]["event"] == "exposure-mismatch"
+        assert interval["lifecycle"]["events"][1]["event"] == "runaway-hold"
     assert termios.tcgetattr(0) == original
     assert termios.tcgetattr(0) == original
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
@@ -661,6 +668,52 @@ class ClientTests(unittest.TestCase):
                 query.return_value = bad
                 with self.assertRaises(ValueError):
                     client.tracking(7, 100)
+
+    def test_tracking_interval_bounds_and_partial_evidence(self) -> None:
+        with patch.object(
+            client, "_query", return_value="0 101 ok/0 unavailable"
+        ) as query:
+            result = client.tracking2(7)
+            query.assert_called_once_with(7, 4.5, False, b"TRACKING2", strict=True)
+            self.assertTrue(
+                result["baseline"] and result["incomplete"] and result["gap"]
+            )
+            query.return_value = (
+                "100 150 limited/3 ts/100 sw/110 ao/120 gap/25" + " co/125" * 24
+            )
+            result = client.tracking2(7, 100)
+            self.assertTrue(result["start_marker"] and result["gap"] and result["ties"])
+            self.assertEqual(result["camera"]["omitted"], 1)
+            query.return_value = "100 150 ok/0 ok/2 fbl/101 meu/133"
+            result = client.tracking2(7, 100)
+            first, later = result["camera"]["events"]
+            self.assertTrue(
+                first["at_default_exposure_limit"] and first["at_analog_gain_limit"]
+            )
+            self.assertEqual(first["submission_age"], "at-least-period")
+            self.assertFalse(later["at_analog_gain_limit"])
+            self.assertEqual(later["submission_age"], "unknown")
+            query.return_value = "0 150 ok/0 ok/0"
+            self.assertTrue(client.tracking2(7, 100)["gap"])
+            query.return_value = "unavailable"
+            self.assertIsNone(client.tracking2(7, 100)["sample_ms"])
+            for bad in [
+                "100 100 ok/0 ok/0",
+                "0 99 ok/0 ok/0",
+                "100 110 ok/1 sw/110 ok/0",
+                "100 110 ok/1 sw/99 ok/0",
+                "100 110 ok/2 sw/108 so/101 ok/0",
+                "100 110 ok/1 ex/101 ok/0",
+                "100 110 ok/0 ok/1 ph/101",
+                "100 110 ok/0 ok/1 unknown/101",
+                "100 110 ok/0 ok/0 extra",
+                "100 110 gap/129",
+                "100 110 ok/0",
+                "100 110 ok/01 sw/100 ok/0",
+            ]:
+                query.return_value = bad
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    client.tracking2(7, 100)
 
     def test_rotated_startup_and_missing_system(self) -> None:
         data = "10?? 1/0/14 28/0/1307 ? ? 0/0/8/9/10 ? 5/0/2 unavailable"

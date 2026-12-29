@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 use std::io::{Read, pipe};
 use std::process::{Command, Stdio};
 
+#[cfg(all(feature = "tracking2", not(feature = "display-test")))]
+pub(crate) mod interval;
+
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +89,19 @@ const DRIVER: &[(&str, &str, &str)] = &[
 ];
 
 fn matches_body(text: &str, level: Option<&str>, pattern: &str) -> bool {
+    let emitter = match pattern {
+        p if p.starts_with("IMU streaming") => "pico4_hmd_create",
+        p if p.starts_with("IMU stream") => "recover_imu",
+        p if p.starts_with("Wear") => "handle_sample",
+        p if p.starts_with("SLAM tracking") => "pico4_slam_create",
+        p if p.starts_with("frame set 1:") => "push_group",
+        p if p.starts_with("frame set dropped") => "handle_frame",
+        _ => "track_slam_pose",
+    };
+    emitted(text, level, emitter, pattern)
+}
+
+fn emitted(text: &str, level: Option<&str>, emitter: &str, pattern: &str) -> bool {
     let mut parts = pattern.split("{}");
     let Some((prefix, mut rest)) = text.split_once(parts.next().unwrap()) else {
         return false;
@@ -94,15 +110,6 @@ fn matches_body(text: &str, level: Option<&str>, pattern: &str) -> bool {
         return false;
     }
     if let Some(expected) = level {
-        let emitter = match pattern {
-            p if p.starts_with("IMU streaming") => "pico4_hmd_create",
-            p if p.starts_with("IMU stream") => "recover_imu",
-            p if p.starts_with("Wear") => "handle_sample",
-            p if p.starts_with("SLAM tracking") => "pico4_slam_create",
-            p if p.starts_with("frame set 1:") => "push_group",
-            p if p.starts_with("frame set dropped") => "handle_frame",
-            _ => "track_slam_pose",
-        };
         if prefix
             .split(|c: char| !c.is_ascii_alphabetic())
             .any(|word| {
@@ -198,7 +205,9 @@ fn window(data: &[u8]) -> Option<(&'static str, Spans)> {
     Some((if lines == 128 { "limited" } else { "ok" }, spans))
 }
 
-fn query(lines: &str) -> Option<Vec<u8>> {
+const FILTER: &str = "--grep=IMU stream|Wear sensor:|SLAM tracking|frame set |6DoF:|HMD pose update thread|Headset worn|Headset taken off";
+
+fn query(lines: &str, filter: &str) -> Option<Vec<u8>> {
     // journalctl --grep returns 1 with no output for a valid empty search.
     // Bound diagnostics in the same pipe; any diagnostic invalidates JSON.
     let (reader, writer) = pipe().ok()?;
@@ -216,7 +225,7 @@ fn query(lines: &str) -> Option<Vec<u8>> {
             lines,
             "--output-fields=_UID,_SYSTEMD_USER_UNIT,_TRANSPORT,SYSLOG_IDENTIFIER,MESSAGE",
             "--case-sensitive=yes",
-            "--grep=IMU stream|Wear sensor:|SLAM tracking|frame set |6DoF:|HMD pose update thread|Headset worn|Headset taken off",
+            filter,
             "_UID=1000",
             "_SYSTEMD_USER_UNIT=steamvr.service",
             "_TRANSPORT=stdout",
@@ -227,11 +236,12 @@ fn query(lines: &str) -> Option<Vec<u8>> {
             "SYSLOG_IDENTIFIER=vrserver",
         ])
         .env_clear()
-        .env("LC_ALL","C")
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(writer.try_clone().ok()?)
         .stderr(writer)
-        .spawn().ok()?;
+        .spawn()
+        .ok()?;
     let mut data = Vec::new();
     let read = reader.take(LIMIT as u64 + 1).read_to_end(&mut data);
     let status = child.wait().ok()?;
@@ -267,20 +277,23 @@ fn project(head: Option<&[u8]>, tail: Option<&[u8]>, now: u64) -> String {
     out
 }
 
-pub(crate) fn snapshot() -> String {
-    let head = query("--lines=+128");
-    let tail = query("--lines=128");
+fn clock_ms() -> Option<u64> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: clock_gettime initializes the supplied timespec on success.
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
-        return "unavailable".into();
+        return None;
     }
-    project(
-        head.as_deref(),
-        tail.as_deref(),
-        ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000,
-    )
+    Some(ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000)
+}
+
+pub(crate) fn snapshot() -> String {
+    let head = query("--lines=+128", FILTER);
+    let tail = query("--lines=128", FILTER);
+    let Some(now) = clock_ms() else {
+        return "unavailable".into();
+    };
+    project(head.as_deref(), tail.as_deref(), now)
 }
