@@ -235,6 +235,26 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     return out
 
 
+PSI_SECONDS = 0.5
+PSI_TOTALS = ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")
+
+
+def psi(fd: int) -> dict[str, int] | None:
+    data = _query(fd, PSI_SECONDS, False, b"PSI", strict=True)
+    if data == "unavailable":
+        return None
+    words = data.split(" ")
+    if len(words) != 7 or not all(
+        re.fullmatch(r"0|[1-9][0-9]{0,19}", w) for w in words
+    ):
+        raise ValueError("invalid PSI fields")
+    values = list(map(int, words))
+    start, end, _, mem, mem_full, io, io_full = values
+    if max(values) >= 2**64 or end < start or mem_full > mem or io_full > io:
+        raise ValueError("inconsistent PSI snapshot")
+    return dict(zip(("start_us", "end_us", *PSI_TOTALS), values, strict=True))
+
+
 def power(
     fd: int, timeout: float = 10, *, strict: bool = False
 ) -> dict[str, int | str | None]:

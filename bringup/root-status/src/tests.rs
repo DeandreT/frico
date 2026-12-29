@@ -48,6 +48,14 @@ fn session(trial: bool) {
         )
         .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
         .env(
+            "FRICO_TEST_PSI",
+            if cfg!(all(feature = "psi", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
             "FRICO_TEST_VOLUME",
             if cfg!(all(feature = "volume-probe", not(feature = "display-test"))) {
                 "1"
@@ -93,6 +101,8 @@ fn session(trial: bool) {
             "active/running/success/? inactive/dead/success/? active/running/success/? unknown/unknown/unknown/? 0000??".into()
         },
         || "42 discharging -15 40 5120 001".into(),
+        #[cfg(all(feature = "psi", not(feature = "display-test")))]
+        psi::tests::fixture,
         |tty, paced| {
             tty.write_all(if paced {
                 b"FRICO_UFS_NO\n"
