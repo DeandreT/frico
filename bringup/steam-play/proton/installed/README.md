@@ -29,8 +29,10 @@ cd "$P"
 timeout -k 2 45 python3 -B -m unittest -v test_comparison test_handback test_early.Transport
 ```
 
-These controls use generated files, including an inert client placeholder
-for pack readback. They neither boot nor repeat the [native typed peer
+These controls use generated files, including inert capture and responder
+placeholders. They run the real status staging script and archive checks,
+mocking the external static ELF verifier for the responder fixture.
+They neither boot nor repeat the [native typed peer
 comparison](https://github.com/DeandreT/frico/issues/1139#issuecomment-8164715011).
 The [original receipt readers](https://github.com/DeandreT/frico/tree/707d05c97d973d702567e7208df5b3e56e312029/bringup/steam-play/proton)
 and PE are retained through the pinned typed caller. The system observer
@@ -45,8 +47,8 @@ inputs or disposable outputs. Stop on any missing pin or failed control.
 
 1. Follow [ordinary installed assembly](../../../full/STORAGE.md#ordinary-startup-and-shutdown-regression).
    Supply `base/` (restored unpacked stock root), `frame.btrfs` and its
-   independently verified digest alone in `frame.sha256`. Keep the normal
-   init, root-status responder and session layers. Omit compressed home,
+   independently verified digest alone in `frame.sha256`. Keep the diagnostic
+   init and normal session layers. Omit compressed home,
    trial return, test poweroff and any other repair layer. `assemble.py`
    invokes the separate pinned #755 stage. Its pinned unit, selector and
    RUNSTEAM script must agree with the ordered `FLAGS` in the exported
@@ -78,13 +80,36 @@ inputs or disposable outputs. Stop on any missing pin or failed control.
    from `deps/`. No seeded Steam home, developer overrides, registration,
    verifier warmup, prefix, account or additional application.
 
+Build the default [root-status responder](../../../root-status/README.md#add-the-overlay)
+from the same verified checkout. Use the paired `frico-rs` artifact engine
+as for the standard packer. Record the build digest before staging:
+
+```bash
+cd "$R"
+RUSTFLAGS='-Zthreads=4 -Clinker=rust-lld -Clinker-flavor=ld.lld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/root-status/Cargo.toml \
+  --target-dir "$W/status-target" --bin frico-root-status \
+  --locked --offline --release --target aarch64-unknown-linux-musl
+responder="$W/status-target/aarch64-unknown-linux-musl/release/frico-root-status"
+sha256sum "$responder" | cut -d' ' -f1 > "$W/root-status.sha256"
+install -m755 "$responder" "$W/frico-root-status"
+```
+
+`prepare` runs `root-status/stage.sh` into a fresh `status-overlay/`.
+Include it exactly once. The comparison drop-in alone cannot start the
+responder. `finish` checks the packed executable against the build digest,
+static AArch64 policy and status/login protocol, the canonical service,
+its `sysinit.target.wants` link and the sole guest override on `/dev/ttyAMA1`.
+
 Use absolute paths in the standard packer's `common` array, including
 `--root` as applicable to the [normal assembly](../../../full/ASSEMBLY.md).
 Use the same pinned Btrfs input and Python module paths above. From `W`:
 
 ```bash
+cd "$W"
 python3 -B "$P/assemble.py" prepare
 python3 -B "$R/bringup/full/pack.py" "${common[@]}" \
+  --overlay "$W/status-overlay" \
   --overlay "$W/repair" --overlay "$W/graphics" --overlay "$W/comparison" \
   --state-spec "$W/state.spec" --output "$W/local"
 python3 -B "$P/assemble.py" finish

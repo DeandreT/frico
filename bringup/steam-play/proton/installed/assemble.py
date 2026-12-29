@@ -3,6 +3,7 @@
 
 from collections.abc import Iterable
 import gzip
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -24,11 +25,19 @@ from placement import (
     inventory,
     require,
 )
-from sources import HERE
+from sources import BRINGUP, HERE
 import stage
 import storage
 
 USER = "etc/systemd/user/"
+STATUS = BRINGUP / "root-status"
+SERVICE = "frico-root-status.service"
+GUEST_STATUS = b"""[Unit]
+ConditionPathExists=
+[Service]
+ExecStart=
+ExecStart=/usr/lib/frico/root-status --guest-tty /dev/ttyAMA1
+"""
 STEAM = USER + "steam.service.d/"
 LATE = "zz-seat-client.conf"
 EXTRA = "-skipinitialbootstrap -cef-disable-gpu -cef-disable-gpu-compositing"
@@ -111,6 +120,54 @@ def put(root: Path, key: str, data: str | bytes, mode: int = 0o644) -> None:
     dest.chmod(mode)
 
 
+def check_responder(work: Path, binary: bytes) -> None:
+    require(
+        hashlib.sha256(binary).hexdigest()
+        == (work / "root-status.sha256").read_text().strip(),
+        "root-status build pin",
+    )
+    require(
+        binary.startswith(b"\x7fELF\x02\x01")
+        and binary[18:20] == b"\xb7\x00"
+        and b"FRICO_OS_V1 " in binary
+        and b"FRICO_LOGIN_V1 " in binary,
+        "ARM64 status/login responder",
+    )
+    pack.verify_static_aarch64_elf("exec_4m", binary)
+
+
+def stage_responder(work: Path) -> None:
+    binary = work / "frico-root-status"
+    require(stat.S_ISREG(binary.lstat().st_mode), "root-status input")
+    check_responder(work, binary.read_bytes())
+    sp.run(["sh", STATUS / "stage.sh", binary, work / "status-overlay"], check=True)
+
+
+def check_status_archive(work: Path, archive: dict[str, tuple[int, bytes]]) -> None:
+    # Verify independently of the staging directory and the chosen pack arguments.
+    units = "private/etc/systemd/system/"
+    drop = units + SERVICE + ".d/zz-swap.conf"
+    exe = "private/usr/lib/frico/root-status"
+    mode, binary = archive.get(exe, (0, b""))
+    require(mode == 0o100755, "packed root-status executable")
+    check_responder(work, binary)
+    expected = {
+        units + SERVICE: (0o100644, (STATUS / SERVICE).read_bytes()),
+        units + "sysinit.target.wants/" + SERVICE: (
+            0o120777,
+            b"../frico-root-status.service",
+        ),
+        drop: (0o100644, GUEST_STATUS),
+    }
+    for name, entry in expected.items():
+        require(archive.get(name) == entry, "packed root-status unit")
+    for name, (mode, _) in archive.items():
+        if f"/{SERVICE}.d/" in name and name != drop:
+            raise ValueError("conflicting root-status override")
+        if any(path.startswith(name + "/") for path in (exe, *expected)):
+            require(stat.S_ISDIR(mode), "root-status ancestor")
+
+
 def overlay(output: Path, deps: Path, client: Path, expected: str) -> None:
     for name in (
         "welcome_observer.py",
@@ -149,16 +206,7 @@ ExecStopPost=/usr/bin/echo SWAP_STOP ${SERVICE_RESULT} ${EXIT_CODE} ${EXIT_STATU
         GRAPHICS + "TimeoutStartSec=540\n",
     )
     system = "etc/systemd/system/"
-    put(
-        output,
-        system + "frico-root-status.service.d/zz-swap.conf",
-        """[Unit]
-ConditionPathExists=
-[Service]
-ExecStart=
-ExecStart=/usr/lib/frico/root-status --guest-tty /dev/ttyAMA1
-""",
-    )
+    put(output, system + SERVICE + ".d/zz-swap.conf", GUEST_STATUS)
     put(
         output,
         system + "user@1000.service.d/99-guest-log.conf",
@@ -312,6 +360,7 @@ def prepare(work: Path) -> None:
     require("STEAM_EXTRA_ARGS" in launcher, "launcher expansion")
     pin = env.PACKAGED_MESAVARS_PIN
     require(digest(root / pin.vpath) == pin.sha256, "packaged environment")
+    stage_responder(work)
     overlay(work / "comparison", deps, work / "seat-capture", fingerprint(original))
     identity = uuid4()
     frame = work / "frame.btrfs"
@@ -338,7 +387,9 @@ def prepare(work: Path) -> None:
 
 
 def layers(work: Path) -> list[Path]:
-    return [work / name for name in ("repair", "graphics", "comparison")]
+    return [
+        work / name for name in ("status-overlay", "repair", "graphics", "comparison")
+    ]
 
 
 def layer_files(entries: Iterable[CpioEntry]) -> dict[str, bytes]:
@@ -367,6 +418,7 @@ def packed(data: bytes) -> dict[str, tuple[int, bytes]]:
 def finish(work: Path) -> None:
     data = gzip.decompress((work / "local/initramfs.gz").read_bytes())
     archive = packed(data)
+    check_status_archive(work, archive)
     require(
         archive["state.spec"][1] == (work / "state.spec").read_bytes(), "state spec"
     )

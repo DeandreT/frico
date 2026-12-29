@@ -3,6 +3,7 @@
 
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -28,6 +29,29 @@ import system_observer as observer
 class Comparison(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def responder(self) -> bytes:
+        # Inert protocol bytes. Only the external frico-rs boundary is mocked.
+        binary = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00FRICO_OS_V1 FRICO_LOGIN_V1 "
+        assemble.put(self.tmp, "frico-root-status", binary)
+        assemble.put(self.tmp, "root-status.sha256", hashlib.sha256(binary).hexdigest())
+        return binary
+
+    def test_responder_identity(self) -> None:
+        binary = self.responder()
+        for wrong in (
+            binary.replace(b"\xb7\x00", b"\x3e\x00"),
+            binary.replace(b"FRICO_LOGIN_V1", b"unrelated"),
+            b"truncated",
+        ):
+            with self.subTest(wrong=wrong):
+                (self.tmp / "frico-root-status").write_bytes(wrong)
+                (self.tmp / "root-status.sha256").write_text(
+                    hashlib.sha256(wrong).hexdigest()
+                )
+                with self.assertRaisesRegex(ValueError, "ARM64 status/login"):
+                    assemble.stage_responder(self.tmp)
+        self.assertFalse((self.tmp / "status-overlay").exists())
 
     def test_collision(self) -> None:
         src, home = self.tmp / "payload", self.tmp / "user"
@@ -122,7 +146,9 @@ class Comparison(unittest.TestCase):
             return placement.digest(path)
 
         # Stop at the first absent Frame input, after real comparison layer assembly.
+        binary = self.responder()
         with (
+            patch.object(assemble.pack, "verify_static_aarch64_elf") as verify,
             patch.object(assemble.stage, "stage"),
             patch.object(assemble, "digest", digest),
             patch.object(assemble, "COUNT", len(placement.inventory(payload))),
@@ -131,6 +157,7 @@ class Comparison(unittest.TestCase):
             with self.assertRaises(FileNotFoundError) as missing:
                 assemble.prepare(self.tmp)
             self.assertEqual(missing.exception.filename, str(self.tmp / "frame.btrfs"))
+            verify.assert_called_once_with("exec_4m", binary)
             self.assertEqual(calls, [mesa])
             self.assertTrue(
                 (self.tmp / "comparison/usr/libexec/swap.inventory").is_file()
@@ -173,6 +200,11 @@ class Comparison(unittest.TestCase):
         )
 
     def test_packed_precedence_and_tamper(self) -> None:
+        binary = self.responder()
+        verify = self.enterContext(
+            patch.object(assemble.pack, "verify_static_aarch64_elf")
+        )
+        assemble.stage_responder(self.tmp)
         base = self.tmp / "base"
         unit = "[Service]\nEnvironmentFile=/usr/share/deckard/mesavars.sh\n"
         for service in ("steam", "gamescope-session", "steamvr"):
@@ -198,12 +230,55 @@ class Comparison(unittest.TestCase):
             assemble.put(self.tmp / "early", name, "generated")
         data = assemble.encode_cpio_newc(entries)
         assemble.put(self.tmp, "local/initramfs.gz", assemble.gzip.compress(data))
+        verify.reset_mock()
         assemble.finish(self.tmp)
+        verify.assert_called_once_with("exec_4m", binary)
         self.assertTrue((self.tmp / "ram").read_bytes().startswith(data))
+        (self.tmp / "ram").unlink()
+        self.check_status_failures(entries, binary)
         broken = data.replace(b"disable-gpu-compositing", b"disable-gpu-compositinX")
         (self.tmp / "local/initramfs.gz").write_bytes(assemble.gzip.compress(broken))
         with self.assertRaisesRegex(ValueError, "packed comparison"):
             assemble.finish(self.tmp)
+
+    def check_status_failures(
+        self, entries: list[assemble.CpioEntry], binary: bytes
+    ) -> None:
+        units = "private/etc/systemd/system/"
+        service = "frico-root-status.service"
+        drop = units + service + ".d/"
+        exe = "private/usr/lib/frico/root-status"
+        bad = [
+            (exe, 0o100644, binary),
+            (exe, 0o100755, binary + b"changed"),
+            (units + service, 0o100644, b"[Service]\n"),
+            (units + "sysinit.target.wants/" + service, 0o120777, b"../wrong.service"),
+            (
+                units + "sysinit.target.wants/" + service,
+                0o100644,
+                b"../frico-root-status.service",
+            ),
+            (
+                drop + "zz-swap.conf",
+                0o100644,
+                assemble.GUEST_STATUS.replace(b"AMA1", b"AMA0"),
+            ),
+            (drop + "trial.conf", 0o100644, b"[Service]\n"),
+        ]
+        names = {e.path for e in entries}
+        for name, mode, payload in bad:
+            others = [e for e in entries if e.path != name]
+            cases = [others + [assemble.CpioEntry(name, mode, payload)]]
+            if name in names:
+                cases.append(others)
+            for case in cases:
+                with self.subTest(name=name, missing=case is others):
+                    (self.tmp / "local/initramfs.gz").write_bytes(
+                        assemble.gzip.compress(assemble.encode_cpio_newc(case))
+                    )
+                    with self.assertRaisesRegex(ValueError, "root-status"):
+                        assemble.finish(self.tmp)
+                    self.assertFalse((self.tmp / "ram").exists())
 
     def test_paused_profile(self) -> None:
         args = host.graphical_command(13)
