@@ -17,13 +17,22 @@ def capture(bus: c.c_void_p) -> tuple[str, dict[str, list[int]]]:
 
 
 def decode(message: c.c_void_p, role: str) -> list[int]:
+    if role == "main":
+        return slot(
+            message, (SELECTOR, "bin/linuxarm64/vrcmd", "--background", "--waitforquit")
+        )
     return list(selector(message, Phase(reader.PROPS[role]))[4:])
 
 
 def selector(message: c.c_void_p, phase: Phase) -> Command:
     """Reject changed launch forms, duplicate selectors and ignored failures."""
-    shape = reader.COMMAND
     argv = LAUNCH if phase == Phase.PRE else (*LAUNCH, "-shutdown")
+    a, b, d, e, pid, code, status = slot(message, argv)
+    return Command(phase, SELECTOR, argv, False, a, b, d, e, pid, code, status)
+
+
+def slot(message: c.c_void_p, argv: tuple[str, ...]) -> list[int]:
+    shape = reader.COMMAND
     expected = tuple(arg.encode() for arg in argv)
     if not reader.enter(message, b"a", b"(" + shape + b")"):
         raise ValueError
@@ -50,7 +59,7 @@ def selector(message: c.c_void_p, phase: Phase) -> Command:
         if path == expected[0] or args[:1] == [expected[0]]:
             if found or path != expected[0] or tuple(args) != expected or ignore:
                 raise ValueError
-            found = Command(phase, SELECTOR, argv, False, a, b, d, e, pid, code, status)
+            found = [a, b, d, e, pid, code, status]
     reader.leave(message)
     if found is None:
         raise ValueError

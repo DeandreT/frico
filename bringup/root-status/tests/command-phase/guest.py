@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Disposable guest only. Never print D-Bus replies or command observations."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 import ctypes as c
 import errno
 import json
@@ -89,11 +90,11 @@ def commands(m: c.c_void_p, role: str) -> list[int]:
 Decoder = Callable[[c.c_void_p, str], list[int]]
 
 
-def get(bus: c.c_void_p, role: str, path: bytes, decode: Decoder) -> list[int]:
+@contextmanager
+def property_reply(
+    bus: c.c_void_p, path: bytes, interface: bytes, prop: bytes, shape: bytes
+) -> Generator[c.c_void_p, None, None]:
     request, reply = c.c_void_p(), c.c_void_p()
-    generation = role == "generation"
-    interface = MANAGER + (b".Unit" if generation else b".Service")
-    prop = b"InvocationID" if generation else PROPS[role].encode()
     try:
         check(
             lib.sd_bus_message_new_method_call(
@@ -108,18 +109,38 @@ def get(bus: c.c_void_p, role: str, path: bytes, decode: Decoder) -> list[int]:
         check(lib.sd_bus_message_set_auto_start(request, 0))
         check(lib.sd_bus_message_append(request, b"ss", interface, prop))
         check(lib.sd_bus_call(bus, request, c.c_uint64(500_000), None, c.byref(reply)))
-        assert enter(reply, b"v", b"ay" if generation else b"a(" + COMMAND + b")")
-        if generation:
-            assert enter(reply, b"a", b"y")
-            result = [int(basic(reply, "y")) for _ in range(16)]
-            leave(reply)
-        else:
-            result = decode(reply, role)
+        assert enter(reply, b"v", shape)
+        yield reply
         leave(reply)
-        return result
     finally:
         lib.sd_bus_message_unref(request)
         lib.sd_bus_message_unref(reply)
+
+
+def get(
+    bus: c.c_void_p,
+    role: str,
+    path: bytes,
+    decode: Decoder,
+    *,
+    allow_unset: bool = False,
+) -> list[int]:
+    generation = role == "generation"
+    interface = MANAGER + (b".Unit" if generation else b".Service")
+    prop = b"InvocationID" if generation else PROPS[role].encode()
+    with property_reply(
+        bus, path, interface, prop, b"ay" if generation else b"a(" + COMMAND + b")"
+    ) as reply:
+        if generation:
+            assert enter(reply, b"a", b"y")
+            if allow_unset and check(lib.sd_bus_message_at_end(reply, 0)):
+                result = []
+            else:
+                result = [int(basic(reply, "y")) for _ in range(16)]
+            leave(reply)
+        else:
+            result = decode(reply, role)
+        return result
 
 
 def snapshot(
@@ -137,10 +158,8 @@ def fixture(bus: c.c_void_p) -> tuple[str, dict[str, list[int]]]:
     return snapshot(bus, UNIT, tuple(PROPS), commands)
 
 
-def read(
-    mode: str,
-    capture: Callable[[c.c_void_p], tuple[str, dict[str, list[int]]]] = fixture,
-) -> None:
+@contextmanager
+def connection(mode: str) -> Generator[c.c_void_p, None, None]:
     bus = c.c_void_p()
     check(lib.sd_bus_new(c.byref(bus)))
     with socket.socket(socket.AF_UNIX) as sock:
@@ -160,6 +179,16 @@ def read(
         sock.detach()
     try:
         check(lib.sd_bus_start(bus))
+        yield bus
+    finally:
+        lib.sd_bus_close_unref(bus)
+
+
+def read(
+    mode: str,
+    capture: Callable[[c.c_void_p], tuple[str, dict[str, list[int]]]] = fixture,
+) -> None:
+    with connection(mode) as bus:
         if mode == "missing":
             get(
                 bus,
@@ -170,8 +199,6 @@ def read(
             raise RuntimeError
         # Private pipe to the checker only.
         print(json.dumps(capture(bus)))
-    finally:
-        lib.sd_bus_close_unref(bus)
 
 
 def sample(mode: str = "sample") -> tuple[str, dict[str, list[int]]]:
