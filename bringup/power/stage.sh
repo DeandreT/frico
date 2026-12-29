@@ -10,3 +10,4 @@ file -b "$guard" | grep -q 'ELF 64-bit LSB executable, ARM aarch64.*statically l
 mkdir -m 0755 -- "$out"
 cp -a "$here/overlay/." "$out/"
 install -Dm755 "$guard" "$out/usr/libexec/pico4/battery-guard"
+install -Dm755 "$here/powerkey.py" "$out/usr/libexec/pico4/powerkey"

@@ -8,6 +8,14 @@ The shutdown diagnostic remains independent. Use a private working directory
 and trusted, verified local inputs. Keep all filesystem images, firmware,
 session data, generated files and console logs private.
 
+## Wake the headset
+
+If SteamVR put the display in standby while Linux kept running, putting
+the headset back on can wake the display through the wear sensor. If you
+briefly pressed Power to suspend Linux, press Power briefly again to wake
+it. Wearing the headset alone won't resume Linux. A [two-second hold](../power/README.md)
+requests shutdown. Physical suspend and resume remain unverified on Phoenix.
+
 ## Prepare
 
 For both standard PICO 4 profiles, use Bash at the repository root. Set
