@@ -152,6 +152,14 @@ class Restart(unittest.TestCase):
                 else:
                     yield [(dismissal, 1, 0, 0, 0, 0, 0)] + click(900)
             else:
+                # Focus can leave and return between two dashboard frames.
+                leave: dashboard.MouseEvent = (304, 1, 0, 0, 0, 0, 0)
+                enter: dashboard.MouseEvent = (303, 1, 0, 0, 0, 0, 0)
+                down, up = click(900)
+                yield [down]
+                yield [leave, enter, up]
+                self.assertFalse(self.ui.confirmed)
+                self.assertIn("YES, RESTART", self.ui.buttons)
                 yield click(900) + click(900)
             request.result(timeout=3)
             yield []

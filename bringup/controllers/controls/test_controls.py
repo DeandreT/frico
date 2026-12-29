@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
 from pathlib import Path
@@ -156,6 +156,40 @@ class Controls(unittest.TestCase):
         ]
         self.answers = ["connected away"]
         vr.events.side_effect = lambda: batches.pop(0)
+        with (
+            patch.object(dashboard.time, "sleep"),
+            patch.object(dashboard.time, "monotonic", side_effect=range(100)),
+        ):
+            dashboard.interact(vr, self.ui, lambda: False)
+        if self.ui.job:
+            self.ui.job.result(timeout=3)
+        self.assertEqual(self.sent, [[panel.STATION, "status"]])
+
+    def test_focus_edges_disarm_ordinary_press(self) -> None:
+        vr = Mock()
+        vr.visible.return_value = vr.active.return_value = True
+        down: dashboard.MouseEvent = (301, 1, 0, 110, 100, 1, 0)
+        up: dashboard.MouseEvent = (302, 1, 0, 110, 100, 1, 0)
+        leave: dashboard.MouseEvent = (304, 1, 0, 0, 0, 0, 0)
+        enter: dashboard.MouseEvent = (303, 1, 0, 0, 0, 0, 0)
+
+        def batches() -> Iterator[list[dashboard.MouseEvent]]:
+            yield []
+            yield [down, leave, up]
+            self.assertEqual(self.ui.title, "PICO CONTROLS")
+            yield [down]
+            yield [enter, up]
+            self.assertEqual(self.ui.title, "PICO CONTROLS")
+            yield [down, leave, enter, up]
+            self.assertEqual(self.ui.title, "PICO CONTROLS")
+            yield [down, (302, 1, 0, 110, 100, 1, 1)]
+            self.assertEqual(self.ui.title, "PICO CONTROLS")
+            yield [down, up]
+            self.assertNotEqual(self.ui.title, "PICO CONTROLS")
+            yield [(700, 0, 0, 0, 0, 0, 0)]
+
+        self.answers = ["connected away"]
+        vr.events.side_effect = batches()
         with (
             patch.object(dashboard.time, "sleep"),
             patch.object(dashboard.time, "monotonic", side_effect=range(100)),
