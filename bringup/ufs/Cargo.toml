@@ -11,6 +11,12 @@ default-run = "ufs-export"
 backup-target = ["dep:phoenix-ram-cooling"]
 measure-target = ["dep:phoenix-ram-cooling"]
 stock-recovery = ["dep:phoenix-ram-cooling", "dep:getrandom", "dep:hmac"]
+paired-recovery = ["dep:phoenix-ram-cooling", "dep:getrandom", "dep:hmac"]
+
+[[bin]]
+name = "paired-recovery-init"
+path = "src/bin/paired_recovery.rs"
+required-features = ["paired-recovery"]
 
 [[bin]]
 name = "stock-recovery-init"
