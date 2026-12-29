@@ -129,7 +129,7 @@ def report(
     trace: str, root: int, programs: list[str], logs: dict[int, bytes], token: str
 ) -> bool:
     _, depth, _ = launch_history(trace, root, programs)
-    stage(f"ordered launch prefix {depth}/3")
+    stage(f"ordered launch prefix {depth}/{len(programs)}")
     stages: dict[int, int] = {root: 0}
     images: dict[int, str] = {root: "gate"}
     translated: set[int] = set()
@@ -162,7 +162,7 @@ def report(
                 level += 1
             stages[pid] = level
             images[pid] = Path(path).name
-            if level == 3 and images[pid] in ("FEX", "FEXInterpreter"):
+            if level == len(programs) and images[pid] in ("FEX", "FEXInterpreter"):
                 translated.add(pid)
             print("exec", stamp, pid, images[pid], level)
         elif pid in stages:
@@ -178,15 +178,26 @@ def report(
             elif event in ("signal_generate", "signal_deliver"):
                 sig = re.search(r"sig=(\d+)", detail)
                 if sig and sig[1] != "17":
-                    print(event, stamp, pid, images[pid], detail[:140])
-                    if event == "signal_deliver" and int(sig[1]) in (
-                        4,
-                        6,
-                        7,
-                        8,
-                        9,
-                        11,
-                        31,
+                    print(
+                        event,
+                        stamp,
+                        pid,
+                        images[pid],
+                        detail.partition(" sa_handler=")[0],
+                    )
+                    if (
+                        event == "signal_deliver"
+                        and "sa_handler=0 " in detail
+                        and int(sig[1])
+                        in (
+                            4,
+                            6,
+                            7,
+                            8,
+                            9,
+                            11,
+                            31,
+                        )
                     ):
                         faults.add(pid)
             elif event == "sched_process_exit":
@@ -215,27 +226,28 @@ def report(
                 passed.append(sender)
     return (
         not failure
-        and depth == 3
+        and depth == len(programs)
         and len(passed) == 1
         and passed[0] in translated
-        and stages.get(passed[0]) == 3
+        and stages.get(passed[0]) == len(programs)
         and exits.get(passed[0]) == 37
         and passed[0] in ended
         and passed[0] not in faults
     )
 
 
-def run_probe(env: dict[str, str]) -> bool:
+def run_probe(env: dict[str, str], *, direct: bool = False) -> bool:
     token = secrets.token_hex(16)
     shell = next(RT.glob("steamrt4_platform_*/files/bin/bash"))
     digest = hashlib.sha256(shell.read_bytes()).hexdigest()
+    programs = ["./_v2-entry-point"] if direct else PROGRAMS
+    prefix = (
+        programs
+        if direct
+        else [PROGRAMS[0], "--", PROGRAMS[1], "SteamLaunch", "--", PROGRAMS[2]]
+    )
     args = [
-        PROGRAMS[0],
-        "--",
-        PROGRAMS[1],
-        "SteamLaunch",
-        "--",
-        PROGRAMS[2],
+        *prefix,
         "--verb=waitforexitandrun",
         "--",
         "/usr/bin/bash",
@@ -271,7 +283,7 @@ def run_probe(env: dict[str, str]) -> bool:
     os.write(write_fd, b"G")
     os.close(write_fd)
     try:
-        result, logs = observe(pid, reader, 500)
+        result, logs = observe(pid, reader, 350 if direct else 500)
     finally:
         reader.close()
         (TRACE / "tracing_on").write_text("0")
@@ -294,8 +306,9 @@ def run_probe(env: dict[str, str]) -> bool:
         ]
         print("loss", path.parent.name, counters)
         loss |= len(counters) < 3 or any(counters)
-    matched = report(trace, pid, PROGRAMS, logs, token)
-    return matched and result == 0 and not loss
+    matched = report(trace, pid, programs, logs, token)
+    stage(f"inner evidence={matched} trace loss={loss}")
+    return matched and result == (37 if direct else 0) and not loss
 
 
 def main() -> None:

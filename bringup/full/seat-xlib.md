@@ -94,6 +94,34 @@ namespace checks, a matching exit request and process exit without a
 fatal signal or trace loss. Keep server and shutdown results separate.
 The shell probe does not exercise Xlib presentation.
 
+### Check the direct route
+
+Use `seat_direct.py` alongside the shell observer on a fresh installed
+seat with `direct935=1` and `systemd.mask=systemd-binfmt.service`. Use
+the same guest-only prerequisites and bounded reboot service. The
+payload contains the [official x86 archive and emulator descriptor](../steam-play/STEAMRT4.md#run-an-x86-64-probe-with-local-fex)
+only. Pin the archive, descriptor and absolute stock graphics provider
+manifest in `/etc/x813-pins`. Put the hash and relative path of the
+archive's platform `files/bin/bash` in `/etc/direct-shell`. Extract the
+verified archive as UID 1000 on the private installed home.
+
+Start one foreground FEXServer from the runtime directory with the
+provider root and `--persistent 420`. Require the outer provider Bash
+marker, exit zero and a still-live server before invoking the v2 entry
+point directly. Do not set `FEX_ROOTFS` on that invocation. The emulator
+descriptor selects the outer root and clears it inside the container.
+No Steam launch wrapper or reaper participates. Require direct wait
+status 37 separately from the translated process and marker checks.
+The original foreground server must still be alive when the entry
+probe returns. Even a clean exit by that point fails the comparison.
+Report handled signals separately from default fatal dispositions.
+
+Wait passively for the server even on probe failure, then check the
+seat again. The reference shell uses an explicit cleanup trap, so its
+completion alone does not establish passive server shutdown. Keep
+kernel, home layout, extraction, provider warmup and launcher differences
+in mind when comparing outcomes.
+
 ### Check the graphical client
 
 Check active local `steamos` on seat0, the existing user manager, the

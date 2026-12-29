@@ -167,7 +167,7 @@ for lib in ("libXcomposite.so.1","libpng16.so.16"): c.CDLL(lib)
     stage("both screens verified")
 
 
-def prepare(*, graphical_client: bool = True) -> None:
+def prepare(*, graphical_client: bool = True, direct: bool = False) -> None:
     stage("home")
     check(
         Path("/home").samefile("/run/frico-home") and HOME.stat().st_uid == 1000,
@@ -227,7 +227,14 @@ def prepare(*, graphical_client: bool = True) -> None:
     )
     command("umount", "/run/inputs")
     stage("payload pins")
-    command("sha256sum", "-c", "/etc/x813-pins", cwd=WORK, user=True, limit=40)
+    command("sha256sum", "-c", "/etc/x813-pins", cwd=WORK, user=True, limit=180)
+    if direct:
+        stage("private runtime extraction")
+        command(
+            "tar", "-xJf", "SteamLinuxRuntime_4.tar.xz", cwd=WORK, user=True, limit=950
+        )
+        command("sha256sum", "-c", "/etc/direct-shell", cwd=WORK, user=True)
+        command("chmod", "700", "local-fex", cwd=WORK, user=True)
     stage("pv-verify")
     command("pressure-vessel-arm64/bin/pv-verify", cwd=RT, limit=480, user=True)
     command("mkdir", "-p", "var", cwd=RT, user=True)
@@ -240,8 +247,14 @@ def prepare(*, graphical_client: bool = True) -> None:
             if graphical_client
             else str(next(RT.glob("steamrt4_platform_*/files/bin/bash"))),
         ),
-        ("-x", "../linuxarm64/steam-launch-wrapper"),
-        ("-x", "../steamrtarm64/reaper"),
+        *(
+            (
+                ("-x", "../linuxarm64/steam-launch-wrapper"),
+                ("-x", "../steamrtarm64/reaper"),
+            )
+            if not direct
+            else ()
+        ),
         ("-x", "/usr/bin/FEX"),
         ("-x", "/usr/bin/FEXServer"),
     ):
@@ -477,7 +490,7 @@ def exercise(identity: Identity) -> None:
         stage("PASS drained")
 
 
-def ready(*, graphical_client: bool = True) -> Identity:
+def ready(*, graphical_client: bool = True, direct: bool = False) -> Identity:
     signal.alarm(3400)
     check(
         os.geteuid() == 0
@@ -530,7 +543,7 @@ def ready(*, graphical_client: bool = True) -> Identity:
     check(len(sockets) == 1 and bool(sockets[0]), "Gamescope socket")
     ENV["GAMESCOPE_WAYLAND_DISPLAY"] = sockets[0]
     screens()
-    prepare(graphical_client=graphical_client)
+    prepare(graphical_client=graphical_client, direct=direct)
     seat(identity)
     return identity
 
