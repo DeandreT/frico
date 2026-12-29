@@ -33,8 +33,9 @@ def graphical_command(fd):
     args[ix] = " ".join(tokens + ["systemd.wants=seat-journal.service", "frico.swap=once"])
     args[ix+1:ix+1] = ["-serial", "pty"]
     args = seat_serial.reserve_console(args)
+    # Earlier seat_serial versions reserve the console without adding the gate.
     if ("-no-reboot" in args and "-no-shutdown" not in args and "-action" not in args
-            and "rdinit=/guest-start" in tokens):
+            and "rdinit=/guest-start" in tokens and "frico.seat_gate=once" not in args[ix].split()):
         args[ix] += " frico.seat_gate=once"
     return args
 

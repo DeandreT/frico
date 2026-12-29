@@ -172,11 +172,29 @@ class Handback(unittest.TestCase):
             args = base + extra if extra is not None else [a for a in base if a != "-no-reboot"]
             with patch.object(host.release, "command", return_value=args):
                 cmd = host.graphical_command(13)
-            self.assertEqual("frico.seat_gate=once" in cmd[cmd.index("-append")+1].split(),
-                             extra == [])
+            self.assertEqual(cmd[cmd.index("-append")+1].split().count("frico.seat_gate=once"),
+                             1 if extra == [] else 0)
+        alternate = [arg.replace("rdinit=/guest-start", "rdinit=/init") for arg in base]
+        with patch.object(host.release, "command", return_value=alternate):
+            cmd = host.graphical_command(13)
+        self.assertNotIn("frico.seat_gate=once", cmd[cmd.index("-append")+1].split())
         with (patch.object(host.release, "command", return_value=base + ["-nic", "user"]),
               self.assertRaises(ValueError)):
             host.graphical_command(13)
+
+    def test_console_already_added_gate(self):
+        reserve = host.seat_serial.reserve_console
+
+        def gated(args):
+            cmd = reserve(args)
+            ix = cmd.index("-append") + 1
+            if "frico.seat_gate=once" not in cmd[ix].split():
+                cmd[ix] += " frico.seat_gate=once"
+            return cmd
+
+        with patch.object(host.seat_serial, "reserve_console", gated):
+            cmd = host.graphical_command(13)
+        self.assertEqual(cmd[cmd.index("-append")+1].split().count("frico.seat_gate=once"), 1)
 
     def test_failed_gate_survives_clean_teardown(self):
         with (patch.object(host.shutil, "which", return_value=os.devnull),
