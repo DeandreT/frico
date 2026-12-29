@@ -39,6 +39,10 @@ fn session(trial: bool) {
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
         .env(
+            "FRICO_TEST_PICOINIT",
+            cfg!(all(feature = "pico-init", not(feature = "display-test"))).to_string(),
+        )
+        .env(
             "FRICO_TEST_PRESENT",
             cfg!(all(
                 feature = "present-summary",
@@ -229,6 +233,8 @@ fn session(trial: bool) {
         },
         aborts::tests::fixture,
         xcpu::tests::fixture,
+        #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
+        pico_init::tests::paired,
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
         present::tests::paired,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]

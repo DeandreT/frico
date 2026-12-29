@@ -9,6 +9,139 @@ if TYPE_CHECKING:
     from client import Tracking
 
 
+class ExtensionList(TypedDict):
+    state: str
+    bytes: int
+    tokens: int | None
+
+
+class PicoInit(TypedDict):
+    scope: Literal["boot-tail"]
+    coverage: str
+    compositor: str | None
+    instance_list: ExtensionList | None
+    instance: str | None
+    device_list: ExtensionList | None
+    device: str | None
+    output: str | None
+    adapters: int | None
+    diagnostic: str | None
+    end: str | None
+
+
+def _pico_number(text: str) -> int:
+    if not re.fullmatch(r"0|[1-9][0-9]{0,9}", text) or int(text) >= 2**32:
+        raise ValueError("invalid PICOINIT count")
+    return int(text)
+
+
+def _extension_list(text: str) -> ExtensionList | None:
+    if text == "?":
+        return None
+    kind, size, tokens = text.split("/")
+    n, count = _pico_number(size), _pico_number(tokens)
+    if not {
+        "absent": n == 0,
+        "empty": n == 1,
+        "valid": count > 0 and 7 * count <= n <= min(4096, 256 * count + 1),
+        "oversize": n > 4096,
+        "bad-length": 1 <= n <= 4096,
+        "bad-token": 2 <= n <= 4096,
+    }.get(kind) or (kind != "valid" and count):
+        raise ValueError("invalid PICOINIT list")
+    return {
+        "state": kind,
+        "bytes": n,
+        "tokens": count if kind in ("valid", "empty") else None,
+    }
+
+
+def pico_init(text: str) -> PicoInit:
+    """Decode one historical attempt. Coverage never implies a running panel."""
+    result: PicoInit = {
+        "scope": "boot-tail",
+        "coverage": text,
+        "compositor": None,
+        "instance_list": None,
+        "instance": None,
+        "device_list": None,
+        "device": None,
+        "output": None,
+        "adapters": None,
+        "diagnostic": None,
+        "end": None,
+    }
+    if text in ("missing", "unavailable", "ambiguous", "malformed"):
+        return result
+    coverage, compositor, il, instance, dl, device, output, diagnostic, end = (
+        text.split(" ")
+    )
+    creation = ("?", "ok", "failed", "unsupported")
+    early = ("selection-absent", "graphics-absent", "enumeration-failed")
+    if (
+        coverage not in ("partial", "complete")
+        or compositor not in ("?", "ready", "unavailable", "missing-method")
+        or instance not in creation
+        or device not in creation
+        or diagnostic not in ("?", "loader-failed", "unavailable", *early)
+        or end not in ("?", "opened", "open-failed", "init-failed")
+    ):
+        raise ValueError("invalid PICOINIT classification")
+    a, b = _extension_list(il), _extension_list(dl)
+    if output != "?":
+        state, count = output.split("/")
+        adapters = _pico_number(count)
+        if (
+            state not in ("selected", "other", "unmatched", "unknown", "unavailable")
+            or adapters < (2 if state == "other" else 1)
+            or device == "?"
+            or not a
+            or (state != "unavailable" and a["state"] not in ("valid", "empty"))
+        ):
+            raise ValueError("invalid PICOINIT output")
+        result.update(output=state, adapters=adapters)
+    stopped = ("absent", "oversize")
+    if (
+        compositor != "ready"
+        and (a or diagnostic != "?")
+        or instance != "?"
+        and (not a or a["state"] in stopped)
+        or b
+        and instance != "ok"
+        or device != "?"
+        and (not b or b["state"] in stopped)
+        or diagnostic in early
+        and (instance != "ok" or b)
+        or diagnostic in ("loader-failed", "unavailable")
+        and a
+        or end == "init-failed"
+        and compositor != "?"
+    ):
+        raise ValueError("inconsistent PICOINIT stages")
+    failure = (
+        compositor in ("missing-method", "unavailable")
+        or diagnostic in ("loader-failed", *early)
+        or instance in ("failed", "unsupported")
+        or any(item and item["state"] in stopped for item in (a, b))
+    )
+    if end == "opened" and (failure or device in ("failed", "unsupported")):
+        raise ValueError("contradictory PICOINIT outcome")
+    terminal = end == "init-failed" or failure or output != "?"
+    if (coverage == "complete") != (end != "?" and terminal):
+        raise ValueError("invalid PICOINIT coverage")
+    result.update(
+        coverage=coverage,
+        compositor=None if compositor == "?" else compositor,
+        instance_list=a,
+        instance=None if instance == "?" else instance,
+        device_list=b,
+        device=None if device == "?" else device,
+        diagnostic=None if diagnostic == "?" else diagnostic,
+        end=None if end == "?" else end,
+    )
+    return result
+
+
 class PresentSlot(TypedDict):
     state: str
     budget: str

@@ -8,6 +8,8 @@ mod login;
 mod panel;
 #[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
 mod persistence;
+#[cfg(all(feature = "pico-init", not(feature = "display-test")))]
+mod pico_init;
 mod platform;
 mod power;
 #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
@@ -214,6 +216,7 @@ fn serve(
     platform: fn() -> String,
     aborts: fn() -> String,
     xcpu: fn() -> String,
+    #[cfg(all(feature = "pico-init", not(feature = "display-test")))] pico_init: fn() -> String,
     #[cfg(all(feature = "present-summary", not(feature = "display-test")))] present: fn() -> String,
     #[cfg(all(feature = "volume-probe", not(feature = "display-test")))] volume: fn() -> String,
 ) -> io::Result<Reboot> {
@@ -253,6 +256,11 @@ fn serve(
                         pending = None;
                         let result = return_diagnostic::snapshot();
                         writeln!(tty, "FRICO_LATE_V1 {id} {result}")?;
+                    }
+                    #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
+                    "FRICO_OS_PICOINIT" if allow_bootloader => {
+                        pending = None;
+                        writeln!(tty, "FRICO_PICOINIT_V1 {id} {}", pico_init())?;
                     }
                     #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
                     "FRICO_OS_PRESENT" if allow_bootloader => {
@@ -509,6 +517,8 @@ fn main() -> io::Result<()> {
         platform::snapshot,
         aborts::snapshot,
         xcpu::snapshot,
+        #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
+        pico_init::snapshot,
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
         present::snapshot,
         #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]

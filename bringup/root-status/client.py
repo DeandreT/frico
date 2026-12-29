@@ -14,11 +14,9 @@ import time
 import tty
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
-# The minimal ACM and seat kits copy only client.py. In full kits resolve
-# the decoder beside this file, including under python -I and runpy.
-_decoder = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "status_observations.py"
-)
+# Minimal kits omit the decoder; full kits also work under python -I and runpy.
+_here = os.path.dirname(os.path.abspath(__file__))
+_decoder = os.path.join(_here, "status_observations.py")
 HAS_OBSERVATIONS = os.path.isfile(_decoder)
 if TYPE_CHECKING:
     import status_observations as observations
@@ -92,6 +90,7 @@ def _query(
         b"PSI",
         b"PSI2",
         b"PRESENT",
+        b"PICOINIT",
         b"TRACKING2",
         b"TRACKING3",
         b"STOCK",
@@ -577,6 +576,11 @@ _PLATFORM = frozenset(
         "other",
     ]
 )
+
+
+def pico_init(fd: int) -> "observations.PicoInit":
+    _require_observations()
+    return observations.pico_init(_query(fd, 8, False, b"PICOINIT", strict=True))
 
 
 def present_summary(fd: int) -> "observations.PresentSummary":
