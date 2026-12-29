@@ -27,7 +27,8 @@ def require(ok: bool) -> None:
 
 def mount_id(fd: int) -> str:
     info = Path(f"/proc/self/fdinfo/{fd}").read_text()
-    (number,) = re.findall(r"^mnt_id:\s*([0-9]+)$", info, re.MULTILINE)
+    numbers: list[str] = re.findall(r"^mnt_id:\s*([0-9]+)$", info, re.MULTILINE)
+    (number,) = numbers
     return number
 
 

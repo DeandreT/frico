@@ -137,6 +137,7 @@ def boot(d: Path) -> None:
     seen = []
     Path("launch-once").mkdir()
     with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm:
+        assert vm.stdout is not None
         for raw in vm.stdout:
             line = raw.decode(errors="replace").strip()
             if pattern.fullmatch(line):

@@ -8,6 +8,7 @@ import struct
 import subprocess as sp
 import sys
 import time
+from typing import TypedDict
 
 sys.path.insert(0, "/fixture")
 import association as c
@@ -38,9 +39,16 @@ def command(role: str) -> None:
         os.abort()
 
 
+class UserOptions(TypedDict, total=False):
+    user: int
+    group: int
+    extra_groups: list[int]
+    env: dict[str, str]
+
+
 def ctl(*args: str, user: bool = True) -> str:
     cmd = ["systemctl", "--no-ask-password"]
-    options = {}
+    options: UserOptions = {}
     if user:
         cmd.append("--user")
         options = {
@@ -155,6 +163,7 @@ def journal(fields: str, *matches: str) -> bytes:
         stdout=sp.PIPE,
         stderr=sp.STDOUT,
     ) as p:
+        assert p.stdout is not None
         data = p.stdout.read(c.LIMIT + 1)
         p.stdout.close()
         assert p.wait(timeout=5) == 0 and len(data) <= c.LIMIT
@@ -295,5 +304,7 @@ if __name__ == "__main__":
             run()
         except Exception as exc:
             print("ASSOC failed", stage)
-            print("ASSOC failure-line", exc.__traceback__.tb_next.tb_lineno)
+            tb = exc.__traceback__
+            if tb is not None and tb.tb_next is not None:
+                print("ASSOC failure-line", tb.tb_next.tb_lineno)
             raise
