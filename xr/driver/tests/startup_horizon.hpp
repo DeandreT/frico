@@ -57,7 +57,8 @@ struct Horizon {
         double previous_lead = 0, previous_ramp = 0;
         bool limited = false;
     } side[2];
-    int mismatch = 0;
+    int mismatch = 0, comparisons = 0, corrected = 0;
+    double max_error = 0;
 
     // The published timestamp remains the angular reference. Only the signed
     // translation interval changes. Nothing here reads hand, phase or truth.
@@ -102,9 +103,11 @@ struct Horizon {
     }
     void lifecycle(Hand h, int i, const ControllerFusion &f, bool credit) {
         auto &s = side[h];
+        const auto &o = f.output();
+        if (o.still || o.is_3dof || !o.valid || !f.tracked() || f.lost_ || f.ramp_ >= 50)
+            mismatch += o.startup_seconds != 0;
         if (!credit)
             return;
-        const auto &o = f.output();
         const bool transition =
             !s.first || (f.ramp_ == 50 && !s.full) || (h == kRight && i == 952) || (h == kRight && i == 3291);
         if (!s.first)
@@ -175,17 +178,29 @@ struct Horizon {
             }
             const auto &p = rel.pose.position;
             const auto &q = rel.pose.orientation;
-            const Vec3 old(p.x, p.y, p.z);
-            auto query = predict_output(o, at);
+            const Vec3 native(p.x, p.y, p.z);
+            auto plain = o;
+            plain.startup_seconds = 0;
+            const auto query = predict_output(plain, at);
+            const Vec3 old = rounded(query.T_WM.q, query.T_WM.t, wrapper.lever[h]);
             Vec3 positions[Count];
             positions[Full] = old;
             for (int k = Ramp; k < Count; ++k) {
                 positions[k] = rounded(query.T_WM.q, adjusted(o, at, reference[k]), wrapper.lever[h]);
                 mismatch += !positions[k].allFinite() || (reference[k] == lead && positions[k] != old);
             }
-            mismatch += old != rounded(query.T_WM.q, query.T_WM.t, wrapper.lever[h]) ||
-                        (j == 0 && old != actual.t) || ((r == 1 || c == 0) && positions[Bounded] != old) ||
-                        (c == lead && positions[Bounded] != positions[Ramp]);
+            ++comparisons;
+            corrected += o.startup_seconds > 0;
+            max_error = std::max(max_error, 1000 * (native - positions[Bounded]).norm());
+            const auto read = wrapper.runner->pose_at(h, at);
+            mismatch += native != positions[Bounded] || (j == 0 && native != actual.t) ||
+                        ((r == 1 || c == 0) && native != old) || (c == lead && native != positions[Ramp]) ||
+                        std::abs(o.startup_seconds - (1 - r) * c) > 1e-12 ||
+                        read.startup_seconds != 0 || read.t_ns != at || read.v != query.v ||
+                        read.omega != query.omega || read.T_WM.q.coeffs() != query.T_WM.q.coeffs() ||
+                        rounded(read.T_WM.q, read.T_WM.t, wrapper.lever[h]) != native;
+            // The bounded column and its revisions now measure the wrapper itself.
+            positions[Bounded] = native;
             auto goal = aim_truth(target(h, at), lever);
             const double deg = angle(Quat(q.w, q.x, q.y, q.z).normalized(), goal.q);
             double errors[Count], revisions[Count]{};
@@ -222,6 +237,7 @@ struct Horizon {
                 }
             std::printf("%c bypass=%d speed_limited=%d\n", h ? 'R' : 'L', s.bypass, s.capped);
         }
-        std::printf("horizon replay mismatches=%d\n", mismatch);
+        std::printf("horizon replay mismatches=%d pairs=%d positive_terms=%d max_mm=%.12f\n",
+                    mismatch, comparisons, corrected, max_error);
     }
 };
