@@ -3,21 +3,120 @@
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
 import select
 import signal
+import tempfile
 import termios
 from threading import Event
 import time
-from unittest import skipUnless
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 import root_acm
 from test_root_acm import RootAcmFixture
 import transfer
+
+
+class GraphicalPersistence(TestCase):
+    """Exercise the terminal sequence without opening a connector."""
+
+    def test_graphical_results(self) -> None:
+        for result in ("written", "verified", "unavailable"):
+            with self.subTest(result=result):
+                self.observe(result)
+
+    def observe(self, result: str) -> None:
+        incomplete = result == "unavailable"
+        replies = {
+            b"STATUS": "running",
+            b"LOGIN": "active/running/success/? " * 4 + "111111",
+            b"DISPLAY": "unknown/unknown/unknown/? " * 4
+            + "?????1011 ? ? 123 456 77 2 "
+            + "?/?/?/?/? " * 3
+            + "boot-tail "
+            + "?" * 38
+            + " ? ? ? ? ? ? ?/?/? ?/?/?",
+            b"HANDS": "unavailable" if incomplete else "connected away",
+            b"XCPU": "0 0",
+            b"VOLUME": "same 2 1",
+            b"PERSISTENCE": result,
+        }
+        order: list[bytes] = []
+
+        def query(
+            fd: int,
+            timeout: float,
+            reboot: bool,
+            kind: bytes = b"STATUS",
+            *,
+            strict: bool,
+        ) -> str:
+            self.assertEqual(fd, stream.fileno())
+            self.assertTrue(strict)
+            self.assertFalse(reboot)
+            order.append(kind)
+            return replies[kind]
+
+        def finish(fd: int, port: str, check: Callable[[], None]) -> str:
+            self.assertEqual((fd, port), (stream.fileno(), "1-3"))
+            check()
+            order.append(b"RETURN")
+            return "running"
+
+        with (
+            tempfile.TemporaryFile() as stream,
+            patch.object(
+                transfer, "_installed", return_value=nullcontext(stream.fileno())
+            ),
+            patch.object(transfer, "root_acm") as root,
+            patch.object(transfer, "time") as clock,
+            patch.object(transfer.client, "_query", query),
+            patch.object(transfer, "_return", finish),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            root._endpoint.return_value = ("file", os.fstat(stream.fileno()).st_rdev)
+            clock.monotonic.return_value = 0.0
+            code = transfer.main(
+                [
+                    "1-3",
+                    "--installed-trial",
+                    "--display",
+                    "--hands",
+                    "--xcpu",
+                    "--volume-metadata",
+                    "--persistence",
+                    "--return-on-unavailable",
+                    "--reboot-bootloader",
+                ]
+            )
+        self.assertEqual(code, int(incomplete), errors.getvalue())
+        self.assertEqual(
+            order,
+            [
+                b"STATUS",
+                b"LOGIN",
+                b"DISPLAY",
+                b"LOGIN",
+                b"DISPLAY",
+                b"HANDS",
+                b"XCPU",
+                b"VOLUME",
+                b"PERSISTENCE",
+                b"RETURN",
+            ],
+        )
+        self.assertEqual(
+            output.getvalue().splitlines().count(f"persistence {result}"), 1
+        )
+        if incomplete:
+            self.assertIn(
+                "Incomplete observations: hands, persistence", errors.getvalue()
+            )
 
 
 class InstalledTrialFixture(RootAcmFixture):
