@@ -88,6 +88,7 @@ def _query(
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + body)
     absolute_reply = (
         kind in (b"PSI", b"PSI2", b"XCPU")
+        or (strict and kind in (b"VOLUME", b"POWER"))
         or kind in (b"PRESENT", b"PRESENT2", b"PICOINIT")
         or kind in (b"TRACKING2", b"TRACKING3", b"STOCK", b"STOCK2")
     )
