@@ -117,7 +117,14 @@ def property_reply(
         lib.sd_bus_message_unref(reply)
 
 
-def get(bus: c.c_void_p, role: str, path: bytes, decode: Decoder) -> list[int]:
+def get(
+    bus: c.c_void_p,
+    role: str,
+    path: bytes,
+    decode: Decoder,
+    *,
+    allow_unset: bool = False,
+) -> list[int]:
     generation = role == "generation"
     interface = MANAGER + (b".Unit" if generation else b".Service")
     prop = b"InvocationID" if generation else PROPS[role].encode()
@@ -126,7 +133,10 @@ def get(bus: c.c_void_p, role: str, path: bytes, decode: Decoder) -> list[int]:
     ) as reply:
         if generation:
             assert enter(reply, b"a", b"y")
-            result = [int(basic(reply, "y")) for _ in range(16)]
+            if allow_unset and check(lib.sd_bus_message_at_end(reply, 0)):
+                result = []
+            else:
+                result = [int(basic(reply, "y")) for _ in range(16)]
             leave(reply)
         else:
             result = decode(reply, role)

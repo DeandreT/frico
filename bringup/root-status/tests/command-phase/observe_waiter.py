@@ -17,7 +17,12 @@ from waiter import ROLES, Identity, Row, Sample, Trial
 UNIT = b"/org/freedesktop/systemd1/unit/steamvr_2eservice"
 BIN = Path("/opt/steamvr/bin/linuxarm64")
 REQUEST = Path("/run/user/1000/waiter-request")
-TYPES = {"TimeoutStartUSec": "t", "TimeoutStopUSec": "t", "MainPID": "u"}
+TYPES = {
+    "TimeoutStartUSec": "t",
+    "TimeoutStopUSec": "t",
+    "MainPID": "u",
+    "NRestarts": "u",
+}
 
 
 class ChangedInvocation(ValueError):
@@ -118,8 +123,20 @@ class Processes:
         return live, dead
 
 
-def generation(bus: c.c_void_p) -> str:
-    return bytes(guest.get(bus, "generation", UNIT, selector.decode)).hex()
+def generation(bus: c.c_void_p, *, idle: bool = False) -> str:
+    raw = guest.get(bus, "generation", UNIT, selector.decode, allow_unset=idle)
+    if not raw and idle:
+        return ""
+    if len(raw) != 16 or not any(raw):
+        raise ValueError
+    return bytes(raw).hex()
+
+
+def check_restarts(bus: c.c_void_p) -> None:
+    # A normal start resets this counter; automatic starts retain the
+    # increment made when the restart job was queued (systemd 257.7).
+    if scalar(bus, "NRestarts") != 0:
+        raise ChangedInvocation
 
 
 def capture(bus: c.c_void_p, processes: Processes, expected: str = "") -> Sample:
@@ -127,7 +144,8 @@ def capture(bus: c.c_void_p, processes: Processes, expected: str = "") -> Sample
     first = generation(bus)
     if expected and first != expected:
         raise ChangedInvocation
-    if not int(first, 16) or (
+    check_restarts(bus)
+    if (
         scalar(bus, "TimeoutStartUSec"),
         scalar(bus, "TimeoutStopUSec"),
     ) != (90_000_000, 20_000_000):
@@ -141,6 +159,7 @@ def capture(bus: c.c_void_p, processes: Processes, expected: str = "") -> Sample
     live, dead = processes.scan(str(scalar(bus, "ControlGroup")), first)
     result = str(scalar(bus, "Result"))
     final = str(scalar(bus, "SubState"))
+    check_restarts(bus)
     if generation(bus) != first:
         raise ChangedInvocation
     return Sample(
@@ -158,33 +177,43 @@ def capture(bus: c.c_void_p, processes: Processes, expected: str = "") -> Sample
     )
 
 
-def emit(**fields: object) -> None:
-    print(json.dumps(fields, default=sorted), flush=True)
+def emit(*, eligible: bool = False, **fields: object) -> None:
+    print(json.dumps({"eligible": eligible, **fields}, default=sorted), flush=True)
 
 
 def observe(bus: c.c_void_p, arm: str, processes: Processes) -> None:
+    baseline = generation(bus, idle=True)
+    check_restarts(bus)
     if scalar(bus, "SubState") != "dead" or REQUEST.exists():
         raise ValueError
-    baseline = generation(bus)
+    check_restarts(bus)
+    if generation(bus, idle=True) != baseline:
+        raise ChangedInvocation
     armed = now()
     emit(
         armed=armed,
+        baseline=baseline,
+        restarts=0,
         arm=arm,
         boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
     )
     trial = Trial()
     deadline = armed + 140_000_000
     while now() < deadline:
-        expected = trial.generation or generation(bus)
+        expected = trial.generation or generation(bus, idle=not baseline)
         if expected == baseline:
+            check_restarts(bus)
             time.sleep(0.05)
             continue
         try:
             sample = capture(bus, processes, expected)
         except ChangedInvocation:
             emit(
-                changed_invocation=now(),
-                previous=expected,
+                invocation_gap=now(),
+                observed=expected,
+                first_invocation="unknown"
+                if not trial.generation
+                else trial.generation,
                 remaining_commands="unknown",
             )
             return
@@ -200,6 +229,8 @@ def observe(bus: c.c_void_p, arm: str, processes: Processes) -> None:
             break
         trial.add(sample, request)
         emit(
+            eligible=arm == "requested" and trial.request_state == "eligible",
+            restarts=0,
             sample=asdict(sample),
             trial=asdict(trial),
             **trial.outcome(),

@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """Generated Frame records only; no manager, runtime or device access."""
 
+from contextlib import nullcontext
 import ctypes as c
 from dataclasses import replace
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -56,6 +58,82 @@ def admitted() -> Trial:
 
 
 class WaiterTests(unittest.TestCase):
+    def test_terminal_output_revokes_current_sample(self) -> None:
+        with patch("builtins.print") as output:
+            observer.emit(eligible=True)
+            observer.emit(unknown="OSError")
+            observer.emit(observer_deadline=40 * S)
+        self.assertEqual(
+            [json.loads(call.args[0])["eligible"] for call in output.call_args_list],
+            [True, False, False],
+        )
+
+    def test_unset_id_is_idle_only(self) -> None:
+        bus = c.c_void_p()
+        reader = observer.guest
+        with (
+            patch.object(reader, "property_reply", return_value=nullcontext(bus)),
+            patch.object(reader, "enter", return_value=1),
+            patch.object(reader, "leave"),
+            patch.object(reader, "lib") as lib,
+            patch.object(reader, "basic", side_effect=ValueError) as basic,
+        ):
+            lib.sd_bus_message_at_end.return_value = 1
+            self.assertEqual(observer.generation(bus, idle=True), "")
+            basic.assert_not_called()
+            with self.assertRaises(ValueError):
+                observer.generation(bus)
+            with self.assertRaises(ValueError):
+                reader.get(bus, "generation", observer.UNIT, observer.selector.decode)
+            lib.sd_bus_message_at_end.return_value = -5
+            with self.assertRaises(OSError):
+                observer.generation(bus, idle=True)
+        for raw in ([], [0] * 16, [1] * 15, [1] * 17):
+            with (
+                patch.object(reader, "get", return_value=raw),
+                self.assertRaises(ValueError),
+            ):
+                observer.generation(bus)
+
+    def test_missed_first_launch(self) -> None:
+        # The first ID we see is already the retry. No command or process
+        # from it may be attributed to the armed launch.
+        with (
+            patch.object(
+                observer,
+                "generation",
+                side_effect=["", "", LIVE.generation, LIVE.generation],
+            ),
+            patch.object(observer, "scalar", side_effect=[0, "dead", 0, 1]),
+            patch.object(observer.guest, "get") as get,
+            patch.object(observer, "now", side_effect=[1, S, 2 * S, 3 * S]),
+            patch.object(Path, "exists", return_value=False),
+            patch.object(Path, "read_text", return_value="generated"),
+            patch("builtins.print") as output,
+        ):
+            observer.observe(c.c_void_p(), "requested", observer.Processes())
+            get.assert_not_called()
+            gap = json.loads(output.call_args.args[0])
+            self.assertEqual(gap["first_invocation"], "unknown")
+            self.assertFalse(gap["eligible"])
+            self.assertNotIn("trial", gap)
+
+    def test_baseline_must_be_stable(self) -> None:
+        for counters, ids in (
+            ([1], [""]),
+            ([0, "dead", 1], [""]),
+            ([0, "dead", 0], ["", LIVE.generation]),
+        ):
+            with (
+                patch.object(observer, "generation", side_effect=ids),
+                patch.object(observer, "scalar", side_effect=counters),
+                patch.object(Path, "exists", return_value=False),
+                patch.object(observer, "emit") as emit,
+                self.assertRaises(observer.ChangedInvocation),
+            ):
+                observer.observe(c.c_void_p(), "natural", observer.Processes())
+            emit.assert_not_called()
+
     def test_proc_join_and_loss(self) -> None:
         processes = observer.Processes()
         group = "/user.slice/steamvr.service"
@@ -97,11 +175,11 @@ class WaiterTests(unittest.TestCase):
 
     def test_natural_loop(self) -> None:
         with (
-            patch.object(observer, "scalar", return_value="dead"),
+            patch.object(observer, "scalar", side_effect=[0, "dead", 0, 0, 0]),
             patch.object(
-                observer, "generation", side_effect=["00" * 16, LIVE.generation]
+                observer, "generation", side_effect=["", "", "", "", LIVE.generation]
             ),
-            patch.object(observer, "now", side_effect=[1, S, 18 * S, 35 * S]),
+            patch.object(observer, "now", side_effect=[1, 2, 3, S, 18 * S, 35 * S]),
             patch.object(
                 observer,
                 "capture",
@@ -124,6 +202,7 @@ class WaiterTests(unittest.TestCase):
             "stop": list(EMPTY),
         }
         props = {
+            "NRestarts": 0,
             "TimeoutStartUSec": 90 * S,
             "TimeoutStopUSec": 20 * S,
             "MainPID": 44,
@@ -135,10 +214,14 @@ class WaiterTests(unittest.TestCase):
             patch.object(
                 observer.guest,
                 "get",
-                side_effect=lambda bus, role, path, decoder: records[role],
+                side_effect=lambda bus, role, path, decoder, **kwargs: records[role],
             ) as get,
             patch.object(observer, "scalar", side_effect=lambda bus, key: props[key]),
-            patch.object(observer, "now", side_effect=[LIVE.begin, LIVE.end] * 3),
+            patch.object(
+                observer,
+                "now",
+                side_effect=[LIVE.begin, LIVE.end, LIVE.begin, LIVE.begin, LIVE.begin],
+            ),
             patch.object(observer.Processes, "scan", return_value=(ALL, set())),
         ):
             self.assertEqual(observer.capture(c.c_void_p(), observer.Processes()), LIVE)
@@ -150,6 +233,15 @@ class WaiterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observer.capture(c.c_void_p(), observer.Processes())
             props["TimeoutStopUSec"] = 20 * S
+            with (
+                patch.object(
+                    observer,
+                    "check_restarts",
+                    side_effect=[None, observer.ChangedInvocation],
+                ),
+                self.assertRaises(observer.ChangedInvocation),
+            ):
+                observer.capture(c.c_void_p(), observer.Processes())
             get.side_effect = [
                 records["generation"],
                 list(PRE),
@@ -217,7 +309,7 @@ class WaiterTests(unittest.TestCase):
         self.assertEqual(expired.request_state, "late-or-unknown")
         for when, expected in (
             (18 * S, "before-admission"),
-            (20 * S, "eligible"),
+            (20 * S, "withdrawn"),
             (22 * S, "late-or-unknown"),
         ):
             t = admitted()
@@ -233,12 +325,34 @@ class WaiterTests(unittest.TestCase):
             )
             self.assertEqual(t.request_state, expected)
             self.assertEqual(
-                t.outcome()["stop_after_eligible_request"], expected == "eligible"
+                t.outcome()["stop_after_eligible_request"], expected == "withdrawn"
             )
             self.assertEqual(t.outcome()["stop_exit"], "unknown")
             self.assertFalse(t.autonomous)
             self.assertEqual(t.stop.pid, 55)
             self.assertFalse(t.stop.end)
+
+    def test_withdraw_live_eligibility(self) -> None:
+        for changed in (
+            replace(
+                LIVE,
+                dead={"vrcompositor"},
+                live={k: v for k, v in ALL.items() if k != "vrcompositor"},
+            ),
+            replace(LIVE, live={**ALL, "vrserver": (51, 2200)}),
+            replace(LIVE, state="transition"),
+            replace(LIVE, pre=EMPTY),
+            replace(LIVE, state="stop", stop=row(55, 22 * S)),
+            replace(LIVE, live={}),
+            replace(LIVE, generation="cd" * 16),
+            replace(LIVE, result="unknown"),
+        ):
+            t = admitted()
+            t.add(replace(LIVE, begin=21 * S, end=21 * S + 1), 20 * S)
+            self.assertEqual(t.request_state, "eligible")
+            t.add(replace(changed, begin=23 * S, end=24 * S), 20 * S)
+            self.assertEqual(t.request_state, "withdrawn")
+            self.assertEqual(t.eligible_at, 21 * S + 1)
 
     def test_failure_and_eviction(self) -> None:
         t = Trial()

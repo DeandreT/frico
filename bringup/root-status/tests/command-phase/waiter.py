@@ -64,6 +64,7 @@ class Trial:
     window: bool = False
     request: int = 0
     request_state: str = "none"
+    eligible_at: int = 0
     result: str = "unknown"
     reason: str = ""
     autonomous: bool = False
@@ -83,11 +84,15 @@ class Trial:
                 self.pre.end and (self.pre.code != 1 or self.pre.status)
             ),
             "stop_after_eligible_request": bool(
-                self.request_state == "eligible" and self.stop.start > self.request
+                self.eligible_at and self.stop.start > self.eligible_at
             ),
         }
 
     def add(self, s: Sample, request: int = 0) -> None:
+        # Eligibility belongs only to a complete live sample. Keep the first
+        # witness for ordering even when this read fails or observes shutdown.
+        if self.request_state == "eligible":
+            self.request_state = "withdrawn"
         if self.reason:
             return
         if self.generation and self.generation != s.generation:
@@ -95,7 +100,7 @@ class Trial:
             return
         self.generation = s.generation
         if (
-            not s.generation
+            len(s.generation) != 32
             or not int(s.generation, 16)
             or not self.last <= s.begin <= s.end
             or request < 0
@@ -173,3 +178,4 @@ class Trial:
             and s.end <= self.admission + 15_000_000
         ):
             self.request_state = "eligible"
+            self.eligible_at = self.eligible_at or s.end

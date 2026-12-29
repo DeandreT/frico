@@ -95,7 +95,10 @@ the output private. There is no service controller in the observer.
    launcher, subreaper, extra OpenVR clients and manual audio activation.
 2. Keep the packaged selector, waiter, health hooks, restart policy and
    90/20 s timeouts. Start the observer outside the unit before the seat
-   controller requests activation. The unit must be loaded and dead.
+   controller requests activation. The unit must be loaded and dead with
+   a stable invocation baseline and zero `NRestarts`. An empty `ay` is
+   valid while waiting for first activation. Every active read needs a
+   nonzero 16-byte ID. Use one external start and no counter resets.
    In the guest system context, with the display fixture marker already
    present, pin the user manager PID for the private socket check:
 
@@ -137,15 +140,27 @@ the output private. There is no service controller in the observer.
    q.replace(p)'
    ```
 
-   Only on the first `eligible` live sample within 15 s of admission should the controller separately
-   request the ordinary user unit stop. Record dispatch time and job result.
-   Reject loss or a generation change before dispatch. The marker records
-   intent only; `manager_stop` requires the actual selector slot. Automatic
+   Treat JSONL as historical evidence only. Never dispatch from a saved
+   line, `eligible_at`, or a previous `eligible` value. For a requested
+   stop the controller must synchronously recheck with the same observer
+   and held pidfds immediately before dispatch (`capture(bus, processes,
+   trial.generation)` followed by `trial.add` with the unchanged intent):
+   same boot, invocation and intent, zero restarts, current `eligible=true`
+   and still within 15 s of admission. If the controller cannot do this,
+   skip dispatch. A later false, unknown, gap, cutoff or lost observer
+   withdraws eligibility. Record dispatch time and job result separately;
+   a race between the check and dispatch leaves ordering unresolved.
+   The marker records intent only; `manager_stop` requires the actual
+   selector slot. `stop_after_eligible_request` records historical order
+   even if eligibility was later withdrawn. Automatic
    cleanup can also execute that slot. Compare its timestamp with dispatch,
    main exit and observed loss before attributing order.
 
 Each sample brackets the typed commands and process scan with invocation
-reads. Command arrays contain realtime/monotonic start, realtime/monotonic
+and restart counter reads. A retry seen first leaves the original unknown.
+Frame systemd 257.7 [encodes an unset ID as an empty array](https://github.com/systemd/systemd/blob/v257.7/src/shared/bus-get-properties.c)
+and [increments the counter when queuing a restart](https://github.com/systemd/systemd/blob/v257.7/src/core/service.c#L2671-L2684).
+Command arrays contain realtime/monotonic start, realtime/monotonic
 end (µs), PID, wait code and status. Zero-filled slots carry no exit result.
 Admission requires the first pair witnessed during launcher pre-start and
 the same live pair with the native waiter as running main. PID plus birth
