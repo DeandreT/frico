@@ -26,6 +26,32 @@ later owner settings still win. The pinned Mesa `EnvironmentFile=` sets
 none of these five variables. Rebuild from reviewed inputs for each image.
 This option neither activates Steam nor verifies hardware behavior.
 
+For a separate volume comparison, generate the default layer above and a
+second fresh layer with **`--steam-volume-only`**. This option is mutually
+exclusive with the full client bundle. It adds only
+`/etc/systemd/user/steam.service.d/60-pico4-volume.conf` with the
+[PICO volume setting](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-session/steam.service.d-50-pico4.conf#L19-L20):
+
+```ini
+[Service]
+Environment=STEAM_ENABLE_VOLUME_HANDLER=1
+```
+
+Use the stock Frame launch lineage for both images. Keep the pinned Steam
+unit, bootstrap fragment, Mesa file, selector and launcher intact. The
+control leaves the variable unassigned. Both retain `-skipinitialbootstrap`,
+stock `0xf8` masks and the same graphics settings. The generic
+[assembly recipe](../../bringup/full/ASSEMBLY.md#shared-pack-arguments)
+includes a repair overlay that rewrites the Steam unit. Keep that overlay
+out of this comparison and check the final merged inventories.
+
+The volume check models the normal system-wide user unit directories in
+the base and board, including `service.d` and `steam.service.d`. It rejects
+conflicting volume settings and unsupported environment sources. Separate
+layers, writable overrides, home files and the live manager can change
+the result. Offline selection cannot establish Steam input delivery,
+handler activation, sink gain or audible output.
+
 Place its contents above the board overlay and below the writable upper layer.
 Provide a writable `/home/steamos` for the ordinary `steamos` account. SDDM
 starts `gamescope-session.target` through the packaged Wayland session.
