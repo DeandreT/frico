@@ -12,8 +12,15 @@ cd "$w"
 if [[ ${2:-} == run || ${2:-} == preflight ]]; then
     cd optical
     test -f built
-    bash fixture/tests/guest.sh "$w/Image" "$w/models" "$here/frame_optical_score.py" "$2"
-    exit
+    if [[ $2 == preflight ]]; then
+        python3 -IB "$here/frame_clock_replay.py" --controls
+    fi
+    status=0
+    bash fixture/tests/guest.sh "$w/Image" "$w/models" "$here/frame_optical_score.py" "$2" || status=$?
+    if [[ $2 == run && -s result.25 ]]; then
+        python3 -IB "$here/frame_clock_replay.py" result.25
+    fi
+    exit "$status"
 fi
 [[ ${2:-} == build ]]
 sha256sum -c <<EOF
@@ -43,6 +50,11 @@ from frame_elapsed import transition
 from frame_elapsed_check import COMBINED_PIN, smoke, verify
 
 verify(Path("../driver_monado.so"), COMBINED_PIN)
+verify(Path("../observed.so"), (
+    1_673_176,
+    "589c45b3a45ca23e8ced451cd6254fd5a2ff3e822470258e0969dde264af1ef5",
+    "34388529f8b8810273af295e62292628acb5e9cb",
+))
 lib = Path("../frame/usr/lib").resolve()
 manifest = smoke.load_manifest(smoke.DEFAULT_MANIFEST_PATH)
 expected = {Path(k).name: v for k,v in manifest.expected_member_digests.items() if k.startswith("usr/lib/")}
@@ -71,5 +83,5 @@ with tarfile.open("../monado.tar.gz") as archive:
             data = archive.extractfile(prefix + folder + "/" + name + ".h").read()
             (Path("sdk") / dest / (name + ".h")).write_bytes(data)
 PY
-bash fixture/tests/build.sh "$repo" "$w/Image" "$w/frame" "$w/frame" "$w/driver_monado.so"
+bash fixture/tests/build.sh "$repo" "$w/Image" "$w/frame" "$w/frame" "$w/observed.so"
 touch built

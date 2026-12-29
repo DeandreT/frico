@@ -13,7 +13,7 @@
 -        pico4_cam.h pico4_station.h pico4_ssc.h
 @@ -25 +21 @@
 -77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a  tree/driver_monado.so
-+5688195d7389211bc8d501a8b5e71ffdb0765aedec691183622b2c1b2bcfa581  tree/driver_monado.so
++589c45b3a45ca23e8ced451cd6254fd5a2ff3e822470258e0969dde264af1ef5  tree/driver_monado.so
 @@ -34 +29,0 @@
 -python3 -IB "$here/host.py"
 @@ -45 +40 @@

@@ -8,6 +8,25 @@ radio records, images and captures local. The launcher uses the frozen
 Git objects from #745, #757, #764 and #770. It requires Zig, native C++17,
 Eigen, cJSON, LLVM objcopy, cpio and AArch64 user and system QEMU.
 
+For the calibration comparison set `FRAME_CALIBRATION=1` when running
+`frame_elapsed.py "$WORK" --combined`. Keep the original combined output
+as `$WORK/driver_monado.so`. After verifying that pin the build inserts
+records in the public `pico4_hmd.c` and `pico4_slam.c` and rebuilds
+`$WORK/observed.so` separately. Only that test ELF enters the guest.
+The observer adds no clock calls. Its stores and changes to compiled code
+can perturb the instruction clock, including later bracket widths.
+Attribute changes only within the observed run.
+
+`HCAL` and `SCAL` each record a generation, candidates (1), successive
+winning assignments (2), trigger (3), applied samples (4), LED exposure
+middles (5) and final count (9). Each worker's buffer prints after join.
+Radio trigger codes are initial, periodic, resume and recovery (0–3).
+Camera updates record both elapsed and sleep operands. Replay evaluates
+the predicates independently and uses the earliest minimum width.
+It checks both decoded hands and reconstructs each LED mean relative to
+factory slot zero with signed truncation. Keep this attribution separate
+from the original exact cadence and unload verdicts.
+
 ```bash
 bash xr/driver/tests/frame_optical.sh "$WORK" build
 bash xr/driver/tests/frame_optical.sh "$WORK" preflight
