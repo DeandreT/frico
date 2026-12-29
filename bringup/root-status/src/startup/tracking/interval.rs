@@ -121,7 +121,8 @@ fn classify(row: &Value, text: &str, camera: bool) -> Option<&'static str> {
     if row["_SYSTEMD_USER_UNIT"] != "steamvr.service" || row["_TRANSPORT"] != "stdout" {
         return None;
     }
-    let matches = emitted;
+    let matches =
+        |level: &str, emitter: &str, pattern: &str| emitted(text, level, emitter, pattern);
     if !camera {
         if matches(
             "INFO",
