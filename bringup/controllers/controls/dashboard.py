@@ -192,6 +192,9 @@ def interact(vr: Overlay, panel: Panel, stopped: Callable[[], bool]) -> None:
                 panel.stopping.set()
                 vr.acknowledge()
                 return
+            if kind in (303, 304):  # FocusEnter, FocusLeave
+                pressed = None
+                continue
             if kind in (501, 503):  # OverlayHidden, DashboardDeactivated
                 panel.hide()
                 pressed = None
