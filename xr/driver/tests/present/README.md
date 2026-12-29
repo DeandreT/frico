@@ -5,6 +5,8 @@ Use this only in a separate disposable build of `pico4-swapchain-usage`
 The [upstream layer](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-swapchain-usage/pico4-swapchain-usage.c#L190-L298)
 expects the compositor to see a new count after waiting. The diagnostic asks
 whether the first and replacement callers see different results there.
+For the separate caller CPU and voluntary-switch experiment, see
+[PRESENT v2](poll.md). The build below still selects v1.
 
 ## Offline controls
 

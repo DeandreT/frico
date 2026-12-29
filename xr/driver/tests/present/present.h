@@ -10,7 +10,13 @@
 
 typedef _Atomic uint64_t summary;
 _Static_assert(sizeof(summary) == 8 && ATOMIC_LONG_LOCK_FREE == 2, "64-bit atomics required");
+#ifdef FRICO_PRESENT_POLL_V2
+#define VERSION (UINT64_C(0xa2) << 56)
+#define PRESENT_DIR "/run/frico-present-v2"
+#else
 #define VERSION (UINT64_C(0xa1) << 56)
+#define PRESENT_DIR "/run/frico-present-v1"
+#endif
 #define CLOSED (UINT64_C(1) << 55)
 #define FAILED (UINT64_C(1) << 54)
 #define OVERLAP (UINT64_C(1) << 53)
@@ -31,7 +37,12 @@ enum {
 static summary *record;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static uint64_t deadline;
+#ifdef FRICO_PRESENT_POLL_V2
+/* Only the owner increments these. */
+static unsigned waits, reads;
+#else
 static _Atomic unsigned waits, reads;
+#endif
 
 static summary *reserve_slot(const char *path)
 {
@@ -66,8 +77,14 @@ static void arm(void)
         readlink("/proc/self/exe", buf, sizeof(buf)) != (ssize_t)sizeof(exe) - 1 ||
         memcmp(buf, exe, sizeof(exe) - 1))
         return;
-    record = reserve_slot("/run/frico-present-v1");
+    record = reserve_slot(PRESENT_DIR);
+#ifdef FRICO_PRESENT_POLL_V2
+    struct timespec ts;
+    if (!clock_gettime(CLOCK_MONOTONIC, &ts))
+        deadline = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec + UINT64_C(5000000000);
+#else
     deadline = now_ns() + UINT64_C(5000000000);
+#endif
 }
 
 static bool observe_start(void)
@@ -95,6 +112,9 @@ static uint64_t cpu_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+#ifdef FRICO_PRESENT_POLL_V2
+#include "poll_window.h"
+#else
 static unsigned streak(unsigned count, uint64_t start, uint64_t end, unsigned scheduling)
 {
     unsigned bits = scheduling | (count >= 64 ? READ64 | READ8 : count >= 8 ? READ8 : 0);
@@ -198,3 +218,4 @@ observed_counter(VkDevice d, VkSwapchainKHR s, VkSurfaceCounterFlagBitsEXT kind,
 {
     return observe(s, get_counter(d, s, kind, value), value);
 }
+#endif
