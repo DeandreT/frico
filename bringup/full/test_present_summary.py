@@ -71,11 +71,14 @@ class InstalledPresent(installed.InstalledTrialFixture):
                     + b" ? ? ? ? ? ? ?/?/? ?/?/?",
                 )
                 for slot in range(1 if i else 6):
-                    answer(
-                        b"STARTUP2",
-                        b"???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? 0 0 0/0",
-                    )
+                    token = self.token(b"STARTUP2")
+                    # Releasing the reply lets the observer advance the clock.
                     self.assertEqual(now, 30 * i + 5 * slot)
+                    self.reply(
+                        b"FRICO_STARTUP2_V1 "
+                        + token
+                        + b" ???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? 0 0 0/0"
+                    )
                     if not slot:
                         answer(
                             b"TRACKING3",

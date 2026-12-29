@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -99,7 +100,91 @@ class InstalledTrial(unittest.TestCase):
     def test_static_repack(self) -> None:
         self.repack(Path(os.environ["FRICO_TRIAL_TEST_BIN"]))
 
-    def repack(self, binaries: Path | None) -> None:
+    def test_graphical_repack(self) -> None:
+        self.graphical(None)
+
+    @unittest.skipUnless(
+        os.getenv("FRICO_TRIAL_TEST_BIN"), "requires paired static binaries"
+    )
+    def test_static_graphical_repack(self) -> None:
+        binaries = Path(os.environ["FRICO_TRIAL_TEST_BIN"])
+        if not (binaries / "pico-station").exists():
+            self.skipTest("requires the optional station helper")
+        self.graphical(binaries)
+
+    def graphical(self, binaries: Path | None) -> None:
+        status = self.work / "graphical"
+        witness = self.work / "witness"
+        responder = binaries / "frico-root-status" if binaries else self.responder
+        station = (binaries or self.work) / "pico-station"
+        if not binaries:
+            station.write_bytes(b"generated station helper")
+        subprocess.run(
+            ["sh", STATUS / "stage.sh", responder, status, station], check=True
+        )
+        drop = status / self.drop.relative_to(self.overlay)
+        drop.parent.mkdir()
+        drop.write_bytes(pack.TRIAL_DROP_IN)
+        subprocess.run(["sh", STATUS / "stage-persistence.sh", witness], check=True)
+        archive = self.repack(binaries, [status, witness])
+        lib = "private/usr/lib/frico/"
+        units = "private/etc/systemd/system/"
+        probe = (witness / "usr/lib/frico/trial-persistence").read_bytes()
+        self.assertRegex(probe, rb'TRIAL = "[0-9a-f]{32}"')
+        expected = {
+            "init": (
+                0o100755,
+                (
+                    (binaries / "phoenix-root") if binaries else self.work / "init"
+                ).read_bytes(),
+            ),
+            lib + "root-status": (0o100755, responder.read_bytes()),
+            lib + "pico-station": (0o100755, station.read_bytes()),
+            lib + "trial-persistence": (0o100755, probe),
+            lib + "state_spec.py": (
+                0o100644,
+                (STATUS.parent / "full/state_spec.py").read_bytes(),
+            ),
+            units + "frico-root-status.service.d/trial.conf": (
+                0o100644,
+                pack.TRIAL_DROP_IN,
+            ),
+        }
+        for target, unit in (
+            ("sysinit", "frico-root-status.service"),
+            ("multi-user", "frico-trial-persistence.service"),
+        ):
+            expected[units + unit] = (0o100644, (STATUS / unit).read_bytes())
+            expected[units + target + ".target.wants/" + unit] = (
+                stat.S_IFLNK | 0o777,
+                b"../" + unit.encode(),
+            )
+        # Bind each payload to its own newc member, including link targets.
+        offset = 0
+        while True:
+            header = archive[offset : offset + 110]
+            self.assertEqual(header[:6], b"070701")
+            size = int(header[54:62], 16)
+            name_end = offset + 110 + int(header[94:102], 16)
+            name = archive[offset + 110 : name_end - 1].decode()
+            if name == "TRAILER!!!":
+                break
+            start = (name_end + 3) & ~3
+            if name in expected:
+                mode, data = expected.pop(name)
+                self.assertEqual(int(header[14:22], 16), mode, name)
+                self.assertEqual(archive[start : start + size], data, name)
+            offset = (start + size + 3) & ~3
+        self.assertFalse(expected.keys())
+
+        # An additional layer must not silently replace the station helper.
+        (witness / "usr/lib/frico/pico-station").write_bytes(b"conflicting helper")
+        with self.assertRaisesRegex(
+            ValueError, "overlay conflict: private/usr/lib/frico/pico-station"
+        ):
+            pack.entries(None, [status, witness])
+
+    def repack(self, binaries: Path | None, layers: list[Path] | None = None) -> bytes:
         w = self.work
         root = w / "root"
         root.write_bytes(b"x" * 4096)
@@ -110,9 +195,10 @@ class InstalledTrial(unittest.TestCase):
         init = w / "init"
         if binaries:
             init = binaries / "phoenix-root"
-            (self.overlay / "usr/lib/frico/root-status").write_bytes(
-                (binaries / "frico-root-status").read_bytes()
-            )
+            if layers is None:
+                (self.overlay / "usr/lib/frico/root-status").write_bytes(
+                    (binaries / "frico-root-status").read_bytes()
+                )
         else:
             init.write_bytes(b"FRICO_STATE_V2 guard verified\n" + pack.TRIAL_MARKER)
         output = w / "repack"
@@ -142,7 +228,7 @@ class InstalledTrial(unittest.TestCase):
                 "btrfs",
                 output,
                 False,
-                [self.overlay],
+                layers or [self.overlay],
                 state_spec=spec,
                 state_spec_sha256=hashlib.sha256(raw).hexdigest(),
                 cv_kernel=w,
@@ -162,3 +248,4 @@ class InstalledTrial(unittest.TestCase):
             b"What=/run/frico-home\n",
         ):
             self.assertIn(item, archive)
+        return archive
