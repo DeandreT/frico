@@ -122,6 +122,9 @@ fn channels_and_controlled_vocabulary() {
     );
     for bad in [
         stall.trim_end_matches('0').to_owned(),
+        format!("{}-1", stall.trim_end_matches('0')),
+        format!("{}2.5", stall.trim_end_matches('0')),
+        format!("{}4294967296", stall.trim_end_matches('0')),
         format!("{stall} extra"),
     ] {
         assert_eq!(
