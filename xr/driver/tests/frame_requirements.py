@@ -38,7 +38,7 @@ def observe(
     executable: Path,
     logs: Path,
     original: dict[str, tuple[str, str]],
-    snapshot: Callable,
+    snapshot: Callable[[dict[str, tuple[str, str]], str], bool],
     begin: int,
 ) -> None:
     server = original["vrserver"][0]
