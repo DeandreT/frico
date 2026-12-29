@@ -15,7 +15,7 @@ const ARMED: [u8; PAGE] = [b'X'; PAGE];
 const CHUNK: u64 = BLOCK as u64;
 const CONTACT: Duration = Duration::from_secs(30);
 
-fn read_only(file: File) -> io::Result<File> {
+pub(crate) fn read_only(file: File) -> io::Result<File> {
     // SAFETY: F_GETFL takes only the live file descriptor.
     let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
     require(
@@ -66,7 +66,7 @@ fn number(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(bytes.try_into().unwrap())
 }
 
-fn digest(file: &File, size: u64, page: Option<(u64, &[u8])>) -> io::Result<Hash> {
+pub(crate) fn digest(file: &File, size: u64, page: Option<(u64, &[u8])>) -> io::Result<Hash> {
     let mut buf = vec![0; BLOCK];
     let mut h = Sha256::new();
     for at in (0..size).step_by(BLOCK) {
@@ -86,7 +86,13 @@ fn digest(file: &File, size: u64, page: Option<(u64, &[u8])>) -> io::Result<Hash
 
 // Reproduce all eight MSR1 digests from the current unmounted target. The
 // label "guarded layout and original tail" alone says nothing about use.
-fn used(file: &File, total: u64, prefix: u64, cut: u64, expected: &[u8]) -> io::Result<()> {
+pub(crate) fn used(
+    file: &File,
+    total: u64,
+    prefix: u64,
+    cut: u64,
+    expected: &[u8],
+) -> io::Result<()> {
     let end = prefix - PAGE as u64;
     let mut hashes = [(); 8].map(|_| Sha256::new());
     let mut buf = vec![0; BLOCK];

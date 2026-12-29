@@ -115,7 +115,7 @@ ExecStart=@ client
 ctl("daemon-reload")
 
 
-history = []
+history: list[tuple[str, str, int, str]] = []
 
 
 def until(kind: str) -> tuple[str, str, int, str]:

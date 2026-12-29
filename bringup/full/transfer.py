@@ -15,6 +15,7 @@ import sys
 import termios
 import time
 import tty
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -31,7 +32,30 @@ _HANDS_SECONDS = 12.0
 _PLATFORM_SECONDS = 8.0
 
 
-def _rejections(report: dict) -> set[int]:
+def _psi_window(
+    slot: int, current: dict[str, int], previous: tuple[int, dict[str, int]] | None
+) -> dict[str, object]:
+    result: dict[str, object] = {"sample_us": current, "delta_us": None}
+    if previous is None:
+        return {**result, "interval": "baseline"}
+    index, old = previous
+    if slot != index + 1 or current["end_us"] - old["start_us"] > 10_000_000:
+        return {**result, "interval": "gap"}
+    if current["start_us"] <= old["end_us"]:
+        return {**result, "interval": "clock"}
+    delta = {key: current[key] - old[key] for key in client.PSI_TOTALS}
+    if min(delta.values()) < 0:
+        return {**result, "interval": "reset"}
+    return {
+        **result,
+        "interval": "adjacent",
+        "elapsed_min_us": current["start_us"] - old["end_us"],
+        "elapsed_max_us": current["end_us"] - old["start_us"],
+        "delta_us": delta,
+    }
+
+
+def _rejections(report: dict[str, Any]) -> set[int]:
     # Only SteamVR service stdout can also be in PLATFORM's selection.
     return {
         event["ms"]
@@ -41,7 +65,7 @@ def _rejections(report: dict) -> set[int]:
     }
 
 
-def _early_window(markers: set[int], evidence: dict) -> dict:
+def _early_window(markers: set[int], evidence: dict[str, Any]) -> dict[str, Any]:
     """Compare window bounds only. A shared millisecond cannot identify a row."""
     count = evidence["matches"]
     first = evidence["first"]
@@ -363,6 +387,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--vkd3d", action="store_true", help="query VKD3D-Proton prerequisites"
     )
+    parser.add_argument(
+        "--psi",
+        action="store_true",
+        help="sample system pressure after --startup when time permits",
+    )
     parser.add_argument("--audio", action="store_true", help="observe audio routing")
     parser.add_argument("--hands", action="store_true", help="read controller states")
     parser.add_argument(
@@ -409,6 +438,11 @@ def main(argv: list[str] | None = None) -> int:
         help="read bounded tracking milestones after immediate --startup and eligible HANDS",
     )
     parser.add_argument(
+        "--tracking2",
+        action="store_true",
+        help="replace --tracking with interval evidence from a tracking2 responder",
+    )
+    parser.add_argument(
         "--capture-ufs",
         type=Path,
         metavar="DIRECTORY",
@@ -422,7 +456,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --reboot-bootloader, continue after explicit unavailable replies and exit nonzero",
     )
+    parser.add_argument(
+        "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
+    )
     args = parser.parse_args(argv)
+    if args.psi and (not args.startup or not callable(getattr(client, "psi", None))):
+        parser.error("--psi requires --startup and the matching client")
+    if args.xcpu and not callable(getattr(client, "xcpu", None)):
+        parser.error("--xcpu requires the matching client")
     if args.startup2 and (
         not args.startup or not callable(getattr(client, "startup2", None))
     ):
@@ -444,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             args.direct
             or args.volume_metadata
             or args.aborts
+            or args.xcpu
             or args.display
             or args.steamvr
             or args.sharp_panel
@@ -453,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     ):
         parser.error(
-            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --volume-metadata, --turnip, --vkd3d or --hands (or --direct)"
+            "--return-on-unavailable requires --reboot-bootloader and --display, --steamvr, --sharp-panel, --aborts, --xcpu, --volume-metadata, --turnip, --vkd3d or --hands (or --direct)"
         )
     if strict and not hasattr(client, "StationUnavailable"):
         parser.error("--return-on-unavailable needs the matching root-status/client.py")
@@ -471,6 +513,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.tracking and (not args.startup or not hasattr(client, "tracking")):
         parser.error("--tracking requires --display --startup and the matching client")
+    if args.tracking2 and (
+        not args.tracking or not callable(getattr(client, "tracking2", None))
+    ):
+        parser.error("--tracking2 requires --tracking and the matching client")
     if args.persistence and not args.installed_trial:
         parser.error("--persistence requires --installed-trial")
     if args.installed_trial:
@@ -513,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.feed_only,
                 args.volume_metadata,
                 args.aborts,
+                args.xcpu,
                 args.login,
                 args.login_samples is not None,
                 args.display,
@@ -533,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         login
         or args.sharp_panel
         or args.aborts
+        or args.xcpu
         or args.volume_metadata
         or args.reboot_bootloader
     ):
@@ -547,6 +595,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.display
         or args.platform
         or args.aborts
+        or args.xcpu
         or args.volume_metadata
         or args.sharp_panel
         or args.capture_ufs is not None
@@ -628,6 +677,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.direct
                     or args.display
                     or args.aborts
+                    or args.xcpu
                     or args.volume_metadata
                     or capture is not None
                 ):
@@ -666,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
                     count = args.login_samples or 2
                     seen: set[int] = set()
                     pending: set[int] = set()
+                    previous_psi: tuple[int, dict[str, int]] | None = None
                     for sample in range(1, count + 1):
                         early_sent = False
                         if sample > 1:
@@ -748,14 +799,20 @@ def main(argv: list[str] | None = None) -> int:
                                         if time.monotonic() + 4.5 > started + 30:
                                             print(stage, "skipped_budget", flush=True)
                                             break
-                                        observation = client.tracking(fd, previous_ms)
+                                        observation: dict[str, Any] = dict(
+                                            client.tracking2(fd, previous_ms)
+                                            if args.tracking2
+                                            else client.tracking(fd, previous_ms)
+                                        )
+                                        interval_gap = observation.pop("gap", False)
                                         print(
                                             stage,
                                             json.dumps(
                                                 {
                                                     "previous_sample": previous_sample
                                                     or None,
-                                                    "gap": sample > previous_sample + 1,
+                                                    "gap": sample > previous_sample + 1
+                                                    or interval_gap,
                                                     **observation,
                                                 }
                                             ),
@@ -764,9 +821,11 @@ def main(argv: list[str] | None = None) -> int:
                                         if observation["sample_ms"] is not None:
                                             previous_ms = observation["sample_ms"]
                                             previous_sample = sample
-                                        if "unavailable" in (
-                                            observation["head"],
-                                            observation["tail"],
+                                        if observation.get(
+                                            "incomplete"
+                                        ) or "unavailable" in (
+                                            observation.get("head"),
+                                            observation.get("tail"),
                                         ):
                                             unavailable(
                                                 stage, "tracking journal incomplete"
@@ -789,6 +848,33 @@ def main(argv: list[str] | None = None) -> int:
                                                 stage,
                                                 "platform journal query unavailable",
                                             )
+                                    if args.psi:
+                                        stage = f"psi {sample}.{slot}"
+                                        # Never reserve time ahead of another probe or catch up.
+                                        deadline = started + (
+                                            30 if sample == count else (slot + 1) * 5
+                                        )
+                                        if (
+                                            time.monotonic() + client.PSI_SECONDS
+                                            >= deadline
+                                        ):
+                                            print(stage, "skipped_budget", flush=True)
+                                            previous_psi = None
+                                            continue
+                                        current = client.psi(fd)
+                                        if current is None:
+                                            print(stage, "unavailable", flush=True)
+                                            previous_psi = None
+                                            unavailable(
+                                                stage, "system pressure unavailable"
+                                            )
+                                            continue
+                                        index = (sample - 1) * 6 + slot
+                                        window_psi = _psi_window(
+                                            index, current, previous_psi
+                                        )
+                                        print(stage, json.dumps(window_psi), flush=True)
+                                        previous_psi = index, current
                             delay = max(0.0, 30 - (time.monotonic() - started))
                     if pending:
                         print(
@@ -849,6 +935,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(stage, json.dumps(counts), flush=True)
                     if counts is None:
                         unavailable(stage, "abort counts unavailable")
+                if args.xcpu:
+                    stage = "xcpu"
+                    assert check is not None
+                    check()
+                    limits = client.xcpu(fd)
+                    check()
+                    print(stage, json.dumps(limits), flush=True)
+                    if limits is None:
+                        unavailable(stage, "compositor limits unavailable")
                 if args.volume_metadata:
                     stage = "volume-metadata"
                     assert check is not None

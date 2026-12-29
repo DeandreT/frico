@@ -211,11 +211,32 @@ class EarlyPlatformTests(RootAcmFixture):
     def test_startup2_and_final_volume_share_schedule(self) -> None:
         self.schedule(volume=True, paired=True)
 
-    def schedule(self, volume: bool, paired: bool = False) -> None:
+    def test_psi_uses_only_remaining_slot_time(self) -> None:
+        self.schedule(volume=True, paired=True, psi=True)
+
+    def test_psi_with_legacy_startup(self) -> None:
+        self.schedule(volume=False, psi=True)
+
+    def test_tracking2_replaces_tracking_in_combined_schedule(self) -> None:
+        self.schedule(volume=True, paired=True, interval=True)
+
+    def test_graphical_diagnostics_together(self) -> None:
+        self.schedule(volume=True, paired=True, interval=True, psi=True)
+
+    def schedule(
+        self,
+        volume: bool,
+        paired: bool = False,
+        interval: bool = False,
+        psi: bool = False,
+    ) -> None:
         (self.device / "devnum").write_text("17\n")
+        combined = interval and psi
+        terminal = ["--power", "--services", "--turnip", "--vkd3d", "--audio"]
         args = self.command(
             "--display",
             "--startup",
+            *(terminal if combined else []),
             *(["--startup2"] if paired else []),
             "--early-platform",
             "--login-samples",
@@ -223,11 +244,14 @@ class EarlyPlatformTests(RootAcmFixture):
             "--hands",
             "--hands-on-display",
             "--tracking",
+            *(["--tracking2"] if interval else []),
             "--steamvr",
             "--platform",
             "--sharp-panel",
             "--aborts",
+            *(["--xcpu"] if paired else []),
             *(["--volume-metadata"] if volume else []),
+            *(["--psi"] if psi else []),
             "--return-on-unavailable",
             "--reboot-bootloader",
         )
@@ -240,9 +264,8 @@ class EarlyPlatformTests(RootAcmFixture):
 
         def peer() -> None:
             self.accept_root()
-            self.reply(
-                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
-            )
+            status = self.token(b"STATUS")
+            self.reply(b"FRICO_OS_V1 " + status + b" pid1=systemd state=running")
             for sample in range(1, 12):
                 self.login_samples([], 1)
                 start = (sample - 1) * 30
@@ -286,7 +309,12 @@ class EarlyPlatformTests(RootAcmFixture):
                     if slot == 0:
                         if sample == 2:
                             answer(b"HANDS", b"unknown unknown", 1)
-                        answer(b"TRACKING", b"550000 ok ok", 1)
+                        if interval:
+                            lane = "gap/0" if combined and sample == 5 else "ok/0"
+                            data = f"{start * 1000} {(start + 30) * 1000} {lane} ok/0".encode()
+                            answer(b"TRACKING2", data, 1)
+                        else:
+                            answer(b"TRACKING", b"550000 ok ok", 1)
                     if (sample, slot) == (2, 0):
                         answer(
                             b"PLATFORM",
@@ -299,13 +327,30 @@ class EarlyPlatformTests(RootAcmFixture):
                             b"virt virt virt virt unavailable ? ? ? ? ? ?",
                             7,
                         )
+                    if psi and (sample, slot) != (9, 2):
+                        stamp = int(now[0] * 1_000_000)
+                        payload = f"{stamp} {stamp + 30} {stamp // 2} 8 3 7 0".encode()
+                        answer(
+                            b"PSI",
+                            b"unavailable" if (sample, slot) == (10, 3) else payload,
+                            0.25,
+                        )
+            if combined:
+                answer(b"POWER", b"? ? ? ? ? ???")
+                answer(b"SERVICES", b"missing/unknown/unknown/? " * 17 + b"0?")
             answer(b"STEAMVR", b"boot-tail ???????")
             answer(b"PLATFORM", b"virt virt virt virt limited 512 0 0 ? ? ?")
+            if combined:
+                answer(b"TURNIP", b"a650 1111111111111")
+                answer(b"VKD3D", b"a650 1111111111111 111 1")
+                answer(b"AUDIO", b"active/running/success/? " * 3 + b"110???")
             answer(b"PANEL", b"1 2 0 empty ? ? ? ?")
             answer(b"ABORTS", b"6 1 1 1 1 2 3 1", 7)
+            if paired:
+                answer(b"XCPU", b"1 1 123 unlimited/unlimited 100000/200000", 7)
             if volume:
                 answer(b"VOLUME", b"same 2 1", 6)
-            self.challenge()
+            self.challenge(status)
 
         def pause(delay: float) -> None:
             if delay <= 0.05:
@@ -350,6 +395,36 @@ class EarlyPlatformTests(RootAcmFixture):
                 else:
                     self.assertNotIn("named_shm", report)
         self.assertEqual(sum(s.startswith("tracking ") for s in lines), 11)
+        if combined:
+            tracking = [
+                json.loads(s.split(" ", 2)[2])
+                for s in lines
+                if s.startswith("tracking ")
+            ]
+            self.assertEqual(
+                [t["gap"] for t in tracking], [i == 5 for i in range(1, 12)]
+            )
+            self.assertEqual(
+                [t["previous_sample"] for t in tracking], [None, *range(1, 11)]
+            )
+            self.assertIn(
+                "Incomplete observations: early-platform 9.2, psi 10.3",
+                errors.getvalue(),
+            )
+        pressure = dict(s.split(" ", 2)[1:] for s in lines if s.startswith("psi "))
+        if psi:
+            self.assertEqual(len(pressure), 60)
+            self.assertEqual(pressure["9.2"], "skipped_budget")
+            self.assertNotIn("9.3", pressure)
+            self.assertIsNone(json.loads(pressure["9.4"])["delta_us"])
+            self.assertEqual(pressure["10.3"], "unavailable")
+            self.assertIsNone(json.loads(pressure["10.4"])["delta_us"])
+            self.assertEqual(
+                json.loads(pressure["1.2"])["delta_us"]["cpu_some"], 2_500_000
+            )
+        else:
+            self.assertFalse(pressure)
+        self.assertEqual(sum(s.startswith("xcpu ") for s in lines), int(paired))
         self.assertEqual(
             sum(s.startswith("volume-metadata ") for s in lines), int(volume)
         )
@@ -361,8 +436,9 @@ class EarlyPlatformTests(RootAcmFixture):
         )
         self.assertIn("root USB detached", lines[-1])
 
-    def challenge(self) -> None:
+    def challenge(self, initial: bytes | None = None) -> None:
         token = self.token(b"STATUS_BOOTLOADER")
+        self.assertNotEqual(token, initial)
         self.reply(b"FRICO_OS_BOOTLOADER_V1 " + token + b" pid1=systemd state=running")
         command = b"FRICO_OS_REBOOT_BOOTLOADER " + token + b"\n"
         self.assertEqual(self.read(len(command)), command)
@@ -393,6 +469,43 @@ class EarlyPlatformTests(RootAcmFixture):
         self.assertIn("aborts null", out.getvalue())
         self.assertIn("Incomplete observations: aborts", err.getvalue())
         self.assertIn("root USB detached", out.getvalue())
+
+    def xcpu_return(self, payload: bytes, allow: bool, returns: bool) -> None:
+        (self.device / "devnum").write_text("17\n")
+        args = self.command("--xcpu", "--reboot-bootloader")
+        if allow:
+            args.append("--return-on-unavailable")
+
+        def peer() -> None:
+            self.accept_root()
+            self.reply(
+                b"FRICO_OS_V1 " + self.token(b"STATUS") + b" pid1=systemd state=running"
+            )
+            self.reply(b"FRICO_XCPU_V1 " + self.token(b"XCPU") + b" " + payload)
+            if returns:
+                self.challenge()
+
+        with (
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            future = pool.submit(peer)
+            self.assertEqual(transfer.main(args), 1)
+            future.result()
+        self.assertEqual("root USB detached" in out.getvalue(), returns)
+        self.assertIn("xcpu", err.getvalue())
+        self.assertNotIn("private", out.getvalue() + err.getvalue())
+        self.assertFalse(select.select([self.master], [], [], 0)[0])
+
+    def test_xcpu_unavailable_return(self) -> None:
+        self.xcpu_return(b"unavailable", True, True)
+
+    def test_xcpu_default_stop(self) -> None:
+        self.xcpu_return(b"unavailable", False, False)
+
+    def test_xcpu_malformed_stops(self) -> None:
+        self.xcpu_return(b"1 1 0 private absent", True, False)
 
     def volume_return(self, payload: bytes, allow: bool, returns: bool) -> None:
         (self.device / "devnum").write_text("17\n")
@@ -461,7 +574,7 @@ class EarlyPlatformTests(RootAcmFixture):
 
 
 class HandsWindowTests(RootAcmFixture):
-    def trial(self, case: str, paired: bool = False) -> None:
+    def trial(self, case: str, paired: bool = False, interval: bool = False) -> None:
         (self.device / "devnum").write_text("17\n")
         tracking = case.startswith("tracking")
         startup = tracking or case in ("early", "unavailable")
@@ -489,6 +602,8 @@ class HandsWindowTests(RootAcmFixture):
             args.append("--startup2")
         if tracking:
             args.append("--tracking")
+            if interval:
+                args.append("--tracking2")
             windows[1] = (b"1011", 24)
         if case == "tracking-panel":
             args.extend(["--steamvr", "--platform", "--sharp-panel"])
@@ -554,7 +669,8 @@ class HandsWindowTests(RootAcmFixture):
                         if i == 2 and offset == 1:
                             hands()
                         if tracking and offset == latency and i != 1:
-                            token = self.token(b"TRACKING")
+                            kind = b"TRACKING2" if interval else b"TRACKING"
+                            token = self.token(kind)
                             if case == "tracking-disconnect":
                                 self.master_file.close()
                                 return
@@ -565,9 +681,17 @@ class HandsWindowTests(RootAcmFixture):
                                 2: b"unavailable",
                                 3: b"500 ok ok imu-request/90/90 pose-thread/490/490",
                             }[i]
+                            if interval:
+                                payload = {
+                                    0: b"0 100 ok/1 ir/90 ok/0",
+                                    2: b"unavailable",
+                                    3: b"100 500 ok/1 pt/490 ok/0",
+                                }[i]
                             if case == "tracking-bad":
                                 payload = b"100 ok ok imu-request/90/101"
-                            self.reply(b"FRICO_TRACKING_V1 " + token + b" " + payload)
+                            self.reply(
+                                b"FRICO_" + kind + b"_V1 " + token + b" " + payload
+                            )
                             if fatal:
                                 return
                 elif not fallback and i == 0:
@@ -641,21 +765,23 @@ class HandsWindowTests(RootAcmFixture):
             baseline, skip, missing, final = [
                 s for s in lines if s.startswith("tracking ")
             ]
-            self.assertEqual(
-                json.loads(baseline.split(" ", 2)[2])["events"]["imu-request"][
-                    "latest"
-                ],
-                "baseline",
-            )
+            first = json.loads(baseline.split(" ", 2)[2])
             self.assertEqual(skip, "tracking 2 skipped_budget")
             self.assertIsNone(json.loads(missing.split(" ", 2)[2])["sample_ms"])
             result = json.loads(final.split(" ", 2)[2])
             self.assertTrue(result["gap"])
             self.assertEqual(result["previous_sample"], 1)
-            self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
-            self.assertEqual(
-                result["events"]["pose-thread"]["latest"], "since_previous"
-            )
+            if interval:
+                self.assertTrue(first["baseline"])
+                self.assertEqual(
+                    result["lifecycle"]["events"], [{"event": "pose-thread", "ms": 490}]
+                )
+            else:
+                self.assertEqual(first["events"]["imu-request"]["latest"], "baseline")
+                self.assertEqual(result["events"]["imu-request"]["latest"], "previous")
+                self.assertEqual(
+                    result["events"]["pose-thread"]["latest"], "since_previous"
+                )
             self.assertIn("Incomplete observations: tracking 3", errors.getvalue())
         (record,) = [line for line in lines if line.startswith("hands-window ")]
         self.assertEqual(
@@ -679,6 +805,12 @@ class HandsWindowTests(RootAcmFixture):
 
     def test_tracking_after_hands_and_budget_gap(self) -> None:
         self.trial("tracking")
+
+    def test_interval_budget_gap_and_return(self) -> None:
+        self.trial("tracking", interval=True)
+
+    def test_interval_timeout_stops(self) -> None:
+        self.trial("tracking-timeout", interval=True)
 
     def test_panel_after_timed_hands_tracking_and_platform(self) -> None:
         self.trial("tracking-panel")
@@ -1630,6 +1762,8 @@ class RootAcmTests(RootAcmFixture):
                 ["--feed-only", "--volume-metadata"],
                 ["--direct", "--aborts"],
                 ["--feed-only", "--aborts"],
+                ["--direct", "--xcpu"],
+                ["--feed-only", "--xcpu"],
             ):
                 with self.assertRaises(SystemExit):
                     transfer.main([*args[:3], *extra])

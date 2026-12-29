@@ -12,7 +12,7 @@ import select
 import termios
 import time
 import tty
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 
 @contextmanager
@@ -62,6 +62,7 @@ def _query(
     )
     if not trial and kind != b"STATUS":
         response = re.compile(b"FRICO_" + kind + b"_V1 " + token + rb" ([a-z0-9? /-]+)")
+    absolute_reply = kind in (b"PSI", b"TRACKING2", b"XCPU")
     deadline = time.monotonic() + timeout
     retry = 0
     line = bytearray()
@@ -83,8 +84,13 @@ def _query(
                     or kind in (b"TURNIP", b"STEAMVR", b"POWER", b"VKD3D", b"DXVK")
                 ):
                     retry = deadline
-            if not select.select([fd], [], [], min(deadline, retry) - now)[0]:
+                if absolute_reply:
+                    now = time.monotonic()
+            left = min(deadline, retry) - now
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
                 continue
+            if absolute_reply and time.monotonic() >= deadline:
+                break
             data = os.read(fd, 512)
             if not data:
                 raise OSError("Phoenix disconnected")
@@ -124,6 +130,8 @@ def _query(
                             if before_return is not None:
                                 before_return()
                             _send(fd, command + token + b"\n", deadline)
+                        if absolute_reply and time.monotonic() >= deadline:
+                            raise TimeoutError(f"late {kind.decode()} reply")
                         return str(value, "ascii")
                 elif len(line) < 1024:
                     line.append(byte)
@@ -233,6 +241,26 @@ def _summary(data: str, units: str, flags: str) -> dict[str, object]:
     for key, bit in zip(flags.split(), bits, strict=True):
         out[key] = {"0": False, "1": True, "?": None}[bit]
     return out
+
+
+PSI_SECONDS = 0.5
+PSI_TOTALS = ("cpu_some", "memory_some", "memory_full", "io_some", "io_full")
+
+
+def psi(fd: int) -> dict[str, int] | None:
+    data = _query(fd, PSI_SECONDS, False, b"PSI", strict=True)
+    if data == "unavailable":
+        return None
+    words = data.split(" ")
+    if len(words) != 7 or not all(
+        re.fullmatch(r"0|[1-9][0-9]{0,19}", w) for w in words
+    ):
+        raise ValueError("invalid PSI fields")
+    values = list(map(int, words))
+    start, end, _, mem, mem_full, io, io_full = values
+    if max(values) >= 2**64 or end < start or mem_full > mem or io_full > io:
+        raise ValueError("inconsistent PSI snapshot")
+    return dict(zip(("start_us", "end_us", *PSI_TOTALS), values, strict=True))
 
 
 def power(
@@ -658,6 +686,135 @@ def tracking(fd: int, previous_ms: int | None = None) -> Tracking:
     return {"sample_ms": sample, "head": head, "tail": tail, "events": events}
 
 
+_LIFE = {
+    "ir": "imu-request",
+    "il": "imu-lost",
+    "ib": "imu-back",
+    "sw": "sensor-worn",
+    "so": "sensor-off",
+    "aw": "adapter-worn",
+    "ao": "adapter-off",
+    "ts": "tracker-start",
+    "pt": "pose-thread",
+    "fsu": "fusion-start",
+    "fg": "stale-correction",
+    "ph": "runaway-hold",
+    "rr": "reset-request",
+    "rt": "test-reset",
+    "ra": "re-anchor",
+    "rf": "reset-failure",
+}
+_CAMERA = {
+    "ex": "exposure-mismatch",
+    "co": "counter-mismatch",
+    "ca": "counter-adopted",
+    "ct": "camera-timeout",
+    "cs": "scene-stall",
+    "sc": "restart-silent-camera",
+    "nc": "restart-incomplete",
+    "nt": "restart-no-tracking-frames",
+    "nf": "restart-no-frames",
+    "ns": "restart-capture-start",
+    "ef": "restart-all-failed",
+    "sl": "restart-sleep",
+    "te": "restart-test",
+    "di": "basalt-imu-drop",
+    "rp": "basalt-frame-replacement",
+}
+
+
+def tracking2(fd: int, previous_ms: int | None = None) -> dict[str, Any]:
+    """Two fresh tails for [start_ms, sample_ms); tied times have no ordering."""
+    payload = _query(fd, 4.5, False, b"TRACKING2", strict=True)
+    if payload == "unavailable":
+        return {"sample_ms": None, "incomplete": True, "gap": True}
+    fields = payload.split(" ")
+
+    def number(text: str) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,12}", text):
+            raise ValueError("invalid tracking interval number")
+        return int(text)
+
+    def take() -> str:
+        if not fields:
+            raise ValueError("truncated tracking interval")
+        return fields.pop(0)
+
+    start, end = number(take()), number(take())
+    if start >= end or (previous_ms is not None and end <= previous_ms):
+        raise ValueError("invalid tracking interval")
+    gap = start != (previous_ms or 0)
+    result: dict[str, Any] = {
+        "start_ms": start,
+        "sample_ms": end,
+        "baseline": previous_ms is None,
+    }
+    times: set[int] = set()
+    ties = starts = False
+    for key, names in (("lifecycle", _LIFE), ("camera", _CAMERA)):
+        header = take()
+        if header == "unavailable":
+            result[key] = {"coverage": "unavailable"}
+            gap = True
+            continue
+        coverage, size = header.split("/")
+        count = number(size)
+        if (
+            coverage not in ("ok", "limited", "gap")
+            or count > 128
+            or (coverage in ("ok", "limited") and count == 128)
+            or (coverage == "limited" and not start)
+        ):
+            raise ValueError("invalid tracking interval coverage")
+        events = []
+        last = start
+        for _ in range(min(count, 24)):
+            code, stamp = take().split("/")
+            ms = number(stamp)
+            scene = key == "camera" and re.fullmatch("[fm][begn][slu]", code)
+            if (not scene and code not in names) or not last <= ms < end:
+                raise ValueError("invalid tracking interval event")
+            last = ms
+            ties |= ms in times
+            times.add(ms)
+            if scene:
+                starts |= code[0] == "f"
+                events.append(
+                    {
+                        "event": "first-set" if code[0] == "f" else "mailbox-milestone",
+                        "ms": ms,
+                        "at_default_exposure_limit": code[1] in "be",
+                        "at_analog_gain_limit": code[1] in "bg",
+                        "submission_age": {
+                            "s": "below-period",
+                            "l": "at-least-period",
+                            "u": "unknown",
+                        }[code[2]],
+                    }
+                )
+            else:
+                starts |= code in ("ts", "pt", "ir", "fsu")
+                events.append({"event": names[code], "ms": ms})
+        result[key] = {
+            "coverage": coverage,
+            "observed": count,
+            "omitted": count - len(events),
+            "events": events,
+        }
+        gap |= coverage == "gap" or count > len(events)
+    if fields:
+        raise ValueError("extra tracking interval fields")
+    result.update(
+        gap=gap,
+        ties=ties,
+        start_marker=starts,
+        incomplete=any(
+            result[k]["coverage"] == "unavailable" for k in ("lifecycle", "camera")
+        ),
+    )
+    return result
+
+
 class PanelEvent(TypedDict):
     source_us: int
     received_us: int
@@ -783,6 +940,14 @@ _PLATFORM = frozenset(
 )
 
 
+def persistence(fd: int, timeout: float = 4.5) -> str:
+    """Read the trial's boot-local result without starting a write or a return."""
+    data = _query(fd, timeout, False, b"PERSISTENCE", strict=True)
+    if data not in ("written", "verified", "failed", "unavailable"):
+        raise ValueError("invalid persistence result")
+    return data
+
+
 def volume_metadata(fd: int) -> dict[str, str | int | None]:
     """One final passive observation; only a stable sample carries counts."""
     data = _query(fd, 8, False, b"VOLUME", strict=True)
@@ -836,14 +1001,63 @@ def aborts(fd: int) -> dict[str, int] | None:
     return dict(zip(names, counts, strict=True))
 
 
-def platform(fd: int) -> dict:
+def xcpu(fd: int) -> dict | None:
+    """One bounded current-boot tail. Only a single verified candidate has details."""
+    data = _query(fd, 8, False, b"XCPU", strict=True)
+    if data == "unavailable":
+        return None
+    invalid = "invalid compositor limits"
+
+    def number(s: str, maximum: int) -> int:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,19}", s) or int(s) > maximum:
+            raise ValueError(invalid)
+        return int(s)
+
+    def pair(s: str) -> dict | str:
+        if s in ("absent", "unusable", "ambiguous"):
+            return s
+        values = s.split("/")
+        if len(values) != 2:
+            raise ValueError(invalid)
+        return {
+            key: v if v == "unlimited" else number(v, 2**64 - 2)
+            for key, v in zip(("soft", "hard"), values, strict=True)
+        }
+
+    fields = data.split(" ")
+    if len(fields) not in (2, 5):
+        raise ValueError(invalid)
+    total = number(fields[0], 8)
+    verified = number(fields[1], total)
+    if (total == verified == 1) != (len(fields) == 5):
+        raise ValueError(invalid)
+    result = {
+        "coverage": "capped" if total == 8 else "tail",
+        "candidates": total,
+        "verified": verified,
+        "unverified": total - verified,
+        "selection": "none" if total == 0 else "ambiguous",
+    }
+    if len(fields) == 5:
+        result.update(
+            selection="single",
+            reported_us=None
+            if fields[2] == "unknown"
+            else number(fields[2], 2**64 - 1),
+            cpu_seconds=pair(fields[3]),
+            rt_us=pair(fields[4]),
+        )
+    return result
+
+
+def platform(fd: int) -> dict[str, Any]:
     """Independent responder views and bounded service stdout endpoints."""
     fields = _query(fd, 8, False, b"PLATFORM", strict=True).split(" ")
     invalid = "invalid platform evidence"
     if len(fields) != 11:
         raise ValueError(invalid)
 
-    def tree(compatible: str, model: str) -> dict:
+    def tree(compatible: str, model: str) -> dict[str, Any]:
         special = {"empty", "malformed", "unavailable"}
         values = compatible.split("/")
         if model not in _PLATFORM | special or (
@@ -890,7 +1104,7 @@ def platform(fd: int) -> dict:
     }:
         raise ValueError(invalid)
 
-    def event(word: str) -> dict:
+    def event(word: str) -> dict[str, Any]:
         parts = word.split("/")
         if (
             len(parts) != 3
@@ -1230,6 +1444,10 @@ if __name__ == "__main__":
     parser.add_argument("--steamvr", action="store_true")
     parser.add_argument("--platform", action="store_true")
     parser.add_argument("--aborts", action="store_true")
+    parser.add_argument("--persistence", action="store_true")
+    parser.add_argument(
+        "--xcpu", action="store_true", help="terminal compositor SIGXCPU limits"
+    )
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--hands", action="store_true")
     parser.add_argument("--turnip", action="store_true")
@@ -1249,6 +1467,8 @@ if __name__ == "__main__":
             or args.dxvk
             or args.platform
             or args.aborts
+            or args.persistence
+            or args.xcpu
         )
         state = status(fd, args.timeout, strict=strict)
         print(f"FRICO_OS_V1 pid1=systemd state={state}", flush=True)
@@ -1280,17 +1500,26 @@ if __name__ == "__main__":
             print(json.dumps(audio(fd)), flush=True)
         if args.hands:
             print(json.dumps(hands(fd)), flush=True)
+        if args.xcpu:
+            print(json.dumps(xcpu(fd)), flush=True)
         if args.pair_missing:
             outcome = pair_missing(fd, args.pair_missing)
             print(f"{args.pair_missing}: {outcome}", flush=True)
             if outcome not in ("paired", "connected"):
                 raise SystemExit(1)
             print(json.dumps(hands(fd)), flush=True)
+        persistence_failed = False
+        if args.persistence:
+            result = persistence(fd)
+            print(json.dumps({"persistence": result}), flush=True)
+            persistence_failed = result in ("failed", "unavailable")
         if args.reboot:
             reboot(fd)
             print("Normal reboot requested; verify the next boot separately.")
         if args.reboot_bootloader:
             reboot_bootloader(fd)
             print("Bootloader reboot requested; verify the next boot separately.")
+        if persistence_failed:
+            raise SystemExit(1)
     finally:
         os.close(fd)
