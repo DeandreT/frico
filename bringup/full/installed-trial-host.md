@@ -92,6 +92,39 @@ unknown carrier, carrier changes and sustained carrier down suppress
 deltas. Quiet and bursty traffic can have the same average. Whole-interface
 counts cannot establish connectivity, Steam throughput or setup completion.
 
+### Optional battery and fan comparison
+
+With a separately paired six-file host and a guest that supports
+[POWER](../root-status/README.md#battery-and-fan-snapshot), add
+`--power --setup-power` to `--installed-trial --extra-minutes 25`.
+`--power` alone still samples only after the login observations.
+`--setup-progress` works independently with its usual prerequisites.
+
+At hold entry the host checks STATUS, runs any eligible PSI2 request, then
+allows one passive POWER read on the same exclusive connection. Its full
+ten-second budget must fit before the first 30-second boundary. An observed
+finish or insufficient time produces `setup-power skipped_finish` or
+`setup-power skipped_budget`. There is no later attempt. Finish does not
+interrupt an in-flight read. The terminal `power` record stays in its usual
+place after the fresh final login and selected startup observations, before
+any return challenge. A timeout, malformed reply or endpoint change stops
+the session before return.
+
+`setup-power` JSON includes the entry `reading` and `start_us`/`end_us`
+bracketing the request on the host monotonic clock. `setup-power-timing`
+after `power` gives the terminal bracket on that same clock. Its `interval`
+gives `elapsed_min_us` (entry end to terminal start) and `elapsed_max_us`
+(entry start to terminal end), or null if entry was skipped. These bounds
+cover the queries, including intervening final probes. They do not date
+cached sensor readings.
+
+Read capacity and fan duty as percentages, battery temperature in tenths
+of a degree Celsius and fan speed in RPM. Keep battery status and the fan
+error, sleep and freshness flags with their respective snapshots. Unknown
+fields remain independently null, even if all are unknown. Other probes'
+unavailable rules still apply. Two snapshots cannot establish current,
+wattage, temperature history or future charging behavior.
+
 ### Persistence and return
 
 With the paired persistence client and responder, add `--persistence` to

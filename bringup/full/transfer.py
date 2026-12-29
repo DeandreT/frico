@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 import feed
 import root_acm
 from wait_root import (
+    SetupPower,
     SetupProgress,
     _fastboot,
     interface_window,
@@ -44,8 +45,9 @@ def _setup_window(
     check: Callable[[], None],
     finish: Callable[[], bool],
     progress: SetupProgress | None = None,
+    power: SetupPower | None = None,
 ) -> None:
-    setup_window(fd, minutes, check, finish, progress, client, time)
+    setup_window(fd, minutes, check, finish, progress, client, time, power)
 
 
 def _psi_window(
@@ -342,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--power", action="store_true", help="sample battery and fan")
     parser.add_argument(
+        "--setup-power", action="store_true", help="also sample power at setup entry"
+    )
+    parser.add_argument(
         "--direct",
         action="store_true",
         help="observe an isolated RAM display test and its final display state",
@@ -496,6 +501,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     ):
         parser.error("--interface-progress requires --psi and the matching host kit")
+    if args.setup_power and (
+        args.extra_minutes is None
+        or not args.power
+        or not callable(getattr(client, "power", None))
+    ):
+        parser.error(
+            "--setup-power requires --extra-minutes, --power and the matching client"
+        )
     if args.setup_progress and (
         args.extra_minutes is None
         or not args.interface_progress
@@ -650,6 +663,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--feed-only cannot include observations or a return request")
 
     incomplete: list[str] = []
+    setup_power = SetupPower(client, time.monotonic) if args.setup_power else None
     options = (
         {"strict": True}
         if strict
@@ -806,6 +820,7 @@ def main(argv: list[str] | None = None) -> int:
                                 SetupProgress(unavailable)
                                 if args.setup_progress
                                 else None,
+                                setup_power,
                             )
                             previous_psi = previous_interface = None
                             # Retain the last clock for regression checks only.
@@ -1024,7 +1039,13 @@ def main(argv: list[str] | None = None) -> int:
                         )
                 if args.power:
                     stage = "power"
-                    print(stage, json.dumps(client.power(fd, **options)), flush=True)
+                    if setup_power is not None:
+                        assert check is not None
+                        setup_power.observe(fd, check)
+                    else:
+                        print(
+                            stage, json.dumps(client.power(fd, **options)), flush=True
+                        )
                 if args.services:
                     stage = "services"
                     print(stage, json.dumps(client.services(fd, **options)), flush=True)
