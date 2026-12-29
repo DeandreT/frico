@@ -28,6 +28,9 @@ def exercise_pty(trial: bool) -> None:
         feed(0, stream, "a" * 64)
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
+    if not trial:
+        os.write(0, b"FRICO_OS_PICOINIT aaaaaaaaaaaaaaaa\n")
+        assert client.status_once(0) == "degraded"
     if os.environ.get("FRICO_TEST_PERSISTENCE") == "true":
         assert client.persistence(0) == "unavailable"
         assert client.persistence(0) == "unavailable"
@@ -266,6 +269,14 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    if os.environ.get("FRICO_TEST_PICOINIT") == "true":
+        arm(a)
+        init = client.pico_init(fd)
+        assert init["device"] == "unsupported" and init["output"] == "selected"
+        assert init["end"] == "open-failed" and init["adapters"] == 3
+        os.write(fd, request)
+    else:
+        os.write(fd, b"FRICO_OS_PICOINIT aaaaaaaaaaaaaaaa\n")
     if os.environ.get("FRICO_TEST_PRESENT") == "true":
         arm(a)
         claims = client.present_summary(fd)

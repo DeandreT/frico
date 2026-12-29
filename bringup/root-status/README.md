@@ -618,6 +618,57 @@ caller-supplied unit, command, filename or user is accepted. Probes return
 only selected states, exit codes and flags. They omit logs, account and
 device identifiers, network addresses, profiles and raw audio listings.
 
+## Optional dashboard initialization history
+
+For a matched temporary engineering build, stage the normal dashboard
+with [the opt-in initialization producer](../controllers/controls/README.md#optional-native-initialization-evidence)
+(`--observe-init`). Build the responder with `pico-init` and the existing
+`--allow-bootloader` guard, without `display-test`. Neither option enables
+the other. Ordinary dashboard builds emit no such evidence.
+
+On the already checked, exclusive root-status descriptor, use
+`client.pico_init(fd)` with the matching `status_observations.py`. No
+additional host file is needed. Make this optional observation once after
+the timed windows and terminal probes. Check the same endpoint before and
+after it. `FRICO_OS_PICOINIT <id>` cancels any pending challenge; use a
+fresh challenge for return. There is no discovery, retry or fallback.
+The host enforces one absolute eight-second deadline. The responder runs
+one journal query (four seconds plus one second kill grace, 128 KiB).
+
+The scope is **boot-tail**. Select the last 64 current-boot stdout-transport
+records for UID 1000 and `frico-pico-controls.service`. This transport
+includes stderr. Read the stream without a message filter so split lines
+and later invocations remain visible. Use the last contiguous invocation,
+even when it has no markers. Require Python 3 executable attribution and
+one stream for its markers, nondecreasing monotonic journal stamps and an
+initial `begin`. Reject split records, reappearing invocation IDs, reused
+marker streams and ambiguous attribution. At the row cap require a visible
+invocation boundary. A restart, missing metadata, log loss or rotation can
+hide evidence. No live service lookup is made; a retained attempt cannot
+identify the currently running dashboard.
+
+`FRICO_PICOINIT_V1 <id>` carries either `missing`, `ambiguous`, `malformed`
+or `unavailable` alone, or these fixed fields:
+
+```text
+coverage compositor instance-list instance device-list device output diagnostic end
+```
+
+`?` is unknown. Lists carry `state/bytes/tokens`; the decoder retains
+token counts only for valid and empty lists. A single trailing separator
+is allowed by the producer. Output carries `state/adapters`. Diagnostic
+distinguishes an unavailable observation export, loader or enumeration
+failure, absent Qualcomm device and missing graphics queue. No names,
+handles, identifiers, journal text or timestamps cross the port.
+
+`complete` means the observed path reached its expected terminal marker,
+including explicit failures. `partial` preserves a valid prefix or an
+ordinary fallback open without full measurements. Output can follow failed
+device creation. Even `end=opened` establishes neither texture submission,
+visibility, continued operation nor Proton compatibility. All valid replies
+are informational; malformed wire data and transport failures remain strict
+errors. The observation does not change the trial verdict.
+
 ## Optional presentation summary
 
 Only for a separate temporary installed diagnostic, build the normal
