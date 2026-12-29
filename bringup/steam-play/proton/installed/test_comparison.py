@@ -549,6 +549,38 @@ class Comparison(unittest.TestCase):
                 else:
                     readback.assert_called_once_with(Path("detached.ext4"), "llvmpipe")
 
+    def test_drawable_unavailable(self) -> None:
+        window = ["/usr/bin/python3", "seat_pixels.py", "window"]
+        pixmap = ["/usr/bin/python3.13", "seat_pixels.py", "pixmap"]
+        with redirect_stderr(io.StringIO()) as log:
+            seat_swap.event(
+                "first", 0, "window", "unavailable", ValueError("XID changed")
+            )
+            seat_swap.event(
+                "first", 0, "pixmap", "unavailable", sp.CalledProcessError(1, pixmap)
+            )
+            seat_swap.event("first", 0, "full", "unavailable", "TimeoutError")
+            seat_swap.event(
+                "second", 2, "window", "unavailable", sp.TimeoutExpired(window, 7.875)
+            )
+            seat_swap.event(
+                "second", 2, "pixmap", "unavailable", sp.CalledProcessError(-9, pixmap)
+            )
+        rows = log.getvalue().splitlines()
+        self.assertEqual(evidence.samples(rows), "UUU" + "?" * 12 + "UU?")
+        for bad in (
+            rows[0] + " PRIVATE_CANARY",
+            rows[0].replace("XID changed", "arbitrary text"),
+            rows[1].replace("seat_pixels.py", "other.py"),
+            rows[1].replace("status 1.", "status 0."),
+            rows[3].replace("7.875", "9"),
+            rows[3].replace("'window'", "'pixmap'"),
+            rows[3].replace("window unavailable", "full unavailable"),
+            rows[3] + "x" * 512,
+        ):
+            self.assertEqual(evidence.samples([bad]), "?" * 18)
+        self.assertEqual(evidence.samples([rows[0], rows[0]]), "?" * 18)
+
     def test_closed_diagnostics(self) -> None:
         valid = "1.0 first 0 window b'42' match True changed -1 duplicate False"
         for bad in (valid, valid + " PRIVATE_CANARY", valid + "x" * 600):

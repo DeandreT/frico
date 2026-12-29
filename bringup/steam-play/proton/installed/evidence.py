@@ -43,6 +43,33 @@ RETURNS = (
 )
 
 
+def unavailable(surface: str, value: str) -> bool:
+    # seat_swap reports the class for composition, but str(exc) for drawables.
+    if surface == "full":
+        return bool(re.fullmatch(r"unavailable [A-Za-z][A-Za-z0-9_]{0,63}", value))
+    if value in ("unavailable XID changed", "unavailable incorrect RGB extent"):
+        return True
+    command = re.fullmatch(
+        r"unavailable Command '\['/usr/bin/python3(?:\.[0-9]{1,2})?', "
+        rf"'seat_pixels\.py', '{surface}'\]' (.+)",
+        value,
+    )
+    if not command:
+        return False
+    reason = command[1]
+    timeout = re.fullmatch(
+        r"timed out after ([0-9](?:\.[0-9]{1,20})?(?:e-[0-9]{2})?) seconds", reason
+    )
+    if timeout:
+        return 0 < float(timeout[1]) <= 8
+    status = re.fullmatch(r"returned non-zero exit status ([1-9][0-9]{0,2})\.", reason)
+    if status:
+        return int(status[1]) <= 255
+    return bool(
+        re.fullmatch(r"died with <Signals\.SIG[A-Z0-9]{1,12}: [1-9][0-9]?>\.", reason)
+    )
+
+
 def samples(lines: Iterable[str]) -> str:
     """Phase, attempt, then window/pixmap/full. Pixel matches do not prove focus."""
     slots = ["?"] * 18
@@ -62,7 +89,7 @@ def samples(lines: Iterable[str]) -> str:
             seen.add(index)
             continue
         seen.add(index)
-        if re.fullmatch(r"unavailable [A-Za-z][A-Za-z0-9_]{0,63}", value):
+        if unavailable(surface, value):
             slots[index] = "U"
             continue
         score = re.fullmatch(
