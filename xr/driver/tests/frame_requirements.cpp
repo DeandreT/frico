@@ -39,19 +39,27 @@ struct Requirements {
         uint32_t filled = query(text, n);
         mark("fill-return", filled, index);
         if (filled != n || memchr(text, 0, n) != text + n - 1) return false;
-        char *save = nullptr;
-        for (char *s = strtok_r(text, " ", &save); s; s = strtok_r(nullptr, " ", &save)) {
-            if (count == 256 || strncmp(s, "VK_", 3) || !s[3] ||
+        // UMU 3240600a parse_extensions: each literal space starts another
+        // instance field, even at the end. Only an empty string has zero fields.
+        char *next = *text ? text : nullptr;
+        while (next) {
+            char *s = strsep(&next, " ");
+            if (index && !*s) continue;
+            if (count == 256) return false;
+            if (*s && (strncmp(s, "VK_", 3) || !s[3] ||
                 strlen(s) >= VK_MAX_EXTENSION_NAME_SIZE ||
-                s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")])
+                s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")]))
                 return false;
-            for (unsigned i = 0; i < count; ++i)
-                if (!strcmp(names[i], s)) return false;
+            if (index) {
+                for (unsigned i = 0; i < count; ++i)
+                    if (!strcmp(names[i], s)) return false;
+            }
             names[count++] = s;
         }
         if (!count && n != 1) return false;
         mark("required", count, index);
-        for (unsigned i = 0; i < count; ++i) mark(names[i], i, index);
+        for (unsigned i = 0; i < count; ++i)
+            mark(*names[i] ? names[i] : "empty-field", i, index);
         return true;
     }
 };
@@ -130,7 +138,10 @@ static bool inspect(Compositor &compositor, Vulkan vk)
     Requirements required;
     if (!required.read([&](char *p, uint32_t size) {
             return compositor.GetVulkanInstanceExtensionsRequired(p, size);
-        }, 0)) return false;
+        }, 0)) {
+        mark("invalid-instance-list");
+        return false;
+    }
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "frame_requirements";

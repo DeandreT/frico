@@ -9,6 +9,9 @@ struct VkInstance_T {} instance;
 struct VkPhysicalDevice_T {} adapters[3];
 static int queries[3], destroyed, stopped;
 static bool incomplete, old, bad, missing;
+static const char *extensions = "VK_KHR_surface VK_KHR_display";
+static const char *expected[] = {"VK_KHR_surface", "VK_KHR_display", ""};
+static unsigned fields = 2;
 
 static uint32_t reply(char *p, uint32_t n, const char *text)
 {
@@ -23,7 +26,7 @@ static uint32_t reply(char *p, uint32_t n, const char *text)
 struct Generated {
     uint32_t GetVulkanInstanceExtensionsRequired(char *p, uint32_t n)
     {
-        return reply(p, n, "VK_KHR_surface VK_KHR_display ");
+        return reply(p, n, extensions);
     }
     uint32_t GetVulkanDeviceExtensionsRequired(VkPhysicalDevice d, char *p, uint32_t n)
     {
@@ -37,9 +40,10 @@ struct Generated {
 static Vulkan generated{
     [](const VkInstanceCreateInfo *i, const VkAllocationCallbacks *, VkInstance *out) {
         assert(i->pApplicationInfo->apiVersion == VK_API_VERSION_1_1);
-        assert(i->enabledExtensionCount == 2);
-        assert(!strcmp(i->ppEnabledExtensionNames[0], "VK_KHR_surface"));
-        assert(!strcmp(i->ppEnabledExtensionNames[1], "VK_KHR_display"));
+        assert(i->enabledExtensionCount == fields);
+        for (unsigned j = 0; j < fields; ++j)
+            assert(!strcmp(i->ppEnabledExtensionNames[j], expected[j]));
+        if (fields == 3) return VK_ERROR_EXTENSION_NOT_PRESENT;
         *out = &instance;
         return VK_SUCCESS;
     },
@@ -100,11 +104,31 @@ int main()
     incomplete = true;
     assert(!inspect(c, generated));
     assert(destroyed == 5);
-    for (auto text : {"VK_A VK_A", "VK_A\nVK_B", "invalid"}) {
+    ipc = false;
+    fields = 3;
+    extensions = "VK_KHR_surface VK_KHR_display ";
+    sequence = 0;
+    assert(background(init, get, stop, mapped, generated) == 7);
+    extensions = "VK_KHR_surface  VK_KHR_display";
+    expected[1] = "";
+    expected[2] = "VK_KHR_display";
+    sequence = 0;
+    assert(background(init, get, stop, mapped, generated) == 7);
+    assert(stopped == 4 && destroyed == 5);
+    Requirements empty;
+    assert(empty.read([](char *p, uint32_t n) { return reply(p, n, ""); }, 0));
+    assert(empty.count == 0);
+    char spaces[257];
+    memset(spaces, ' ', 256);
+    spaces[256] = 0;
+    Requirements overflow;
+    assert(!overflow.read([&](char *p, uint32_t n) { return reply(p, n, spaces); }, 0));
+    for (auto text : {"VK_A\nVK_B", "invalid"}) {
         Requirements r;
         assert(!r.read([&](char *p, uint32_t n) { return reply(p, n, text); }, 0));
     }
     Requirements r;
+    assert(!r.read([](char *p, uint32_t n) { return reply(p, n, "VK_A VK_A"); }, 1));
     assert(!r.read([](char *, uint32_t n) { return n ? 4 : 5; }, 0));
     assert(!r.read([](char *, uint32_t) { return 5; }, 0));
 }

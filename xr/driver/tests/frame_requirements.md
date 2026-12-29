@@ -56,8 +56,17 @@ only a stuck client at window second 14, reserving the last second for
 reaping. A cutoff, signal or absent shutdown return cannot qualify clean
 client exit. The remaining wait ends at the original 15-second boundary.
 
-The instance enables the returned names at Vulkan 1.1. Only enumerated
-devices with API version at least 1.1 receive device queries. Read each
+The Vulkan 1.1 instance request follows UMU's `parse_extensions`: each
+literal space in a nonempty string starts another field. Preserve duplicates,
+leading, repeated and trailing empty fields. `empty-field` reports the
+zero-based position; Vulkan receives the empty string. `create-return`
+records the actual `VkResult` even on failure. There is no normalized retry.
+An empty string gives zero names. The probe rejects malformed or oversized
+responses (65,536 bytes, 256 fields, Vulkan name limits and `VK_` identifiers)
+before creation and makes no equivalence claim for rejected input.
+
+Only enumerated devices with API version at least 1.1 receive device
+queries. Read each
 `required` list alongside its device's `unadvertised-index` records
 (zero-based within that list). Missing advertised names remain visible
 even when the query succeeds. An empty terminated list differs from a
