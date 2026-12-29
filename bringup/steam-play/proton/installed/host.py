@@ -14,6 +14,7 @@ from time import monotonic, sleep
 from uuid import UUID
 
 import client
+import early
 import installed_release as release
 import installed_witness as witness
 import seat_serial
@@ -37,26 +38,39 @@ def graphical_command(fd):
 def serial(vm, path, observe, finish, reserve, marks):
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), "r+b", buffering=0) as port:
         fd = port.fileno()
+        phase = "gate"
         try:
             if not observe.wait(max(0, reserve - monotonic())):
                 marks.append("reserve")
                 return
             if finish.is_set():
                 return
+            phase = "status"
             client.status(fd, timeout=30)
+            phase = "login-1"
             client.login(fd, timeout=40)
             sleep(30)
+            phase = "login-2"
             client.login(fd, timeout=40)
+            phase = "console"
             if not finish.is_set() and monotonic() < reserve:
                 vm.stdin.write(b"SEAT_LOGIN_OK\n")
                 vm.stdin.flush()
                 marks.append("login")
             if not finish.wait(max(0, reserve - monotonic())):
                 marks.append("reserve")
+            phase = "final-login"
             client.login(fd, timeout=30)
             marks.append("final-login")
+        except Exception as exc:
+            early.failure(phase, exc)
+            raise
         finally:
-            client.reboot(fd, timeout=30)
+            try:
+                client.reboot(fd, timeout=30)
+            except Exception as exc:
+                early.failure("reboot", exc)
+                raise
             marks.append("requested")
 
 
@@ -101,6 +115,7 @@ def boot(identity):
     image = os.stat(executable)
     marks, events, adapters = [], [], []
     outcome = Outcome()
+    trace = early.Trace()
     observe, finish = threading.Event(), threading.Event()
     first = ready = None
     start = monotonic()
@@ -119,7 +134,8 @@ def boot(identity):
         def manage(path):
             try:
                 serial(vm, path, observe, finish, start + 13500, marks)
-            except Exception:
+            except Exception as exc:
+                early.failure("serial", exc)
                 marks.append("serial-failed")
 
         def console():
@@ -138,6 +154,7 @@ def boot(identity):
                         ready = witness.observe(vm.pid, argv, cpu, image)
                         print("verity", ready, flush=True)
                     print(tag, round(monotonic()-start, 3), flush=True)
+                trace.read(line, tag, monotonic()-start)
                 if b"SEAT_OBSERVE" in line:
                     observe.set()
                 if b"LOGIN_GATE_PASSED" in line:
@@ -148,8 +165,6 @@ def boot(identity):
                 outcome.read(line)
                 if re.fullmatch(rb"SWAP_ADAPTER (llvmpipe|lavapipe)", line.strip()):
                     adapters.append(line.split()[1].decode())
-                if line.startswith(b"OBS "):
-                    print(line.strip().decode(errors="replace"), flush=True)
             finish.set()
             observe.set()
             if worker:
@@ -167,7 +182,8 @@ def boot(identity):
         try:
             with control.makefile("rwb") as stream:
                 profile = release.monitor(stream, cpu, events, verify)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            early.failure("qmp", exc)
             profile = False
         finally:
             if not profile:
@@ -176,6 +192,8 @@ def boot(identity):
             timer.cancel()
             reader.join()
     errors = witness.boundary_errors(first, ready) + witness.handback_errors(marks, events, status)
+    if not trace.report():
+        errors.append("early-evidence")
     if not profile:
         errors.append("qmp")
     if not outcome.passed() or len(adapters) != 1 or "serial-failed" in marks:
