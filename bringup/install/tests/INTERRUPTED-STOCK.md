@@ -17,7 +17,12 @@ stage or the second closed ext4 edit. The owner already holds its digest,
 the original digest, placement, specification and stock request context
 before creating the candidate. A new peer rechecks the saved images and
 stage, then obtains a new protected MSR1 report with that context. The
-owner compares all eight fields with the current file. A separate streaming
+peer checks a separate full capture of the later state against that report.
+Even an incompatible hole can pass this comparison. The later capture
+never replaces the earlier checkpoint. For a used trial the reader takes
+the exact-length prefix already checked against the earlier full backup;
+its EOF falls before the tail. The owner compares all eight fields with
+the current file. A separate streaming
 comparison hashes the saved, observed and selected inputs against their
 respective pins and requires the entire original tail.
 
