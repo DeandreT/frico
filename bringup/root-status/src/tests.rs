@@ -38,6 +38,14 @@ fn session(trial: bool) {
     };
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
+        .env(
+            "FRICO_TEST_STARTUP2",
+            if cfg!(all(feature = "startup2", not(feature = "display-test"))) {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .args(["-B", "test_client.py", if trial { "trial" } else { "pty" }])
         .env(
             "FRICO_TEST_DIRECT2",
@@ -111,6 +119,8 @@ fn session(trial: bool) {
         || {
             "1111 1/0/1108 ? ? ? 0/0/8/9/10 30/0/13 ? 31000 110/321-200 1/300/100 2/400/? ? ? ? ? ? 89-11-120 ? 1-1108-88 0".into()
         },
+        #[cfg(all(feature = "startup2", not(feature = "display-test")))]
+        || "unavailable unavailable 2/102416".into(),
         || "300 ok limited imu-request/10/10 pose-thread/20/240".into(),
         || "200 203 0 tail 120/130/read 125/135/error ? ?".into(),
         || {

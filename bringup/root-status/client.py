@@ -559,6 +559,31 @@ def startup(fd: int, timeout: float = 4.5) -> dict[str, object]:
     return _startup(_query(fd, timeout, False, b"STARTUP", strict=True))
 
 
+def startup2(fd: int, timeout: float = 4.5) -> dict[str, object]:
+    data = _query(fd, timeout, False, b"STARTUP2", strict=True)
+    legacy, _, token = data.rpartition(" ")
+    report = _startup(legacy)
+    if token in (
+        "busy",
+        "late",
+        "churn",
+        "truncated",
+        "overflow",
+        "mismatch",
+        "denied",
+        "incomplete",
+    ):
+        report["named_shm"] = {"status": token}
+    elif re.fullmatch(r"(0|[1-9][0-9]{0,3})/(0|[1-9][0-9]{0,11})", token):
+        count, blocks = map(int, token.split("/"))
+        if count > 1024 or (count == 0 and blocks):
+            raise ValueError("inconsistent named allocation")
+        report["named_shm"] = {"status": "ok", "count": count, "blocks_512": blocks}
+    else:
+        raise ValueError("invalid named allocation")
+    return report
+
+
 _DRIVER_EVENTS = frozenset(
     [
         "imu-request",

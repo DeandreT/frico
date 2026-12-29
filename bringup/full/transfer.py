@@ -316,6 +316,11 @@ def main(argv: list[str] | None = None) -> int:
         help="sample early VR and Steam evidence during --display windows",
     )
     parser.add_argument(
+        "--startup2",
+        action="store_true",
+        help="replace --startup requests with paired named allocation observations",
+    )
+    parser.add_argument(
         "--platform",
         action="store_true",
         help="classify platform evidence after --steamvr",
@@ -353,6 +358,10 @@ def main(argv: list[str] | None = None) -> int:
         help="with --reboot-bootloader, continue after explicit unavailable replies and exit nonzero",
     )
     args = parser.parse_args(argv)
+    if args.startup2 and (
+        not args.startup or not callable(getattr(client, "startup2", None))
+    ):
+        parser.error("--startup2 requires --startup and the matching client")
     strict = args.return_on_unavailable
     if args.early_platform and (not args.startup or not hasattr(client, "platform")):
         parser.error("--early-platform requires --startup and the matching client")
@@ -620,7 +629,11 @@ def main(argv: list[str] | None = None) -> int:
                                         break
                                     last = time.monotonic()
                                     stage = f"startup {sample}.{slot}"
-                                    report = client.startup(fd)
+                                    report = (
+                                        client.startup2(fd)
+                                        if args.startup2
+                                        else client.startup(fd)
+                                    )
                                     print(stage, json.dumps(report), flush=True)
                                     if args.early_platform:
                                         new = _rejections(report) - seen

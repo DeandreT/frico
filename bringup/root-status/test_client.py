@@ -72,6 +72,15 @@ def exercise_pty(trial: bool) -> None:
         {"source": "steamvr", "event": "vr_init_108", "ms": 88}
     ]
     assert early["xwayland"] == [{"pid": 321, "start_ms": 200}]
+    if os.environ.get("FRICO_TEST_STARTUP2") == "1":
+        with patch.object(client.secrets, "token_hex", return_value="1234567890abcdef"):
+            assert client.status(0, 3) == "degraded"
+        assert client.startup2(0) == {
+            "file_probe": "unavailable",
+            "system_probe": "unavailable",
+            "named_shm": {"status": "ok", "count": 2, "blocks_512": 102416},
+        }
+        os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     tracking = client.tracking(0, 100)
     assert tracking["events"]["imu-request"]["latest"] == "previous"
     assert tracking["events"]["pose-thread"]["latest"] == "since_previous"
@@ -219,6 +228,82 @@ def exercise_trial(fd: int) -> None:
 
 
 class ClientTests(unittest.TestCase):
+    def test_startup2_frame(self) -> None:
+        prefix = b"FRICO_STARTUP2_V1 " + b"a" * 16 + b" "
+        frame = prefix + b"1" * 360 + b" " + b"2" * 610 + b" 1024/999999999999"
+        self.assertEqual(len(frame), 1024)
+        for line in (
+            frame,
+            frame + b"0",
+            frame.replace(b"STARTUP2", b"STARTUP"),
+            frame.replace(b"a" * 16, b"b" * 16),
+        ):
+            host, guest = socket.socketpair()
+            with (
+                host,
+                guest,
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+            ):
+                guest.sendall(line + b"\n")
+                if line == frame:
+                    self.assertEqual(
+                        client._query(
+                            host.fileno(), 4.5, False, b"STARTUP2", strict=True
+                        ),
+                        frame[len(prefix) :].decode(),
+                    )
+                else:
+                    with self.assertRaises(ValueError):
+                        client.startup2(host.fileno())
+                self.assertEqual(
+                    guest.recv(512), b"\nFRICO_OS_STARTUP2 aaaaaaaaaaaaaaaa\n"
+                )
+
+    def test_startup2_projection(self) -> None:
+        base = "1111 1/0/1108 ? ? ? 0/0/8/9/10 30/0/13 ? 31000 110/321-200 1/300/100 2/400/? ? ? ? ? ? 89-11-120 ? 1-1108-88 0"
+        for token in (
+            "2/102416",
+            "0/0",
+            "1/0",
+            "1024/999999999999",
+            "busy",
+            "late",
+            "denied",
+            "incomplete",
+            "mismatch",
+            "churn",
+            "truncated",
+            "overflow",
+        ):
+            with patch.object(
+                client, "_query", return_value=base + " " + token
+            ) as query:
+                result = client.startup2(7)
+                query.assert_called_once_with(7, 4.5, False, b"STARTUP2", strict=True)
+                aggregate = result.pop("named_shm")
+                self.assertEqual(result, client._startup(base))
+                if "/" not in token:
+                    self.assertEqual(aggregate, {"status": token})
+        for tail in (
+            "",
+            " ",
+            " 1",
+            " 0/1",
+            " 1025/0",
+            " 1/-1",
+            " 01/0",
+            " 1/00",
+            " 1/1000000000000",
+            " other",
+            " 2/4 extra",
+            " late late",
+        ):
+            with (
+                patch.object(client, "_query", return_value=base + tail),
+                self.assertRaises(ValueError),
+            ):
+                client.startup2(7)
+
     def test_abort_counts(self) -> None:
         with patch.object(client, "_query", return_value="unavailable") as query:
             self.assertIsNone(client.aborts(7))
