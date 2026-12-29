@@ -1,0 +1,8 @@
+[Service]
+Type=exec
+StandardOutput=journal
+StandardError=journal
+TimeoutSec=40
+LimitCORE=infinity
+ExecStart=/usr/bin/python3.12 -IBu /fixture/guest.py main
+ExecStopPost=/usr/bin/python3.12 -IBu /fixture/guest.py post

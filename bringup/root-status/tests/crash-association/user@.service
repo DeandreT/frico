@@ -1,0 +1,16 @@
+[Unit]
+Requires=systemd-journald.service
+After=systemd-journald.service
+
+[Service]
+User=%i
+Slice=user-%i.slice
+Type=notify
+RuntimeDirectory=user/%i
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/user/%i
+Delegate=yes
+DelegateSubgroup=init.scope
+ExecStart=/usr/lib/systemd/systemd --user --log-target=journal
+TimeoutSec=25
+KillMode=mixed
