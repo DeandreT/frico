@@ -84,7 +84,8 @@ Keep the following changes in the disposable guest only.
 3. Install [ap](ap) as `/usr/libexec/ap` and [wifi-ap.service](wifi-ap.service)
    in the guest. Add `Wants=wifi-ap.service` and `After=wifi-ap.service`
    to the `[Unit]` section of a NetworkManager drop-in. Confirm the lab
-   namespace has an AP advertising `FricoLab`.
+   namespace has an AP advertising `FricoLab`. For the combined automatic
+   station watcher, also install the [partial evidence copy](checkpoint/README.md).
 4. Confirm that the active local `seat0` session belongs to `steamos`.
    Sample permissions and cached discovery in the Steam user service
    before launch, for example with a guest-only `ExecCondition` helper
