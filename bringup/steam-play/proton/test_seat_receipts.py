@@ -636,3 +636,86 @@ with patch.object(s, 'sample', sample), patch.object(s.Composition, 'capture', s
                 second.write_bytes(receipt(run, 2))
                 with self.assertRaises(ValueError):
                     receipts(drive, "lavapipe")
+
+    def test_installed_sources_export_and_delayed_ack(self) -> None:
+        reported, receipts = _load_evidence()
+        proton_dir = Path(__file__).resolve().parent
+        sources = proton_dir / "installed/sources.py"
+        historical = "9be05e89db5953fbd941f7eb9257db3cf292fceb"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exported = root / "deps"
+            subprocess.run(
+                [sys.executable, "-B", str(sources), str(exported)],
+                check=True,
+                timeout=30,
+            )
+
+            # Exported logging scripts match the fixed canonical files byte-for-byte.
+            for name in ("seat_swap.py", "seat_pixels.py", "d3d12.py"):
+                self.assertEqual(
+                    (exported / name).read_bytes(),
+                    (proton_dir / name).read_bytes(),
+                    name,
+                )
+
+            # Historical 9be05e89 pins remain intact for unrelated files.
+            for rel, dest_name in (
+                ("bringup/steam-play/proton/seat_identity.py", "seat_identity.py"),
+                ("bringup/steam-play/proton/seat_swap.sh", "seat_swap.sh"),
+                ("bringup/steam-play/proton/swap12.c", "swap12.c"),
+                ("bringup/root-status/client.py", "client.py"),
+            ):
+                expected_bytes = subprocess.check_output(
+                    ["git", "show", f"{historical}:{rel}"],
+                    cwd=proton_dir,
+                    timeout=15,
+                )
+                self.assertEqual(
+                    (exported / dest_name).read_bytes(), expected_bytes, dest_name
+                )
+
+            # Run the delayed-ack scenario directly against the real exported scripts.
+            rc, transcript, drive = _run_delayed_exchange(exported, root / "run")
+            self.assertEqual(rc, 0, transcript)
+            lines = transcript.splitlines()
+            rt2_idx = next(
+                i
+                for i, line in enumerate(lines)
+                if " runtime PRESENT fence=2 wrong=0 adapter=llvmpipe" in line
+            )
+            ack_seen_idx = next(
+                i for i, line in enumerate(lines) if line.endswith(" ack seen")
+            )
+            self.assertLess(rt2_idx, ack_seen_idx)
+            self.assertEqual(reported(transcript), "llvmpipe")
+            with redirect_stderr(io.StringIO()):
+                receipts(drive, "llvmpipe")
+
+            # Verify one-write behavior on the real exported seat_pixels and d3d12.
+            probe = """
+import io, sys
+sys.path.insert(0, sys.argv[1])
+import d3d12
+import seat_pixels
+
+chunks = []
+class SpyRaw(io.RawIOBase):
+    def writable(self):
+        return True
+    def write(self, b):
+        chunks.append(bytes(b))
+        return len(b)
+
+sys.stderr = io.TextIOWrapper(SpyRaw(), encoding="utf-8", write_through=True)
+sys.stdout = io.TextIOWrapper(SpyRaw(), encoding="utf-8", write_through=True)
+seat_pixels.event("ack", "seen", timestamp=42.5)
+d3d12._emit("PACKAGED-VKD3D-PROTON")
+assert chunks == [b"42.5 ack seen\\n", b"PACKAGED-VKD3D-PROTON\\n"], chunks
+"""
+            subprocess.run(
+                [sys.executable, "-Bu", "-c", probe, str(exported)],
+                check=True,
+                timeout=15,
+            )
