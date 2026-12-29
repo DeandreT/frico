@@ -13,6 +13,41 @@ client = transfer.client
 
 
 class PressureTests(unittest.TestCase):
+    def test_absolute_deadline(self) -> None:
+        for send, ready, received, accept in (
+            (0.4, 0.45, 0.49, True),
+            (0.51, None, None, False),
+            (0.4, 0.5, None, False),
+            (0.4, 0.49, 0.51, False),
+        ):
+            clock = [0.0, 0.0, send, ready or send, received or send]
+            with (
+                self.subTest(send=send, ready=ready, received=received),
+                patch.object(client, "_raw"),
+                patch.object(client.secrets, "token_hex", return_value="a" * 16),
+                patch.object(client.time, "monotonic", side_effect=clock),
+                patch.object(client, "_send") as sent,
+                patch.object(
+                    client.select, "select", return_value=([7], [], [])
+                ) as waited,
+                patch.object(
+                    client.os,
+                    "read",
+                    return_value=b"FRICO_PSI_V1 aaaaaaaaaaaaaaaa 1 2 3 4 0 5 0\n",
+                ) as reads,
+            ):
+                if accept:
+                    self.assertIsNotNone(client.psi(7))
+                else:
+                    with self.assertRaises(TimeoutError):
+                        client.psi(7)
+                sent.assert_called_once()
+                self.assertEqual(sent.call_args.args[-1], 0.5)
+                self.assertEqual(waited.call_count, int(ready is not None))
+                if ready is not None:
+                    self.assertAlmostEqual(waited.call_args.args[-1], 0.1)
+                self.assertEqual(reads.call_count, int(received is not None))
+
     def test_preflight(self) -> None:
         args = ["1-3", "root.gz", "root.sha256", "--display", "--psi"]
         with (
