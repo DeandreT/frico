@@ -1,4 +1,4 @@
-# Stationary optical acquisition on Frame
+# Stationary optical acquisition with one following packet
 
 Use an isolated private directory with the exact combined `driver_monado.so`,
 `Image`, `frame/usr/lib` from the verified Frame closure, the two pinned
@@ -32,6 +32,27 @@ Runner. Each aim return pairs with the following callback on its thread
 and the registered role. A zero timestamp on an invalid initial copy has
 no packet identity. Repeated reads of a publication are legitimate.
 The observer cannot measure the commit instant inside the Runner mutex.
+
+The [original control](https://github.com/DeandreT/frico/pull/917)
+ends with packet 249. Here the transport appends packet 250 using the
+same level payload, the next counters and the ordinary 19.2 MHz tick
+schedule. `TAIL` reports its two decoded samples separately. Both must
+arrive in order at the next 4 ms step. A lookup selecting either sample
+cannot contribute to acquisition, callback coverage or accuracy.
+The camera inputs, worker policy and scoring windows stay fixed.
+
+`CAM` brackets each call into Runner and the subsequent statistics read.
+`WORK` records the matching synthetic head request on the solving thread,
+the `process_frame` interval and thread CPU duration, and the `publish`
+call and subsequent statistics read. Times use the monotonic clock except
+for the CPU duration. The scorer prints nanoseconds relative to the radio
+epoch and each hand's earliest sample at or beyond the exact midpoint,
+including its signed difference from the exposure and submission bounds.
+The head request follows batch preparation and propagation. A gap before
+that request can include earlier work, scheduling, locks and IMU catch-up.
+Only a timeout counter increment establishes a timeout. Submission and
+publication brackets do not identify the exact internal write instant.
+The observer's statistics reads and timing probes can affect scheduling.
 
 Scene and LED pulses `2i` and `2i+1` each require all four camera slots.
 The observer checks LED pixels after factory reordering and joins the

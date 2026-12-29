@@ -32,6 +32,7 @@ git -C "$repo" archive "$host:xr/driver" src/frico_openvr_lifecycle.cpp \
     tests/{driver_callbacks.cpp,driver_unload.cpp} | tar -x -C fixture
 git -C "$repo" show "$old:xr/driver/tests/pico_sensors.c" >fixture/pico_sensors.c
 patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_optical.patch"
+patch --batch --fuzz=0 -p1 -d fixture/tests <"$here/frame_tail.patch"
 python3 -B - <<'PY'
 from pathlib import Path
 import hashlib

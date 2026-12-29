@@ -25,11 +25,22 @@ def require(ok: bool, why: str) -> None:
         raise ValueError(why)
 
 
-def ledger(rows: Rows, origin: int) -> tuple[Lookup, int, int]:
-    require(len(rows) == 500, "missing or extra decoded record")
+def ledger(rows: Rows, tail: Rows, origin: int) -> tuple[Lookup, int, int]:
+    require(len(rows) == 500 and len(tail) == 2, "missing or extra decoded record")
     lookup = {}
     peak = skew = 0
-    for k, (n, device, counter, offset, packet, sample, entered) in enumerate(rows):
+    previous = left_packet = 0
+    for k, (
+        n,
+        device,
+        counter,
+        offset,
+        packet,
+        sample,
+        entered,
+        begin,
+        end,
+    ) in enumerate(rows + tail):
         h = k % 2
         require(
             (n, device, counter, offset)
@@ -39,9 +50,19 @@ def ledger(rows: Rows, origin: int) -> tuple[Lookup, int, int]:
         require(
             sample == packet - offset * 1000
             and sample not in lookup
-            and entered >= sample,
+            and sample <= entered <= begin <= end
+            and previous <= begin,
             "sample identity",
         )
+        previous = end
+        if h:
+            require(packet == left_packet, "split packet")
+        else:
+            if n:
+                require(packet > left_packet, "radio order")
+            left_packet = packet
+        if n == 250:
+            require(packet - rows[-2][4] == 4 * MS, "tail cadence")
         lookup[sample] = (h, counter, offset, entered)
         peak = max(peak, entered - sample)
         skew = max(skew, abs(packet - origin - (4 * n + 1) * MS))
@@ -92,10 +113,94 @@ def frame_account(
                 acquisition[h].append(i)
     missing = sorted(set(range(25)) - set(seen) - set(dropped))
     require(
-        totals == [25, len(seen), len(dropped), len(missing), len(timeout), 250, 250],
+        totals == [25, len(seen), len(dropped), len(missing), len(timeout), 251, 251],
         "unreconciled Runner totals",
     )
     return seen, dropped, missing, timeout, acquisition, tracked, accepted
+
+
+def timeline(
+    frames: Rows,
+    camera: Rows,
+    work: Rows,
+    solves: Rows,
+    samples: Rows,
+    origin: int,
+    report: bool,
+) -> None:
+    require(
+        len(camera) == len(frames) == 25 and len(work) == len(solves), "timing coverage"
+    )
+    require([r[0] for r in work] == [r[0] for r in solves], "worker identity")
+    by_stamp = {row[0]: row[1:] for row in work}
+    last_camera = last_worker = origin
+    for i, (
+        (_, exposure, entry, _),
+        (index, begin, returned, observed, exit_ns),
+    ) in enumerate(zip(frames, camera, strict=True)):
+        require(
+            i == index
+            and last_camera <= entry <= begin <= returned <= observed <= exit_ns,
+            "camera order",
+        )
+        last_camera = exit_ns
+        # The first per-hand sample at or beyond the exact exposure is
+        # sufficient for catch-up. Submission brackets bound queue insertion.
+        bounds = []
+        for h in (0, 1):
+            crossing = next((r for r in samples[h::2] if r[5] >= exposure), None)
+            require(crossing is not None, "no following sample")
+            bounds.append(
+                (
+                    crossing[2],
+                    crossing[5] - exposure,
+                    crossing[7] - origin,
+                    crossing[8] - origin,
+                )
+            )
+        stamps = by_stamp.get(exposure)
+        if stamps:
+            head, solve, done, cpu, publish, published, inspected = stamps
+            require(
+                max(last_worker, begin)
+                <= solve
+                <= done
+                <= publish
+                <= published
+                <= inspected
+                and cpu >= 0
+                and (head == 0 or max(last_worker, begin) <= head <= solve),
+                "worker order",
+            )
+            last_worker = inspected
+        if report:
+            print(
+                "Timing ns",
+                i,
+                "exposure/entry/push/return/stats/exit",
+                [
+                    v - origin
+                    for v in (exposure, entry, begin, returned, observed, exit_ns)
+                ],
+                "counter/delta/push/return",
+                bounds,
+                "head/solve/end/cpu/publish/return/stats",
+                [v if k == 3 or not v else v - origin for k, v in enumerate(stamps)]
+                if stamps
+                else "no solve",
+            )
+
+
+def cadence_errors(samples: Rows) -> list[tuple[int, int]]:
+    return [
+        (i // 2, samples[i][4] - samples[i - 2][4])
+        for i in range(2, len(samples), 2)
+        if samples[i][4] - samples[i - 2][4] != 4 * MS
+    ]
+
+
+def following(h: int, counter: int) -> bool:
+    return counter == 1000 * h + 250
 
 
 def eligible(age: int, flags: int, optical: int, status: int) -> bool:
@@ -196,9 +301,12 @@ def gates(
 
 
 def query_lines(text: str) -> list[str]:
-    # The shared console can append a kernel diagnostic before the newline.
-    # Never stitch fragments or infer missing bytes.
+    # Remove only this kernel insertion between two adjacent hex runs.
+    # Require a complete row, then check sequence and identity as usual.
     suffix = r"\[ +\d+\.\d+\] platform gpio-keys: deferred probe pending: gpio-keys: failed to get gpio"
+    text = re.sub(
+        rf"^(Q [0-9a-f]+){suffix}\n([0-9a-f]+)$", r"\1\2", text, flags=re.MULTILINE
+    )
     pattern = re.compile(rf"Q ([0-9a-f]{{{2 * WIRE.size}}})(?:{suffix})?")
     result = []
     for line in text.splitlines():
@@ -227,28 +335,66 @@ def controls() -> None:
             (4 * i + 1) * MS,
             4 * i * MS + 250000 * h,
             (4 * i + 2) * MS,
+            (4 * i + 2) * MS + h * 2,
+            (4 * i + 2) * MS + h * 2 + 1,
         ]
-        for i in range(250)
+        for i in range(251)
         for h in range(2)
     ]
     payload = "a5" * WIRE.size
     suffix = "[   13.675916] platform gpio-keys: deferred probe pending: gpio-keys: failed to get gpio"
     require(query_lines("Q " + payload + suffix) == [payload], "console suffix")
+    interrupted = "Q " + payload[:254] + suffix + "\n" + payload[254:]
+    require(query_lines(interrupted) == [payload], "console insertion")
+    reject(lambda: query_lines(interrupted[:-1]))
+    reject(lambda: query_lines(interrupted + "a"))
+    reject(lambda: query_lines(interrupted.replace("gpio", "unknown")))
     reject(lambda: query_lines("Q " + payload[:-1] + suffix))
     reject(lambda: query_lines("Q " + payload + "a"))
-    lookup, _, _ = ledger(rows, 0)
-    reject(lambda: ledger(rows[:-1], 0))
-    reject(lambda: ledger(rows[:1] + rows[:-1], 0))
+    rows, tail = rows[:-2], rows[-2:]
+    lookup, _, _ = ledger(rows, tail, 0)
+    require(not cadence_errors(rows + tail), "positive cadence")
+    shifted = [r.copy() for r in rows + tail]
+    for r in shifted[366:]:
+        r[4] -= 1
+    require(cadence_errors(shifted) == [(183, 3999999)], "exact cadence failure")
+    reject(lambda: ledger(rows[:-1], tail, 0))
+    reject(lambda: ledger(rows[:1] + rows[:-1], tail, 0))
+    reject(lambda: ledger(rows, tail[:1], 0))
+    reject(lambda: ledger(rows, tail[::-1], 0))
+    reject(lambda: ledger(rows, tail + tail, 0))
+    for h in (0, 1):
+        require(
+            following(h, tail[h][2]) and not following(h, rows[-2 + h][2]),
+            "tail status",
+        )
+    for col in (0, 1, 2, 3, 4, 5, 7, 8):
+        corrupt = [r.copy() for r in tail]
+        corrupt[0][col] += 10
+        reject(lambda corrupt=corrupt: ledger(rows, corrupt, 0))
     for col in (1, 2, 3, 5):
         bad = [r.copy() for r in rows]
         bad[2][col] += 1
-        reject(lambda bad=bad: ledger(bad, 0))
+        reject(lambda bad=bad: ledger(bad, tail, 0))
     slots = [[i, 15] for i in range(50)]
-    frames = [[2 * i + 1, 36 + 40 * i, 37 + 40 * i, 0] for i in range(25)]
+    frames = [
+        [2 * i + 1, (36 + 40 * i) * MS + 24, (37 + 40 * i) * MS, 0] for i in range(25)
+    ]
     solves = [[f[1], 0, 1, 1, 1, 1, 0, 0] for f in frames]
+    camera = [[i, t, t + 1, t + 2, t + 3] for i, (_, _, t, _) in enumerate(frames)]
+    work = [
+        [t, t + 5 * MS, t + 6 * MS, t + 7 * MS, MS, t + 8 * MS, t + 9 * MS, t + 10 * MS]
+        for _, t, _, _ in frames
+    ]
+    timeline(frames, camera, work, solves, rows + tail, 0, False)
+    reject(lambda: timeline(frames, camera, work, solves, rows, 0, False))
+    reject(lambda: timeline(frames, camera[::-1], work, solves, rows + tail, 0, False))
+    reject(lambda: timeline(frames, camera, work[:-1], solves, rows + tail, 0, False))
+    work[0][3] = work[0][2] - 1
+    reject(lambda: timeline(frames, camera, work, solves, rows + tail, 0, False))
 
     def check(a: Rows, b: Rows, c: Rows) -> None:
-        frame_account(a, b, c, [25, 25, 0, 0, 0, 250, 250], 0)
+        frame_account(a, b, c, [25, 25, 0, 0, 0, 251, 251], 0)
 
     check(slots, frames, solves)
     reject(lambda: check(slots[:-1], frames, solves))
@@ -357,10 +503,17 @@ def score(path: str, models: str) -> None:
         "correspondence",
     )
     require(
-        (sets, views, sent, images, packets) == (25, 200, 250, 25, 250) and heads >= 25,
+        (sets, views, sent, images, packets) == (25, 200, 251, 25, 251) and heads >= 25,
         "input counts",
     )
-    lookup, peak, drift = ledger(rows("INPUT"), origin)
+    records, tail = rows("INPUT"), rows("TAIL")
+    lookup, peak, drift = ledger(records, tail, origin)
+    errors = cadence_errors(records + tail)
+    print("Radio cadence failures (index, ns)", errors)
+    print(
+        "Following pair: index/device/counter/offset, packet/sample/entry/push/return ns",
+        [r[:4] + [v - origin for v in r[4:]] for r in tail],
+    )
     frames = rows("LED")
     (summary,) = re.findall(
         r"Controller tracking: (\d+) LED frame sets, (\d+) solved, (\d+) replaced while waiting, (\d+) without a head pose, (\d+) solved without all IMU samples; IMU samples (\d+) left, (\d+) right",
@@ -370,6 +523,9 @@ def score(path: str, models: str) -> None:
     print("Runner totals", totals)
     seen, dropped, missing, timeout, acquisition, tracked, accepted = frame_account(
         rows("SLOT"), frames, rows("SOLVE"), totals, origin
+    )
+    timeline(
+        frames, rows("CAM"), rows("WORK"), rows("SOLVE"), records + tail, origin, True
     )
     print(
         "Sets 0..24 solved",
@@ -411,6 +567,10 @@ def score(path: str, models: str) -> None:
         spans.append(span)
         t = q - origin
         age = q - s
+        if s and following(h, lookup[s][1]):
+            counts[h]["tail"] += 1
+            require(t >= 1000 * MS, "tail selected during scored input")
+            continue
         if s:
             distinct[h].add(lookup[s][:3])
         if flags:
@@ -454,7 +614,7 @@ def score(path: str, models: str) -> None:
         statistics.median(costs),
         statistics.median(spans),
     )
-    passed = lifecycle
+    passed = lifecycle and not errors
     for h in (0, 1):
 
         def gap(lo: int, h: int = h) -> int:
@@ -468,7 +628,7 @@ def score(path: str, models: str) -> None:
         lit = sum(i >= 8 for i in accepted[h])
         print(
             "Sample 101 source/ingress ns",
-            [v - origin for v in rows("INPUT")[200 + h][-2:]],
+            [v - origin for v in records[200 + h][5:7]],
         )
         limits = gates(
             skew,
