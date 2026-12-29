@@ -54,6 +54,20 @@ def exercise_pty(trial: bool) -> None:
     assert limits["rt_us"] == {"soft": 1100000, "hard": 200000}
     os.write(0, b"FRICO_OS_REBOOT_NORMAL 1234567890abcdef\n")
     os.write(0, b"FRICO_OS_PANEL 1234567890abcdef extra\n")
+    # A legacy query, a mismatched ID and an intervening line all stay V1.
+    for prefix in (
+        b"",
+        b"FRICO_OS_PANEL_REASON bbbbbbbbbbbbbbbb\n",
+        b"FRICO_OS_PANEL_REASON aaaaaaaaaaaaaaaa\n\n",
+    ):
+        os.write(0, prefix + b"FRICO_OS_PANEL aaaaaaaaaaaaaaaa\n")
+        reply = b""
+        while b"\n" not in reply and len(reply) < 512:
+            assert select.select([0], [], [], 3)[0]
+            reply += os.read(0, 512)
+        assert (
+            reply == b"FRICO_PANEL_V1 aaaaaaaaaaaaaaaa 200 203 0 unavailable ? ? ? ?\n"
+        )
     assert client.panel(0)["journal"] == "tail"
     assert client.platform(0)["first"] == {
         "monotonic_us": 88,
@@ -609,7 +623,9 @@ class ClientTests(unittest.TestCase):
                             + b" ? ? ?\n",
                         )
                     else:
-                        token = request(b"PANEL")
+                        token = request(b"PANEL_REASON")
+                        pending = b"\n" + pending
+                        self.assertEqual(request(b"PANEL"), token)
                         os.write(
                             master,
                             b"FRICO_PANEL_V1 " + token + b" 20 21 0 empty ? ? ? ?\n",
@@ -692,7 +708,10 @@ class ClientTests(unittest.TestCase):
             guest.sendall(b"FRICO_PANEL_V1 bbbbbbbbbbbbbbbb 10 11 0 empty ? ? ? ?\n")
             with self.assertRaises(ValueError):
                 client.panel(host.fileno())
-            self.assertEqual(guest.recv(512), b"\nFRICO_OS_PANEL aaaaaaaaaaaaaaaa\n")
+            self.assertEqual(
+                guest.recv(512),
+                b"\nFRICO_OS_PANEL_REASON aaaaaaaaaaaaaaaa\nFRICO_OS_PANEL aaaaaaaaaaaaaaaa\n",
+            )
             self.assertTrue(os.get_blocking(host.fileno()))
 
     def test_panel_interval(self) -> None:
@@ -736,8 +755,38 @@ class ClientTests(unittest.TestCase):
             client, "_query", return_value="200 201 1 unavailable ? ? ? ?"
         ):
             self.assertTrue(client.panel(7)["dsi_enabled"])
+        for reason in (
+            "boot",
+            "spawn",
+            "io",
+            "exit124",
+            "query",
+            "size",
+            "export",
+            "duplicate",
+            "identity",
+            "message",
+            "stamp",
+            "boottime",
+            "order",
+            "clock",
+        ):
+            bounds = "? ?" if reason == "clock" else "200 201"
+            with patch.object(
+                client,
+                "_query",
+                return_value=f"{bounds} 1 unavailable ? ? ? ? {reason}",
+            ):
+                sample = client.panel(7)
+                self.assertEqual(sample["journal"], "unavailable")
+                self.assertEqual(sample.get("journal_reason"), reason)
+                self.assertTrue(sample["dsi_enabled"])
         for bad in (
             "?",
+            data + " message",
+            "200 201 1 unavailable ? ? ? ? private",
+            "200 201 1 unavailable ? ? ? ? clock",
+            "? ? 1 unavailable ? ? ? ? query",
             data + " x",
             data.replace("tail", "empty"),
             data.replace("read", "short"),

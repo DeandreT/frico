@@ -3,6 +3,7 @@
 
 import argparse
 from collections.abc import Callable
+from contextlib import ExitStack
 import gzip
 import hashlib
 import hmac
@@ -498,25 +499,41 @@ def _deliver(
     state_spec_sha256: str | None,
     before_write: Callable[[], None] | None = None,
 ) -> None:
-    with acm.open("r+b", buffering=0) as port:
+    cleanup = ExitStack()
+    try:
+        port = cleanup.enter_context(acm.open("r+b", buffering=0))
         fd = port.fileno()
         old = termios.tcgetattr(fd)
+        cleanup.callback(termios.tcsetattr, fd, termios.TCSANOW, old)
+        tty.setraw(fd)
+        os.set_blocking(fd, False)
+        feed(
+            fd,
+            path,
+            raw,
+            key,
+            boot,
+            restore=restore,
+            state_spec_sha256=state_spec_sha256,
+            before_write=before_write,
+        )
+    except BaseException as primary:
         try:
-            tty.setraw(fd)
-            os.set_blocking(fd, False)
-            feed(
-                fd,
-                path,
-                raw,
-                key,
-                boot,
-                restore=restore,
-                state_spec_sha256=state_spec_sha256,
-                before_write=before_write,
-            )
-        finally:
-            termios.tcsetattr(fd, termios.TCSANOW, old)
-    print("Verified on target:", "boot" if boot else "userdata", sha(raw).hex())
+            cleanup.close()
+        except (termios.error, OSError) as error:
+            primary.add_note(f"Terminal cleanup also failed: {error}")
+        raise
+
+    # feed returns only after validating the receipt and sending the ACK.
+    role = "boot" if boot else "userdata"
+    try:
+        cleanup.close()
+    except (termios.error, OSError) as error:
+        raise OSError(
+            f"Terminal cleanup failed after verified readback and ACK: {role} "
+            f"{sha(raw).hex()}; do not retry automatically"
+        ) from error
+    print("Verified on target:", role, sha(raw).hex())
 
 
 if __name__ == "__main__":
