@@ -5,8 +5,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 import select
+import signal
 import termios
 from threading import Event
 import time
@@ -78,11 +80,187 @@ class InstalledTrialTests(InstalledTrialFixture):
                 ["--capture-ufs", "unused"],
                 ["--wait"],
                 ["--wait-root", "7201"],
+                ["--extra-minutes", "0"],
+                ["--extra-minutes", "61"],
+                ["--extra-minutes", "25", "--login-samples", "12"],
+                ["--extra-minutes", "25", "--persistence"],
             ):
                 with self.subTest(extra=extra), self.assertRaises(SystemExit) as error:
                     transfer.main(["1-3", "--installed-trial", *extra])
                 self.assertEqual(error.exception.code, 2)
             attach.assert_not_called()
+            with self.assertRaises(SystemExit):
+                transfer.main(["1-3", "stream", "pin", "--extra-minutes", "25"])
+
+    def test_setup_duration(self) -> None:
+        self.setup_schedule("elapsed")
+
+    def test_setup_signal_and_incomplete_return(self) -> None:
+        self.setup_schedule("early")
+
+    def test_setup_bad_status_stops(self) -> None:
+        self.setup_schedule("invalid")
+
+    def test_setup_replacement_stops(self) -> None:
+        self.setup_schedule("replacement")
+
+    def test_setup_late_status_at_expiry_stops(self) -> None:
+        self.setup_schedule("late-expiry")
+
+    def test_setup_late_status_after_signal_stops(self) -> None:
+        self.setup_schedule("late-signal")
+
+    def test_setup_missed_checks_do_not_accumulate(self) -> None:
+        now = 0.0
+        checks = []
+
+        def pause(seconds: float) -> None:
+            nonlocal now
+            now += seconds if now else 73
+
+        def status(fd: int, timeout: int) -> str:
+            self.assertEqual((fd, timeout), (7, 5))
+            checks.append(now)
+            return "running"
+
+        with (
+            patch.object(transfer, "time") as clock,
+            patch.object(transfer.client, "status_once", status),
+        ):
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = pause
+            transfer._setup_window(7, 2, lambda: None, lambda: False)
+        self.assertEqual(checks, [0, 73, 90, 120])
+
+    def setup_schedule(self, case: str) -> None:
+        now = 0.0
+        prior = signal.getsignal(signal.SIGUSR1)
+        count = 11 if case == "elapsed" else 2
+        start = (count - 1) * 30
+        end = start + (1500 if case in ("elapsed", "late-expiry") else 7)
+
+        def pause(seconds: float) -> None:
+            nonlocal now
+            if seconds <= 0.05:
+                time.sleep(seconds)
+                return
+            now += seconds
+            if case in ("early", "late-signal") and now == end:
+                signal.raise_signal(signal.SIGUSR1)
+
+        def answer(kind: bytes, body: bytes) -> bytes:
+            token = self.token(kind)
+            self.reply(b"FRICO_" + kind + b"_V1 " + token + b" " + body)
+            return token
+
+        def peer(status: bytes) -> None:
+            nonlocal now
+            self.status(status)
+            check = status
+            for i in range(count):
+                final = i == count - 1
+                if final:
+                    for due in [*range(start, end, 30), end]:
+                        check = self.token(b"STATUS")
+                        self.assertEqual(now, due)
+                        if case.startswith("late-") and due == end:
+                            now += 6 if case == "late-signal" else 5
+                            self.status(check)
+                            return
+                        if case == "invalid":
+                            self.reply(
+                                b"FRICO_OS_V1 " + check + b" pid1=systemd state=offline"
+                            )
+                            return
+                        if case == "replacement":
+                            (self.device / "devnum").write_text("18\n")
+                            self.status(check)
+                            return
+                        self.status(check)
+                self.login_samples([], 1)
+                self.assertEqual(now, end if final else 30 * i)
+                answer(
+                    b"DISPLAY",
+                    b"unknown/unknown/unknown/? " * 4
+                    + b"????????? ? ? 123 456 77 2 "
+                    + b"?/?/?/?/? " * 3
+                    + b"boot-tail "
+                    + b"?" * 38
+                    + b" ? ? ? ? ? ? ?/?/? ?/?/?",
+                )
+                for slot in range(1 if final else 6):
+                    answer(
+                        b"STARTUP", b"???? ? ? ? ? ? ? ? 100 ??? ? ? ? ? ? ? ? ? ? 0 0"
+                    )
+                    if not slot:
+                        stamp = int(now * 1000) + 100
+                        answer(
+                            b"TRACKING2",
+                            f"{max(0, i * 30000 - 29900)} {stamp} ok/0 ok/0".encode(),
+                        )
+                    us = int(now * 1_000_000) + 100
+                    answer(
+                        b"PSI2",
+                        f"{us} {us + 30} 1 8 3 7 0 / {us + 40} {us + 50} 0 0 1 2 {us} 5 0 0 0 0".encode(),
+                    )
+            answer(b"HANDS", b"unavailable" if case == "early" else b"unknown unknown")
+            last = answer(b"PRESENT", b"missing missing")
+            challenge = self.token(b"STATUS_BOOTLOADER")
+            self.assertNotIn(challenge, (status, last, check))
+            self.reply(
+                b"FRICO_OS_BOOTLOADER_V1 " + challenge + b" pid1=systemd state=running"
+            )
+            command = b"FRICO_OS_REBOOT_BOOTLOADER " + challenge + b"\n"
+            self.assertEqual(self.read(len(command)), command)
+            self.link.unlink()
+
+        with patch.object(transfer, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = pause
+            result = self.attach(
+                peer,
+                "--extra-minutes",
+                "25",
+                "--login-samples",
+                str(count),
+                "--display",
+                "--startup",
+                "--tracking",
+                "--tracking2",
+                "--psi",
+                "--interface-progress",
+                "--hands",
+                "--present-summary",
+                "--return-on-unavailable",
+                "--reboot-bootloader",
+            )
+        self.assertEqual(signal.getsignal(signal.SIGUSR1), prior)
+        out = self.output.getvalue()
+        self.assertEqual(result, int(case != "elapsed"), self.errors.getvalue())
+        if case.startswith("late-"):
+            self.assertIn(
+                "installed status exceeded its deadline", self.errors.getvalue()
+            )
+            self.assertNotIn("login 2 ", out)
+        if case in ("invalid", "replacement", "late-expiry", "late-signal"):
+            self.assertIn("installed setup window:", self.errors.getvalue())
+            self.assertNotIn("root USB detached", out)
+            self.assertNotIn("present-summary", out)
+            return
+        self.assertIn(f"setup-window {case} seconds={end - start}.0", out)
+        self.assertIn("root USB detached", out)
+        self.assertIn("present-summary", out)
+        if case == "early":
+            self.assertIn("Incomplete observations: hands", self.errors.getvalue())
+        rows = out.splitlines()
+        self.assertEqual(sum(s.startswith("login ") for s in rows), count)
+        for name in ("psi", "interface"):
+            (line,) = [s for s in rows if s.startswith(f"{name} {count}.0 ")]
+            self.assertEqual(json.loads(line.split(" ", 2)[2])["interval"], "baseline")
+        (line,) = [s for s in rows if s.startswith(f"tracking {count} ")]
+        tracking = json.loads(line.split(" ", 2)[2])
+        self.assertTrue(tracking["gap"] and tracking["baseline"])
+        self.assertIsNone(tracking["previous_sample"])
 
     def test_stale_root_and_decoy_rejected(self) -> None:
         with patch.object(root_acm, "open_root") as opened:
