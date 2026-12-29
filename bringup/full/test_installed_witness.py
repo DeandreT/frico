@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 from contextlib import redirect_stdout
 from dataclasses import replace
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,69 @@ Journal start: 0
 
 
 class InstalledWitness(unittest.TestCase):
+    def test_console_milestones(self) -> None:
+        ticks = iter(range(10))
+        console = witness.Console(lambda: float(next(ticks)))
+        stream = BytesIO(
+            b"phoenix-root: exec systemd\r\n"
+            b"phoenix-root: exec systemd\n"
+            b"systemd[1]: Failed to start steamos-create-homedir.service - PRIVATE\n"
+            b"[FAILED] Failed to mount home.mount.\n"
+            b"phoenix-root: stopped: PRIVATE\n"
+            b"PRIVATE phoenix-root: exec systemd\n"
+        )
+        console.read(stream, lambda _: None)
+        self.assertEqual(
+            console.first,
+            {
+                "exec-attempt": 0,
+                "steamos-create-homedir.service-failed": 2,
+                "home.mount-failed": 3,
+                "init-stopped": 4,
+                "uncertain": 6,
+            },
+        )
+        self.assertEqual((console.last_line, console.end, console.ended), (5, "eof", 7))
+        with redirect_stdout(StringIO()) as output:
+            console.report()
+        self.assertNotIn("PRIVATE", output.getvalue())
+
+    def test_console_boundaries(self) -> None:
+        class Broken(BytesIO):
+            def readline(self, size: int = -1) -> bytes:
+                raise OSError("PRIVATE")
+
+        for stream, end in (
+            (BytesIO(), "eof"),
+            (Broken(), "read-error"),
+            (BytesIO(b"phoenix-root: exec systemd"), "partial"),
+        ):
+            console = witness.Console(lambda: 1.0)
+            console.read(stream, lambda _: None)
+            self.assertEqual(
+                (console.end, console.ended, console.last_line), (end, 1, None)
+            )
+            self.assertFalse(console.first)
+
+        def consume(line: bytes) -> None:
+            if line == b"bad\n":
+                raise ValueError("PRIVATE")
+            if not release.reference_fragment(line):
+                seen.append(release.marker(line, IDENTITY))
+
+        seen: list[str | None] = []
+        console = witness.Console(lambda: 2.0)
+        console.read(
+            BytesIO(
+                b"x" * 4097 + b"FRICO_STATE_BINDS\nbad\n"
+                b"mixed FRICO_STATE_WRITTEN\nFRICO_STATE_LOOP\r\nFRICO_STATE_BINDS"
+            ),
+            consume,
+        )
+        self.assertEqual(seen, ["loop"])
+        self.assertEqual(console.first, {"oversize": 2, "handler-error": 2})
+        self.assertEqual(console.end, "partial")
+
     def test_original_journal_is_independent(self) -> None:
         sb = bytearray(1024)
         struct.pack_into("<I", sb, 224, 8)

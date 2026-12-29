@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import threading
+import time
 from typing import Any
 from uuid import UUID
 
@@ -98,6 +99,15 @@ def marker(line: bytes, identity: UUID) -> str | None:
     if witness.unmount_started(line, DEVICE, identity):
         return "state-unmount-start"
     return next((tag for text, tag in MARKS.items() if text in line), None)
+
+
+def reference_fragment(line: bytes) -> bool:
+    row = line.removesuffix(b"\n").removesuffix(b"\r")
+    return any(
+        text in row and text != row
+        for text in MARKS
+        if text.startswith(b"FRICO_STATE_")
+    )
 
 
 def reference_errors(marks: list[str]) -> list[str]:
@@ -218,20 +228,25 @@ def boot(identity: UUID) -> list[str]:
             marks.append("reserve")
             vm.kill()
 
-        def console() -> None:
+        start = time.monotonic()
+        console = witness.Console(lambda: round(time.monotonic() - start, 6))
+
+        def consume(line: bytes) -> None:
             nonlocal ready
-            assert vm.stdout is not None
-            for line in vm.stdout:
-                tag = marker(line, identity)
-                if tag:
-                    marks.append(tag)
-                    if tag == "tree" and ready is None:
-                        ready = witness.observe(vm.pid, argv, cpus, image)
-                        print("ready", ready, flush=True)
-                    print(tag, flush=True)
+            tag = marker(line, identity)
+            if reference_fragment(line):
+                console.uncertain()
+                if tag in ("binds", "loop", "written"):
+                    return
+            if tag:
+                marks.append(tag)
+                if tag == "tree" and ready is None:
+                    ready = witness.observe(vm.pid, argv, cpus, image)
+                    print("ready", ready, flush=True)
+                print(tag, flush=True)
 
         timer = threading.Timer(7500, expire)
-        reader = threading.Thread(target=console)
+        reader = threading.Thread(target=console.read, args=(vm.stdout, consume))
         timer.start()
         reader.start()
         profile = False
@@ -246,6 +261,7 @@ def boot(identity: UUID) -> list[str]:
             status = vm.wait()
             timer.cancel()
             reader.join()
+            console.report()
     errors = witness.boundary_errors(first, ready)
     print("launch", errors, flush=True)
     if not profile:
