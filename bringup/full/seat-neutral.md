@@ -7,6 +7,14 @@ bracketed seat ownership, factory marker, exact arguments and binaries,
 direct helper, fresh FirstPaint and shared pair. Complete the 90-second
 window, named pixmap and Gamescope comparison before starting H4.
 
+Keep the first window's verdict separate from any later diagnostics.
+Record only display, XID, geometry, event and request metadata. A lost
+binding, structural notification or X error invalidates the original
+trial. Within the same readiness deadline, a unique attributable successor
+can start a diagnostic interval at zero. Keep earlier frame history for
+stale-composition checks. Even a complete diagnostic interval cannot
+authorize H4. Stop on ambiguous ownership or unclassified errors.
+
 Keep the guest graphics and startup limits in `99-seat.conf`. Put only
 the [Steam software override](virtual-seat.md#observe) in
 `steam.service.d/zz-seat-client.conf`. Before boot, check the genuine
