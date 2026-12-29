@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 import zlib
@@ -19,20 +20,20 @@ import zlib
 import seat_capture as capture
 
 
-def word(value):
+def word(value: int) -> bytes:
     return struct.pack("=I", value)
 
 
-def string(value):
+def string(value: str | Path) -> bytes:
     raw = os.fsencode(value) + b"\0"
     return word(len(raw)) + raw + bytes(-len(raw) % 4)
 
 
-def message(obj, op, payload):
+def message(obj: int, op: int, payload: bytes) -> bytes:
     return word(obj) + word(((8 + len(payload)) << 16) | op) + payload
 
 
-def chunk(name, data):
+def chunk(name: bytes, data: bytes) -> bytes:
     return (
         struct.pack(">I", len(data))
         + name
@@ -77,7 +78,7 @@ else:
 
 
 class Wire(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = root / "frames"
         self.runtime.mkdir()
@@ -88,14 +89,17 @@ class Wire(unittest.TestCase):
         self.pool = self.enterContext(ThreadPoolExecutor(max_workers=1))
         self.enterContext(
             patch.dict(
-                os.environ, XDG_RUNTIME_DIR=str(root), GAMESCOPE_WAYLAND_DISPLAY="wayland"
+                os.environ,
+                XDG_RUNTIME_DIR=str(root),
+                GAMESCOPE_WAYLAND_DISPLAY="wayland",
             )
         )
         os.environ.pop("WAYLAND_SOCKET", None)
         self.paths = []
+        self.synced = Event()
         self.writer = None
 
-    def serve(self, case):
+    def serve(self, case: str) -> None:
         private = case == "legacy"
         name = "gamescope_private" if private else "gamescope_control"
         version = 1 if private else 2 if case == "old" else 6
@@ -103,7 +107,7 @@ class Wire(unittest.TestCase):
         registry = control = None
         requests = 0
         with self.server.accept()[0] as conn, conn.makefile("rb") as stream:
-            conn.settimeout(5)
+            conn.settimeout(50 if case == "backstop" else 5)
             while header := stream.read(8):
                 obj, op, size = struct.unpack("=IHH", header)
                 self.assertTrue(8 <= size <= 4096)
@@ -116,9 +120,18 @@ class Wire(unittest.TestCase):
                         conn.sendall(message(registry, 0, offer))
                 elif (obj, op) == (1, 0):  # wl_display.sync
                     (callback,) = struct.unpack("=I", payload)
-                    if case == "stall":
+                    if case == "stall" or (requests and case == "unsynced"):
                         continue
                     conn.sendall(message(callback, 0, word(1)) + message(1, 1, payload))
+                    if requests and case in ("after", "callback", "stop-race"):
+                        self.assertTrue(self.synced.wait(3))
+                        try:
+                            conn.sendall(message(control, 2, string(self.paths[-1])))
+                        except (BrokenPipeError, ConnectionResetError):
+                            if case != "stop-race":
+                                raise
+                        if case == "stop-race":
+                            break
                 elif (obj, op) == (registry, 0):
                     self.assertEqual(payload[:-4], word(9) + string(name) + word(bound))
                     (control,) = struct.unpack("=I", payload[-4:])
@@ -146,27 +159,39 @@ class Wire(unittest.TestCase):
                     self.assertEqual((info.st_nlink, info.st_size), (0, 0))
                     self.assertNotIn(path, self.paths)
                     self.paths.append(path)
+                    if case in (
+                        "unsynced",
+                        "no-write",
+                        "callback",
+                        "backstop",
+                        "stop-race",
+                    ):
+                        continue
                     if case == "disconnect":
                         break
                     if case in ("late", "active"):
                         self.writer = subprocess.Popen(
                             [sys.executable, "-c", LATE, path, case],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                            stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE,
+                            text=True,
                         )
-                        self.assertTrue(select.select([self.writer.stdout], [], [], 3)[0])
+                        self.assertTrue(
+                            select.select([self.writer.stdout], [], [], 3)[0]
+                        )
                         self.assertEqual(self.writer.stdout.readline(), "ready\n")
                         continue
                     with path.open("wb") as writer:
                         if case != "empty":
                             writer.write(PNG[:-1] if case == "partial" else PNG)
-                    if case != "silent":
+                    if case not in ("silent", "after"):
                         conn.sendall(message(control, 2, string("/other.png")))
                         if case != "wrong":
                             conn.sendall(message(control, 2, string(path)))
         self.assertEqual(requests, int(case not in ("missing", "old", "stall")))
 
     @unittest.skipUnless(os.getenv("SEAT_CAPTURE_CLIENT"), "supply built client")
-    def test_abandoned_writer(self):
+    def test_abandoned_writer(self) -> None:
         client = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
         for case, count in (("late", 0), ("active", 7)):
             with self.subTest(case=case), patch.object(capture, "CLIENT", client):
@@ -197,12 +222,20 @@ class Wire(unittest.TestCase):
                         self.writer.communicate(timeout=3)
 
     @unittest.skipUnless(os.getenv("SEAT_CAPTURE_CLIENT"), "supply built client")
-    def test_typed(self):
+    def test_typed(self) -> None:
         client = shlex.split(os.environ["SEAT_CAPTURE_CLIENT"])
         with patch.object(capture, "CLIENT", client):
             cases = (
-                "ok", "ok", "missing", "old", "partial", "empty",
-                "disconnect", "wrong", "silent", "stall",
+                "ok",
+                "ok",
+                "missing",
+                "old",
+                "partial",
+                "empty",
+                "disconnect",
+                "wrong",
+                "silent",
+                "stall",
             )
             for case in cases:
                 with self.subTest(case=case):
@@ -210,14 +243,19 @@ class Wire(unittest.TestCase):
                     try:
                         if case == "ok":
                             reports = []
-                            data = capture.capture(self.runtime, 3, report=reports.append)
+                            data = capture.capture(
+                                self.runtime, 3, report=reports.append
+                            )
                             self.assertEqual(data, PNG)
                             (info,) = reports
                             self.assertEqual(info["outcome"], "ok")
                             self.assertEqual(info["returncode"], 0)
                             self.assertFalse(info["forced"])
                             self.assertEqual(info["bytes"], len(PNG))
-                            times = [info[k] for k in ("request", "completion", "exit", "cleanup")]
+                            times = [
+                                info[k]
+                                for k in ("request", "completion", "exit", "cleanup")
+                            ]
                             self.assertEqual(times, sorted(times))
                         elif case in ("wrong", "silent", "stall"):
                             with self.assertRaises(TimeoutError):
@@ -242,7 +280,7 @@ class Wire(unittest.TestCase):
             self.assertEqual(list(self.runtime.iterdir()), [])
 
     @unittest.skipUnless(os.getenv("SEAT_LEGACY_CTL"), "optional pinned CLI comparison")
-    def test_legacy(self):
+    def test_legacy(self) -> None:
         worker = self.pool.submit(self.serve, "legacy")
         legacy = shlex.split(os.environ["SEAT_LEGACY_CTL"])
         subprocess.run(
@@ -250,12 +288,12 @@ class Wire(unittest.TestCase):
         )
         worker.result(timeout=6)
 
-    def test_framing(self):
+    def test_framing(self) -> None:
         for data in (b"", PNG[:-1], PNG + PNG, PNG[:20] + b"x" + PNG[21:]):
             with self.assertRaises(RuntimeError):
                 capture.validate(data)
 
-    def test_limit(self):
+    def test_limit(self) -> None:
         writer = [sys.executable, "-c", f"import os; os.write(0, {PNG!r})"]
         with (
             patch.object(capture, "CLIENT", writer),
