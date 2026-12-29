@@ -3,6 +3,11 @@
 set -euo pipefail
 umask 077
 ulimit -c 0
+case "$#:${4-}" in
+    3:|4:--candidate|4:freshness) args=() ;;
+    4:--conditional-bound) args=("$4") ;;
+    *) exit 2 ;;
+esac
 here=$(dirname "$(realpath "$0")")
 packages=$(realpath "${1:?packages checkout}")
 xrt=$(realpath "${2:?Monado src/xrt}")
@@ -11,11 +16,15 @@ work=$(mktemp -d "${TMPDIR:?private scratch}/aim.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 git -C "$packages" archive a78867170d00cbc4cfc6854eb6968813da10eaf3:phoenix/pico4-monado |
-    tar -x --wildcards 'pico4_ctrack*' pico4_blemcu.h pico4_tcam.h pico4_tcam.c
-cc -std=c11 -O2 -c pico4_tcam.c
+    tar -x --wildcards 'pico4_ctrack*' pico4_blemcu.h pico4_blemcu.c pico4_tcam.h pico4_tcam.c
+fixture=ctrack_aim.cpp
+if [[ ${4:-} == freshness ]]; then
+    fixture=ctrack_freshness.cpp
+    cc -std=c11 -O2 -c pico4_blemcu.c
+else
 # Observe the two effective prediction horizons just before smoothing. The
 # archive is private to this invocation. No values flow back into the filter.
-python3 -IB - <<'PY'
+    python3 -IB - <<'PY'
 from pathlib import Path
 p = Path("pico4_ctrack_imu.cpp")
 src = p.read_text()
@@ -41,20 +50,20 @@ insert("finish_output(pose, s, zero_acc, zero_ang_acc);",
        "::timing::observe(hand_, s.t, still3dof_, tracked_, out_);")
 p.write_text(src)
 PY
+fi
+cc -std=c11 -O2 -c pico4_tcam.c
 flags=(-std=c++17 -O2 -ffp-contract=off -pthread -ffunction-sections -fdata-sections
        -isystem /usr/include/eigen3 -isystem "$xrt/include" -isystem "$xrt/auxiliary" -I.)
 if [[ ${4-} == --candidate ]]; then
     python3 -IB "$here/ctrack_candidate.py"
     flags+=(-DCTRACK_CANDIDATE)
-elif (( $# != 3 )); then
-    exit 2
 fi
 for part in model solve init blob imu engine calib runner; do
     observe=()
-    if [[ $part == imu ]]; then
+    if [[ $part == imu && $fixture == ctrack_aim.cpp ]]; then
         observe=(-include "$here/ctrack_timing.hpp")
     fi
     c++ "${flags[@]}" "${observe[@]}" -c "pico4_ctrack_$part.cpp"
 done
-c++ "${flags[@]}" -Wall -Wextra -Werror "$here/ctrack_aim.cpp" ./*.o -Wl,--gc-sections -lcjson -o aim
-./aim "$models"
+c++ "${flags[@]}" -Wall -Wextra -Werror "$here/$fixture" ./*.o -Wl,--gc-sections -lcjson -o aim
+./aim "$models" "${args[@]}"
