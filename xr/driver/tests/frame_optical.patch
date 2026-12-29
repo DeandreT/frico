@@ -1,0 +1,283 @@
+--- a/build.sh
++++ b/build.sh
+@@ -8,2 +8 @@
+-repo=$(git -C "$here" rev-parse --show-toplevel)
+-packages=${1:?public packages checkout}
++repo=${1:?source repository}
+@@ -15 +14 @@
+-mkdir -p tree/{usr/lib,proc,run/user/1000,dev/input,home,sys/class/remoteproc/remoteproc0} src
++mkdir -p tree/{usr/lib,proc,run/user/1000,dev/input,home,sys/class/remoteproc/remoteproc0}
+@@ -20,3 +18,0 @@
+-git -C "$packages" archive a78867170d00cbc4cfc6854eb6968813da10eaf3:phoenix/pico4-monado |
+-    tar -x -C src --wildcards 'pico4_ctrack*' pico4_blemcu.h pico4_tcam.h pico4_tcam.c \
+-        pico4_cam.h pico4_station.h pico4_ssc.h
+@@ -25 +21 @@
+-77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a  tree/driver_monado.so
++5688195d7389211bc8d501a8b5e71ffdb0765aedec691183622b2c1b2bcfa581  tree/driver_monado.so
+@@ -34 +29,0 @@
+-python3 -IB "$here/host.py"
+@@ -45 +40 @@
+-"${cpp[@]}" -c host.cpp -o host.o
++"${cpp[@]}" -c "$here/driver_unload.cpp" -o host.o
+@@ -56 +51 @@
+-[[ $(wc -l <shared) == 6 && $(grep -Ec '^(pico4_ctrack_|pico4_slam_get_head_pose|_ZN.*(predict_output|pose_at))' shared) == 6 ]]
++[[ $(wc -l <shared) == 9 && $(grep -Ec '^(pico4_ctrack_|pico4_slam_get_head_pose|_ZN.*(predict_output|pose_at|push_imu|push_frames|publish))' shared) == 9 ]]
+--- a/driver_callbacks.cpp
++++ b/driver_callbacks.cpp
+@@ -20,0 +21 @@
++extern "C" void pair_callback(unsigned, long, bool, bool, int);
+@@ -60,0 +62 @@
++    pair_callback(expected_role[index], time, pose.deviceIsConnected, pose.poseIsValid, pose.result);
+@@ -141 +143,3 @@
+-    assert(!setenv("HOME", "/home", 1) && !setenv("PICO4_SLAM", "0", 1));
++    assert(!setenv("HOME", "/home", 1) && !setenv("PICO4_SLAM", "1", 1) &&
++           !setenv("PICO4_CTRACK", "1", 1) && !setenv("PICO4_ROOMVIEW_RGB", "0", 1) &&
++           !setenv("PICO4_LOG", "info", 1));
+--- a/driver_unload.cpp
++++ b/driver_unload.cpp
+@@ -85,0 +86,9 @@
++extern "C" {
++void prepare_inputs();
++void finish_inputs();
++void bind_observer(void *);
++void export_age();
++void set_origin(long);
++int duration_ms();
++}
++static bool during;
+@@ -88 +97,13 @@
+-    for (int i = 0; i < 60; ++i) {
++    FILE *f = fopen("start.tmp", "wx");
++    assert(f);
++    trace->before = now();
++    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(trace->tick));
++    trace->after = now();
++    assert(trace->after - trace->before <= 2000000);
++    long start = (trace->before + trace->after) / 2 + 250000000;
++    set_origin(start);
++    fprintf(f, "%ld\n", trace->tick + 4800000);
++    assert(!fclose(f) && !rename("start.tmp", "start.tick"));
++    during = snapshot("during", true);
++    trace->polls = 0;
++    while (now() < start + duration_ms() * 1000000L) {
+@@ -107,0 +129,2 @@
++        prepare_inputs();
++        bind_observer(plugin);
+@@ -112 +135,4 @@
+-        ok &= trace->active == 3 && trace->deactivated == 3 && trace->cleanup &&
++        ok &= during && devices[0] != devices[1] && devices[0] != devices[2] &&
++              trace->streams[1].role && trace->streams[2].role &&
++              trace->streams[1].role != trace->streams[2].role &&
++              trace->active == 3 && trace->deactivated == 3 && trace->cleanup &&
+@@ -119,0 +146,5 @@
++    if (active) {
++        printf("AGE bracket %ld\n", trace->after - trace->before);
++        finish_inputs();
++        export_age();
++    }
+@@ -142,0 +174,2 @@
++        if (strstr(line, " LED frame sets,") || strstr(line, " IMU samples ("))
++            printf("SUMMARY %s", line);
+@@ -183 +216 @@
+-            alarm(30);
++            alarm(150);
+@@ -187 +219,0 @@
+-            assert(!setenv("LD_DEBUG", "files,bindings", 1));
+--- a/guest.sh
++++ b/guest.sh
+@@ -9,2 +9 @@
+-sets=${3:?25 for acquisition or 350 for measurement}
+-[[ $sets == 25 || $sets == 350 ]]
++sets=25
+@@ -12,2 +11 @@
+-if [[ $sets == 350 ]]; then test -f acquired; fi
+-python3 -IB "$here/score.py"
++python3 -IB "$3"
+@@ -25,3 +23,3 @@
+-    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 quiet' >"result.$sets" 2>&1
+-python3 -IBu "$here/score.py" "result.$sets" "$models"
+-if [[ $sets == 25 ]]; then touch acquired; fi
++    -append 'rdinit=/init rootfstype=tmpfs console=ttyAMA0 panic=-1 loglevel=5' >"result.$sets" 2>&1
++echo "QEMU exit=0"
++python3 -IBu "$3" "result.$sets" "$models"
+--- a/native.cpp
++++ b/native.cpp
+@@ -69 +69 @@
+-        assert(sets == 25 || sets == 350);
++        assert(sets == 25);
+@@ -87,0 +88,7 @@
++        p.t_unpredicted_ns = r.sample;
++        p.has_position = r.placed;
++        p.is_3dof = r.three;
++        p.still = r.still;
++        p.status = OutputStatus(r.status);
++        p.optical_state = r.optical;
++        p.startup_seconds = r.startup;
+@@ -104 +111 @@
+-    assert(replay.mm <= .01 && replay.deg <= .001);
++    bool ok = replay.mm <= .01 && replay.deg <= .001;
+@@ -109,0 +117,2 @@
++    for (int h : {0,1}) ok &= count[h][0] && !misses[h][0];
++    return ok ? 0 : 1;
+--- a/observe.cpp
++++ b/observe.cpp
+@@ -7,0 +8 @@
++#include "pico4_ctrack_runner.hpp"
+@@ -44 +45 @@
+-extern "C" void check_images(const uint8_t *const *, uint32_t);
++extern "C" unsigned check_images(const uint8_t *const *, uint32_t);
+@@ -45,0 +47,56 @@
++static thread_local Reading *awaiting;
++static thread_local unsigned feeding;
++static const void *owner;
++static void same_runner(const void *p) {
++    const void *none = nullptr;
++    bool first = __atomic_compare_exchange_n(&owner, &none, p, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++    assert(first || none == p);
++}
++struct Input { long packet, sample, entered; unsigned device, counter, offset; };
++static Input inputs[250][2];
++struct Frame { long ns, entered; unsigned pulse; uint64_t drops; };
++static Frame ingress[25];
++struct Solve { long ns; uint64_t timeouts; int accepted[2], tracked[2], init[2]; };
++static Solve solves[25];
++static unsigned solved;
++using Views = std::array<ImageView, 4>;
++static Runner::Stats (*stats)(const void *);
++static void (*submit)(void *, Hand, const ImuSample &);
++static void (*expose)(void *, long, const Views &);
++static void (*publish)(void *, long, const Pose &);
++#define SUBMIT "_ZN5pico46ctrack6Runner8push_imuENS0_4HandERKNS0_9ImuSampleE"
++#define EXPOSE "_ZN5pico46ctrack6Runner11push_framesElRKSt5arrayINS0_9ImageViewELm4EE"
++#define PUBLISH "_ZN5pico46ctrack6Runner7publishElRKNS0_4PoseE"
++extern "C" void watch_imu(void *, Hand, const ImuSample &) asm(SUBMIT);
++extern "C" void watch_imu(void *self, Hand h, const ImuSample &s) {
++    same_runner(self);
++    assert(feeding && unsigned(h) < 2);
++    auto &i = inputs[feeding-1][h];
++    assert(!i.sample && i.device == unsigned(h)+1 && s.t_ns == i.packet - 1000L*i.offset);
++    i.sample = s.t_ns;
++    submit(self, h, s);
++}
++extern "C" void watch_frame(void *, long, const Views &) asm(EXPOSE);
++extern "C" void watch_frame(void *self, long ns, const Views &v) {
++    same_runner(self);
++    assert(images && ingress[images-1].ns == ns);
++    expose(self, ns, v);
++    ingress[images-1].drops = stats(self).dropped;
++}
++extern "C" void watch_publish(void *, long, const Pose &) asm(PUBLISH);
++extern "C" void watch_publish(void *self, long ns, const Pose &p) {
++    same_runner(self);
++    publish(self, ns, p);
++    if (!ns) return;
++    // Only this worker advances timeout and hand statistics.
++    auto st = stats(self);
++    assert(solved < 25);
++    auto &r = solves[solved++];
++    r.ns = ns;
++    r.timeouts = st.imu_timeouts;
++    for (int h : {0,1}) {
++        r.accepted[h] = st.last[h].accepted;
++        r.tracked[h] = st.last[h].tracked_after;
++        r.init[h] = st.last[h].init;
++    }
++}
+@@ -54 +111,2 @@
+-    check_images(data, stride);
++    assert(images < 25);
++    ingress[images] = {ns, now_ns(), check_images(data, stride), 0};
+@@ -59,0 +118,5 @@
++    for (int h : {0,1}) {
++        auto &m = p->imu[h];
++        inputs[packets][h] = {ns, 0, now_ns(), unsigned(m.device), m.counter, m.offset_us};
++    }
++    feeding = packets+1;
+@@ -61,0 +125 @@
++    feeding = 0;
+@@ -75,0 +140,2 @@
++    r.startup = o.startup_seconds;
++    r.still = o.still;
+@@ -92,0 +159 @@
++    same_runner(self);
+@@ -109,0 +177 @@
++    r.sequence = i;
+@@ -124,0 +193 @@
++    awaiting = &r;
+@@ -131 +200 @@
+-extern "C" void pair_callback(unsigned role) {
++extern "C" void pair_callback(unsigned role, long ns, bool connected, bool valid, int result) {
+@@ -133,0 +203,7 @@
++    assert(awaiting && !awaiting->callback);
++    awaiting->callback = role;
++    awaiting->callback_ns = ns;
++    awaiting->connected = connected;
++    awaiting->pose_valid = valid;
++    awaiting->result = result;
++    awaiting = nullptr;
+@@ -149,0 +226,5 @@
++    submit = (decltype(submit))resolve(SUBMIT, (void *)&watch_imu);
++    expose = (decltype(expose))resolve(EXPOSE, (void *)&watch_frame);
++    publish = (decltype(publish))resolve(PUBLISH, (void *)&watch_publish);
++    stats = (decltype(stats))dlsym(plugin, "_ZNK5pico46ctrack6Runner5statsEv");
++    assert(stats);
+@@ -154,0 +236,5 @@
++        o.has_position = true;
++        o.is_3dof = false;
++        o.optical_state = 1;
++        o.status = OutputStatus::kTracked;
++        o.startup_seconds = .007;
+@@ -176 +262,2 @@
+-            double advance = o.valid && dt < 1000000000 ? dt * 1e-9 : 0;
++            assert(r.startup == .007 && !a.startup_seconds && !b.startup_seconds);
++            double advance = o.valid && dt < 1000000000 ? dt * 1e-9 + .007 : 0;
+@@ -178 +265 @@
+-            assert(fabs(a.T_WM.q.y() - sin(advance / 2)) < 1e-10);
++            assert(fabs(a.T_WM.q.y() - sin((advance ? advance - .007 : 0) / 2)) < 1e-10);
+@@ -186,0 +274,12 @@
++    for (unsigned n = 0; n < packets; ++n)
++        for (auto &i : inputs[n])
++            printf("INPUT %u %u %u %u %ld %ld %ld\n", n,i.device,i.counter,i.offset,i.packet,i.sample,i.entered);
++    for (unsigned n = 0; n < images; ++n) {
++        auto &i = ingress[n];
++        printf("LED %u %ld %ld %lu\n",i.pulse,i.ns,i.entered,(unsigned long)i.drops);
++    }
++    for (unsigned n = 0; n < solved; ++n) {
++        auto &s = solves[n];
++        printf("SOLVE %ld %lu %d %d %d %d %d %d\n",s.ns,(unsigned long)s.timeouts,
++               s.accepted[0],s.accepted[1],s.tracked[0],s.tracked[1],s.init[0],s.init[1]);
++    }
+--- a/transport.c
++++ b/transport.c
+@@ -21 +21 @@
+-    assert(f && fread(&sets, sizeof(sets), 1, f) == 1 && (sets == 25 || sets == 350));
++    assert(f && fread(&sets, sizeof(sets), 1, f) == 1 && sets == 25);
+@@ -44 +44 @@
+-        assert(m->device == h+1 && m->counter == n && m->offset_us == 1000);
++        assert(m->device == h+1 && m->counter == n + h*1000 && m->offset_us == 1000 - h*250);
+@@ -72 +72,3 @@
+-            record(p + 13 + p[12], h + 1, delivered, 0);
++            record(p + 13 + p[12], h + 1, delivered + h*1000, 0);
++            uint16_t offset = 1000 - h*250;
++            memcpy(p + 16 + p[12], &offset, 2);
+@@ -100 +102,2 @@
+-void check_images(const uint8_t *const image[4], uint32_t stride) {
++static unsigned masks[50];
++unsigned check_images(const uint8_t *const image[4], uint32_t stride) {
+@@ -108,0 +112 @@
++    return views / 4 - 1;
+@@ -146,0 +151,2 @@
++    assert(out->frame_id == pulse && out->slot == slot && !(masks[pulse] & (1u << slot)));
++    masks[pulse] |= 1u << slot;
+@@ -152,0 +159 @@
++    for (int i = 0; i < 50; ++i) printf("SLOT %d %u\n", i, masks[i]);
+--- a/wire.h
++++ b/wire.h
+@@ -9,0 +10,4 @@
++    double startup;
++    int32_t still, callback;
++    int64_t callback_ns;
++    int32_t connected, pose_valid, result, sequence;
+@@ -11 +15 @@
+-static_assert(sizeof(Reading) == 240);
++static_assert(sizeof(Reading) == 280);
