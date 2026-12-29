@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: MIT
+"""Build-only test fork of the Frame recipe. Never stage a board overlay."""
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from frico_xr_driver import reproduce_repaired_driver as recipe
+from frico_xr_driver.openvr_lifecycle import _driver_pin, _extract_elf_build_id_bytes
+
+HERE = Path(__file__).resolve().parent
+SOURCES = {
+    "hpp": "b8faee2d10cdfce984adf2a99a444578b0cabf4d7d984859ba8e7d60a21b4775",
+    "cpp": "83d2f04fbd4fc79d265fb215887f0e2f51b3aee8a7f02611af397514f18a9c7b",
+}
+
+
+def transition(pico: Path) -> None:
+    subprocess.run(
+        ["patch", "--batch", "--fuzz=0", "-p1", "-d", pico],
+        input=(HERE / "frame_elapsed.patch").read_bytes(),
+        check=True,
+    )
+    for suffix, expected in SOURCES.items():
+        data = (pico / f"pico4_ctrack_imu.{suffix}").read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"unexpected candidate {suffix}")
+
+
+def collect(stage: Path, candidate: Path, pico: Path, out: Path) -> None:
+    data = candidate.read_bytes()
+    print(
+        "ARM candidate",
+        len(data),
+        hashlib.sha256(data).hexdigest(),
+        _extract_elf_build_id_bytes(data),
+        flush=True,
+    )
+    out.mkdir(mode=0o700)
+    shutil.copyfile(candidate, out / "driver_monado.so")
+    (imu,) = (stage / "build").rglob("pico4_ctrack_imu.cpp.o")
+    sdk = out / "openvr"
+    sdk.mkdir()
+    shutil.copyfile(
+        stage / "monado/src/external/openvr_includes/openvr_driver.h",
+        sdk / "openvr_driver.h",
+    )
+    cxx = stage / "bin/aarch64-cxx"
+    for name, flags in [
+        ("controls", ["-I", pico, "-isystem", "/usr/include/eigen3", imu]),
+        ("provider", ["-I", out, "-ldl"]),
+    ]:
+        subprocess.run(
+            [
+                cxx,
+                "-std=c++17",
+                "-O2",
+                HERE / f"frame_elapsed_{name}.cpp",
+                *flags,
+                "-o",
+                out / name,
+            ],
+            check=True,
+            timeout=120,
+        )
+
+
+def build(root: Path) -> None:
+    if (
+        _driver_pin("frame-pico")[1]
+        != "77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a"
+    ):
+        raise ValueError("unexpected Frame baseline")
+    # Use the recipe up to and including strip. Keep the default output
+    # verifier and all deployment paths outside this private build.
+    source = Path(recipe.__file__).read_text()
+    hook = '        if variant == "frame-pico":\n            _register_frame_prober('
+    stop = "        # Fail cleanly without creating --output"
+    if source.count(hook) != 1 or source.count(stop) != 1:
+        raise ValueError("review changed recipe boundaries")
+    source = source.split(stop)[0].replace(
+        hook, "        transition(pico4_dst)\n" + hook
+    )
+    source += "        collect(stage, candidate, pico4_dst, resolved_output)\n"
+    source += """
+from frame_elapsed import transition, collect
+import sys
+root = Path(sys.argv[1])
+reproduce_repaired_driver(
+    pkg_dir=root / "pkg", monado_tarball=root / "monado.tar.gz",
+    overpressure_tarball=root / "packages.tar.gz", work_dir=root / "build",
+    output=root / "test-only", variant="frame-pico",
+)
+"""
+    fork = root / "build_elapsed.py"
+    with fork.open("x") as f:
+        f.write(source)
+    env = dict(os.environ, PYTHONPATH=str(HERE) + os.pathsep + os.environ["PYTHONPATH"])
+    subprocess.run([sys.executable, "-B", fork, root], env=env, check=True)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    build(Path(sys.argv[1]).resolve(strict=True))
