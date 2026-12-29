@@ -40,8 +40,12 @@ matching the physical selection. Preserve its paths below
 and readable files for UID 1000. Verify the complete inventory against the
 independent source pins before packing. Include all model files with their
 absolute guest paths in the strict guest checksum list alongside the full
-raw manifest. Keep all private inputs and logs local. Do not use a sealed
-physical image as a source.
+raw manifest. Keep all private inputs and logs local. With explicit owner
+authorization, a private copy may come from a retained package opened
+read-only. Verify the package and inventories against independent pins,
+then copy only the unchanged model files. Check the copy's paths, modes
+and digests against the original render layer. Leave sealed originals
+untouched and never attach a physical kit to the guest.
 
 Build only the replacement observer for this arm using the raw recipe's
 ARM64 compiler and SDK:
