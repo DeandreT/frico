@@ -34,6 +34,9 @@ static bool quitting(struct VR_IVRSystem_FnTable *vr) {
 
 #ifndef FRICO_LOOKUP_CONTROL
 #include "hand_writer.h"
+#ifdef FRICO_WAKE
+#include "wake_input.h"
+#endif
 static void write_pose(FILE *out, const TrackedDevicePose_t *p) {
     for (int j = 0; j < 3; j++)
         for (int k = 0; k < 4; k++)
@@ -81,6 +84,10 @@ int main(void) {
     struct VR_IVRSystem_FnTable *vr = (void *)get("FnTable:IVRSystem_023", &error);
     if (!vr || error)
         goto shutdown;
+#ifdef FRICO_WAKE
+    if (!wake_setup(get))
+        goto shutdown;
+#endif
 #ifdef FRICO_PUBLIC_AIM
     if (!aim_setup(get))
         goto shutdown;
@@ -132,6 +139,9 @@ int main(void) {
         int64_t a = now();
         vr->GetDeviceToAbsoluteTrackingPose(space, 0, p, 64);
         int64_t b = now();
+#ifdef FRICO_WAKE
+        wake_step(a, start);
+#endif
         fprintf(out, "%ld %ld %u %u", a, b, left, right);
         for (unsigned i = 0; i < 64; i++) {
             int cls = vr->GetTrackedDeviceClass(i);
@@ -154,13 +164,17 @@ int main(void) {
     }
     result = 0;
     mark("sampling-complete");
-#if defined(FRICO_PUBLIC_AIM) || defined(FRICO_RENDER_LOOKUP)
+#if defined(FRICO_PUBLIC_AIM) || defined(FRICO_RENDER_LOOKUP) || defined(FRICO_WAKE)
     if (quitting(vr))
         result = 8;
 #else
     (void)quitting(vr);
 #endif
 shutdown:
+#ifdef FRICO_WAKE
+    if (wake_log && hand_writer_failed(wake_log))
+        result = 7;
+#endif
 #ifdef FRICO_RENDER_LOOKUP
     if (!lookup_finish(&probe) && !result)
         result = 9;

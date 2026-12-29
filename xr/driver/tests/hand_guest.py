@@ -537,6 +537,10 @@ def score_closed(
     log: Path,
 ) -> None:
     failed = failed or bool(missing or unexpected)
+    if Path("/run/wake_score.py").is_file():
+        passive = action_lifetime(text, pid, log.with_name("vrcompositor.txt").exists())
+        finish(not failed and passive, runpy.run_path("/run/wake_score.py")["score"])
+        return
     actions = None
     if action_arm:
         launched = adopted_compositor() or log.with_name("vrcompositor.txt").exists()
