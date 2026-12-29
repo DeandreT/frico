@@ -8,14 +8,15 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import Any
 
 import seat_capture
 
 runtime = Path("/run/gfx/runtime")
-paths = []
+paths: list[Path] = []
 
 
-def audit(event, args):
+def audit(event: str, args: tuple[Any, ...]) -> None:
     if event == "subprocess.Popen" and args[0] == seat_capture.CLIENT[0]:
         path = Path(args[1][-1])
         if (
@@ -28,12 +29,13 @@ def audit(event, args):
         paths.append(path)
 
 
-def observe():
+def observe() -> None:
     sys.addaudithook(audit)
     os.environ["GAMESCOPE_WAYLAND_DISPLAY"] = "gamescope-0"
     with subprocess.Popen(
         ["/stock-overlay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as fixture:
+        assert fixture.stdin is not None and fixture.stdout is not None
         for i in range(2):
             before = fixture.stdout.readline().strip()
             print("BEFORE", time.monotonic(), before, flush=True)
@@ -63,7 +65,7 @@ def observe():
     (runtime / "observed").touch()
 
 
-def main():
+def main() -> None:
     if os.getuid() != 12345 or os.uname().machine != "aarch64" or not runtime.is_dir():
         raise RuntimeError("private guest only")
     if sys.argv[1:] == ["observe"]:
