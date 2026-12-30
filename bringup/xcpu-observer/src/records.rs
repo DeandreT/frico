@@ -238,6 +238,10 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
     }
     let mut frame = Frame::Unknown;
     for (index, pc) in frames.iter().enumerate() {
+        // ARM64 unwinding can emit a terminal zero link register.
+        if *pc == 0 {
+            break;
+        }
         // AArch64 caller entries are return PCs; match the BL instruction.
         let address = if index == 0 { *pc } else { pc.checked_sub(4)? };
         if address % 4 == 0

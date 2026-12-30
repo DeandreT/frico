@@ -66,6 +66,23 @@ fn local_only() {
 }
 
 #[test]
+fn terminal_zero_stops_site_search_and_preserves_signal_evidence() {
+    let mut events = fixture();
+    // The second case would match a caller if the search skipped the zero.
+    for frames in [vec![900, 0], vec![900, 0, 424]] {
+        events[6].kind = Kind::Generate {
+            code: 128,
+            rt: true,
+            frames,
+        };
+        assert_eq!(
+            Summary::local(resolve(&events, 0..9, &(120..124))),
+            "xcpu1 invocation=first threads=different signal=kernel site=unknown rt=soft exit=unknown"
+        );
+    }
+}
+
+#[test]
 fn ambiguous_lifetimes_and_mappings() {
     for i in 0..8 {
         let mut events = fixture();
