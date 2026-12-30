@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Request one Steam client restart with Valve's bootstrapper
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/bin
+ExecStart=/usr/local/bin/frico-steam-update
+NoNewPrivileges=yes
+Restart=no

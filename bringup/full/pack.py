@@ -160,6 +160,11 @@ def display_profile(
 def permanent_profile(archive: list[CpioEntry], binary: bytes, selected: bool) -> None:
     if selected != (PERMANENT_MARKER in binary):
         raise ValueError("use matching --permanent-return and permanent-return init")
+    paths = {entry.path for entry in archive}
+    if "private/usr/lib/systemd/user/frico-steam-update.service" in paths and (
+        not selected or "private/usr/local/bin/frico-steam-update" not in paths
+    ):
+        raise ValueError("client update service requires permanent return and helper")
     if selected:
         if TRIAL_MARKER in binary or any(
             e.path.endswith("/root-status") or "frico-root-status.service" in e.path
