@@ -56,6 +56,54 @@ Current default sink: unavailable
 
 
 class SetupReport(unittest.TestCase):
+    def test_fan_navigation(self) -> None:
+        fan = "Current fan: table duty=45 target=45 rpm=7784 sensors=14 peak=74.2\n"
+        current = MIXED + PERIODIC + APPLY + fan
+        self.script(f"print({current!r}, end='')")
+        self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
+        self.complete()
+        self.tool.unlink()
+        for label in ("FAN", "STEAM+AUDIO", "MANAGER", "BOOT LOG", "FAN"):
+            boxes = list(dashboard.boxes(self.ui.buttons))
+            for left, right in pairwise(boxes):
+                self.assertLess(left[1] + left[3], right[1])
+            self.assertLessEqual(boxes[-1][1] + boxes[-1][3], dashboard.WIDTH)
+            self.click(label)
+        self.assertIn("HOTTEST READING: 74.2 C", self.ui.lines)
+        self.assertIn("LAST REPORTED SPEED: 7784 RPM", self.ui.lines)
+        self.click("BACK")
+        self.assertFalse(self.ui.pages)
+        self.assertEqual(
+            report.summarize((PREVIOUS + fan).encode(), True),
+            report.summarize(PREVIOUS.encode(), True),
+        )
+        self.assertEqual(
+            report.summarize((CURRENT + fan * 2).encode(), False)[-1][1],
+            ["FAN DATA UNAVAILABLE."],
+        )
+        self.fastboot.assert_not_called()
+        self.steam.assert_not_called()
+
+    def test_fan_evidence(self) -> None:
+        for status in ("unavailable", "mcu-error", "stale", "sleep"):
+            lines = report.fan_snapshot(status)
+            self.assertEqual(len(lines), 1)
+            self.assertNotIn("RPM", lines[0])
+        for reason in ("table", "hold", "boost", "failsafe"):
+            value = reason + " duty=100 target=100 rpm=65535 sensors=13 peak=unknown"
+            lines = report.fan_snapshot(value)
+            self.assertIn(reason.upper(), lines[0])
+            self.assertIn("INCOMPLETE", lines[4])
+            self.assertNotIn("HOTTEST", str(lines))
+            for bad in (
+                "private",
+                value.replace("65535", "65536"),
+                value.replace("unknown", "74.1"),
+                value.replace("13", "15"),
+                value.replace("100", "101"),
+            ):
+                self.assertEqual(report.fan_snapshot(bad), ["FAN DATA UNAVAILABLE."])
+
     def setUp(self) -> None:
         stack = ExitStack()
         self.addCleanup(stack.close)

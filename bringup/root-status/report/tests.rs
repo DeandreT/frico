@@ -266,7 +266,8 @@ fn current_fits_controls_even_with_all_markers_and_full_limits() {
          vrcompositor SIGXCPU: verified; report-us={n} CPU-seconds={n}/{n} RT-us={n}/{n} (soft/hard)\n\
          Steam bootstrap history (boot unknown): appeared during read (partial): {}\n\
          Current steam.service MainPID STEAM_ENABLE_VOLUME_HANDLER: unavailable\n\
-         Current default sink: 999.99 muted=false\n{manager}\n",
+         Current default sink: 999.99 muted=false\n{manager}\n\
+         Current fan: failsafe duty=100 target=100 rpm=65535 sensors=14 peak=unknown\n",
         all(ATOM),
         all(RAUC),
         all(STEAM)

@@ -203,6 +203,48 @@ def manager_history(lines: Sequence[str]) -> list[str]:
     ]
 
 
+def fan_snapshot(value: str) -> list[str]:
+    unavailable = ["FAN DATA UNAVAILABLE."]
+    status = {
+        "stale": "STALE DATA OR CLOCK CHANGE.",
+        "sleep": "SLEEP MODE - NO CURRENT READINGS.",
+        "mcu-error": "FAN CONTROLLER ERROR - READINGS WITHHELD.",
+    }
+    if value in status:
+        return [status[value]]
+    match = re.fullmatch(
+        r"(table|hold|boost|failsafe) duty=([0-9]{1,3}) target=([0-9]{1,3}) "
+        r"rpm=([0-9]{1,5}) sensors=([0-9]{1,2}) peak=(unknown|[0-9]{1,3}\.[0-9])",
+        value,
+    )
+    if not match:
+        return unavailable
+    reason, duty, target, rpm, count, peak = match.groups()
+    if (
+        max(int(duty), int(target)) > 100
+        or int(rpm) > 65535
+        or int(count) > 14
+        or (peak != "unknown" and (count != "14" or not 0 < float(peak) <= 110))
+    ):
+        return unavailable
+    explanation = {
+        "table": "TABLE - TEMPERATURE CURVE",
+        "hold": "HOLD - KEEPING THE PRIOR SETTING",
+        "boost": "BOOST - HIGH TEMPERATURE PROTECTION",
+        "failsafe": "FAILSAFE - NO USABLE TEMPERATURE MEAN",
+    }
+    return [
+        explanation[reason],
+        f"ACKNOWLEDGED: {duty} PCT   TARGET: {target} PCT",
+        f"LAST REPORTED SPEED: {rpm} RPM",
+        f"CPU AND GPU READINGS: {count} OF 14",
+        "INCOMPLETE SENSOR DATA - PEAK UNKNOWN"
+        if peak == "unknown"
+        else f"HOTTEST READING: {peak} C",
+        "REOPEN CURRENT FOR A NEW SNAPSHOT.",
+    ]
+
+
 def summarize(data: bytes, previous: bool) -> list[Page]:
     lines = data.decode("ascii").splitlines()
     scope = "previous retained" if previous else "current"
@@ -248,6 +290,8 @@ def summarize(data: bytes, previous: bool) -> list[Page]:
     ]
     if manager := manager_history(lines):
         pages.append(("STEAM MANAGER HISTORY", manager))
+    if any(line.startswith("Current fan:") for line in lines):
+        pages.append(("FAN SNAPSHOT", fan_snapshot(field("Current fan: "))))
     return pages
 
 
