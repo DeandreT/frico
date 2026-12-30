@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from itertools import pairwise
 import os
 from pathlib import Path
 from select import select
@@ -35,6 +36,8 @@ atomupd: unavailable
 RAUC: installed (partial)
 vrcompositor SIGXCPU: candidates=8 verified=0; limits withheld (partial: capped)
 """
+PERIODIC = "Steam manager history (boot unknown): scope=periodic os-check=error client-check=none coverage=observed\n"
+APPLY = "Steam apply history (boot unknown): os-check=unknown client-check=unknown os-apply=unknown client-apply=unknown coverage=unknown\n"
 STATUS = CURRENT.replace(
     "metadata-request, fetch-failed, installing (partial)", "no usable data (partial)"
 ).replace(
@@ -100,6 +103,7 @@ class SetupReport(unittest.TestCase):
         self.ui.click("CURRENT")
         self.complete()
         self.assertEqual(self.ui.title, "CURRENT BOOT")
+        self.assertEqual(self.ui.buttons, ("BACK", "HISTORY + AUDIO"))
         self.assertIn("ATOMUPD PROGRESS: CHECK, INSTALL - PARTIAL", self.ui.lines)
         self.assertIn("ATOMUPD: FETCH FAILED - PARTIAL", self.ui.lines)
         self.click("HISTORY + AUDIO")
@@ -130,6 +134,125 @@ class SetupReport(unittest.TestCase):
             self.ui.job.result(timeout=3)
             self.assertTrue(self.ui.tick())
             self.assertIn("PAIR LEFT", self.ui.buttons)
+
+    def test_manager_navigation(self) -> None:
+        current = MIXED + PERIODIC + APPLY
+        self.script(f"print({current!r}, end='')")
+        self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
+        self.complete()
+        self.tool.unlink()  # All three pages reuse one bounded read.
+        for label in ("MANAGER", "HISTORY + AUDIO", "BOOT LOG", "MANAGER"):
+            boxes = list(dashboard.boxes(self.ui.buttons))
+            for left, right in pairwise(boxes):
+                self.assertLess(left[1] + left[3], right[1])
+            self.assertLessEqual(boxes[-1][1] + boxes[-1][3], dashboard.WIDTH)
+            self.click(label)
+        self.assertEqual(self.ui.title, "STEAM MANAGER HISTORY")
+        self.assertEqual(
+            self.ui.lines,
+            [
+                "UNDATED - BOOT AND DIALOG UNKNOWN",
+                "PERIODIC CHECK - COVERAGE: OBSERVED",
+                "OS: ERROR   STEAM CLIENT: NO OFFER",
+                "APPLY HISTORY - COVERAGE: UNKNOWN",
+                "OS: CHECK UNKNOWN, APPLY UNKNOWN",
+                "STEAM CLIENT: CHECK UNKNOWN, APPLY UNKNOWN",
+                "CHECKS DO NOT CONFIRM INSTALLATION.",
+            ],
+        )
+        self.click("HISTORY + AUDIO", "MANAGER", "BOOT LOG", "MANAGER", "BACK")
+        self.assertFalse(self.ui.pages)
+        self.assertEqual(self.ui.title, "SETUP REPORT")
+        self.fastboot.assert_not_called()
+        self.steam.assert_not_called()
+
+    def test_manager_independent_sections(self) -> None:
+        prior = (
+            APPLY.replace("os-check=unknown", "os-check=none")
+            .replace("client-check=unknown", "client-check=available")
+            .replace("coverage=unknown", "coverage=partial")
+        )
+        unattributed = PERIODIC.replace("periodic", "check").replace(
+            "client-check=none", "client-check=available"
+        )
+        for check in (unattributed, PERIODIC, ""):
+            data = (MIXED + prior + check).encode()
+            data += b"x" * (report.LIMIT - len(data) - 1) + b"\n"
+            self.assertEqual(len(data), report.LIMIT)
+            self.script(f"sys.stdout.buffer.write({data!r})")
+            self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
+            self.complete()
+            self.click("MANAGER")
+            self.assertEqual(
+                self.ui.lines[3:6],
+                [
+                    "APPLY HISTORY - COVERAGE: PARTIAL",
+                    "OS: CHECK NO OFFER, APPLY UNKNOWN",
+                    "STEAM CLIENT: CHECK OFFERED, APPLY UNKNOWN",
+                ],
+            )
+            if check == unattributed:
+                self.assertIn(
+                    "CHECK - TRIGGER UNKNOWN - COVERAGE: OBSERVED", self.ui.lines
+                )
+                self.assertIn("OS: ERROR   STEAM CLIENT: OFFERED", self.ui.lines)
+            self.ui.hide()
+            self.assertFalse(self.ui.pages)
+        self.assertEqual(
+            report.summarize((PREVIOUS + prior + PERIODIC).encode(), True),
+            report.summarize(PREVIOUS.encode(), True),
+        )
+
+    def test_manager_invalid_or_missing(self) -> None:
+        old = report.summarize(CURRENT.encode(), False)
+        self.assertEqual(len(old), 2)
+        limited = "Boot: current\nSystem journal unavailable (access limited or no visible current boot)\n"
+        pages = report.summarize((limited + PERIODIC + APPLY).encode(), False)
+        self.assertEqual(pages[0][1], ["SYSTEM JOURNAL UNAVAILABLE."])
+        self.assertIn("OS: ERROR   STEAM CLIENT: NO OFFER", pages[2][1])
+        for bad in (
+            PERIODIC * 2,
+            PERIODIC.replace("error", "private"),
+            PERIODIC.replace("observed", "success"),
+            PERIODIC.replace("periodic", "apply"),
+            PERIODIC.replace("none", "none extra=private"),
+            "",
+        ):
+            pages = report.summarize((CURRENT + bad + APPLY).encode(), False)
+            self.assertEqual(pages[:2], old)
+            self.assertEqual(
+                pages[2][1][1:3],
+                [
+                    "CHECK TYPE UNKNOWN - COVERAGE: "
+                    + ("PARTIAL" if bad else "UNKNOWN"),
+                    "OS: UNKNOWN   STEAM CLIENT: UNKNOWN",
+                ],
+            )
+        for bad in (
+            APPLY * 2,
+            APPLY.replace("os-apply=unknown", "os-apply=success"),
+            APPLY.replace("coverage=unknown", "coverage=private"),
+            "",
+        ):
+            rows = report.manager_history((PERIODIC + bad).splitlines())
+            self.assertEqual(
+                rows[3],
+                "APPLY HISTORY - COVERAGE: " + ("PARTIAL" if bad else "UNKNOWN"),
+            )
+            self.assertNotIn("PRIVATE", str(rows).upper())
+            self.assertIn("OS: CHECK UNKNOWN, APPLY UNKNOWN", rows)
+            self.assertIn("OS: ERROR   STEAM CLIENT: NO OFFER", rows)
+        partial = APPLY.replace("coverage=unknown", "coverage=partial")
+        rows = report.manager_history((PERIODIC + partial).splitlines())
+        self.assertEqual(
+            rows[3:],
+            [
+                "APPLY HISTORY - COVERAGE: PARTIAL",
+                "OS: CHECK UNKNOWN, APPLY UNKNOWN",
+                "STEAM CLIENT: CHECK UNKNOWN, APPLY UNKNOWN",
+                "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT.",
+            ],
+        )
 
     def test_status_and_mixed_pages(self) -> None:
         status = "RAUC STATUS ERRORS: SLOT A, SLOT B, BOOT STATE - PARTIAL"

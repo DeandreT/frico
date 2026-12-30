@@ -1,7 +1,0 @@
-Package {
-    name: "parity"
-    entry: "parity.main"
-    src: "."
-    caps: [.Stdio]
-    deps: [Dep { name: "frico.present" }]
-}

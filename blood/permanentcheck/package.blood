@@ -1,7 +1,0 @@
-Package {
-    name: "permanentcheck"
-    src: "."
-    entry: "permanentcheck.main"
-    caps: [.Stdio]
-    deps: [Dep { name: "frico.permanent" }]
-}

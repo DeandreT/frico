@@ -83,6 +83,32 @@ fn terminal_zero_stops_site_search_and_preserves_signal_evidence() {
 }
 
 #[test]
+fn group_sender_can_exit_after_generation_before_delivery() {
+    let mut events = fixture();
+    // Leader is the recipient. The worker queues a process-directed signal.
+    events[6].kind = Kind::Generate {
+        code: 0,
+        rt: false,
+        frames: vec![900, 424],
+    };
+    events[4].kind = Kind::Deliver(0);
+    events[4].at = 7;
+    events[7].at = 6;
+    assert_eq!(
+        Summary::local(resolve(&events, 0..9, &(120..124))),
+        "xcpu1 invocation=first threads=different signal=user site=caller rt=unknown exit=unknown"
+    );
+    for (index, time) in [(7, 5), (7, 4), (5, 6), (5, 7)] {
+        let old = events[index].at;
+        events[index].at = time;
+        assert!(resolve(&events, 0..9, &(120..124)).is_none());
+        events[index].at = old;
+    }
+    events[4].tid = 2;
+    assert!(resolve(&events, 0..9, &(120..124)).is_none());
+}
+
+#[test]
 fn ambiguous_lifetimes_and_mappings() {
     for i in 0..8 {
         let mut events = fixture();
