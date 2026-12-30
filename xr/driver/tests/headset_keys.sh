@@ -9,7 +9,13 @@ providers=$(realpath "${3:?Frame provider overlay}")
 plugin=$(realpath "${4:?frame-pico driver_monado.so}")
 sdk=$(realpath "${5:?directory with openvr/openvr_driver.h and pico4-monado headers}")
 board=$(realpath "${6:?PICO board overlay}")
-echo "77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a  $plugin" | sha256sum -c -
+pin=77a401432c8a0f2d176b2259b3d65113593f24ff140abc0dc825d53cf3716f1a
+case ${7:-} in
+    --ipd-delayed|--ipd-absent) pin=ce4258399cb6ec2907d37b20d7d435d8c9315fcb57335413c41eb9078d3cea26 ;;
+    --ipd-baseline) ;;
+    --ipd-*) exit 2 ;;
+esac
+echo "$pin  $plugin" | sha256sum -c -
 echo "3356bc35d1ee535b0df51a77d43323c8a9ecf978541f39e2cbee98e025cffae4  $sdk/openvr/openvr_driver.h" | sha256sum -c -
 echo "95e61d76603cb61e40f6ce73fb1fff716aa5dc0d8bbd586d849339e4913c2afc  $sdk/pico4-monado/pico4_ssc.h" | sha256sum -c -
 echo "57c1085d120c69b379f37a9ee56929ebee76091d03317aab21de740e0758ecab  $sdk/pico4-monado/pico4_station.h" | sha256sum -c -
@@ -45,6 +51,7 @@ PY
 box=$(mktemp -d)
 trap 'rm -rf -- "$box"' EXIT
 cd "$box"
+umask 022  # Guest UID 1000 must traverse the staged runtime inside private scratch.
 mkdir -p tree/{usr/lib,dev/input,home,sys/class/remoteproc/remoteproc0}
 ln -s usr/lib tree/lib
 touch tree/frico-key-guest
@@ -56,7 +63,7 @@ if [[ ${7:-} == --panel ]]; then
 fi
 echo slpi > tree/sys/class/remoteproc/remoteproc0/name
 flags=()
-if [[ ${7:-} == --mcu ]]; then
+if [[ ${7:-} == --mcu || ${7:-} == --ipd-* ]]; then
     flags=(-DFRICO_MCU_TEST)
     marker='MCU PASS'
     echo "0a8024d8bec4719f307618d3ea1e2e97e5c6ff01734499c12abc1b87320175dc  $kernel" | sha256sum -c -
@@ -68,13 +75,14 @@ if [[ ${7:-} == --mcu ]]; then
     ln -s python3.12 tree/usr/bin/python3
     cp "$here/../../../bringup/power/overlay/usr/lib/systemd/system-sleep/pico4-fan" tree/hook
     cp "$here/mcu_guest.py" tree/mcu.py
+    if [[ $7 == --ipd-* ]]; then echo "${7#--ipd-}" >tree/scenario; fi
     (cd "$frame/usr/lib" && tar --exclude=site-packages --exclude=__pycache__ -cf - python3.12) |
         tar -xf - -C tree/usr/lib
 fi
 zig c++ -target aarch64-linux-gnu.2.39 -O2 -std=c++17 -fno-exceptions -fno-rtti \
     "${flags[@]}" -isystem "$sdk" -isystem "$sdk/pico4-monado" -c "$here/headset_keys.cpp" -o test.o
 zig cc -target aarch64-linux-gnu.2.39 test.o -ldl -lpthread -rdynamic -o tree/init
-cp "$plugin" tree/driver_monado.so
+install -m 0755 "$plugin" tree/driver_monado.so
 loader=$frame/usr/lib/ld-linux-aarch64.so.1
 cp "$loader" tree/lib/
 elfs=(tree/init tree/driver_monado.so)
