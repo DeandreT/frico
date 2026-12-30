@@ -82,6 +82,16 @@ class MaintenancePanel(Panel):
             "PREVIOUS",
         )
 
+    def _report_page(self, index: int) -> None:
+        buttons = ["BACK"]
+        if index != 0:
+            buttons.append("BOOT LOG")
+        if len(self.pages) == 3 and index != 2:
+            buttons.append("MANAGER")
+        if len(self.pages) >= 2 and index != 1:
+            buttons.append("HISTORY + AUDIO")
+        self.show(*self.pages[index], *buttons)
+
     def click(self, label: str) -> None:
         if self.stopping.is_set() or self.job or label not in self.buttons:
             return
@@ -107,9 +117,11 @@ class MaintenancePanel(Panel):
                 self.stopping,
             )
         elif label == "HISTORY + AUDIO":
-            self.show(*self.pages[1], "BACK", "BOOT LOG")
+            self._report_page(1)
+        elif label == "MANAGER":
+            self._report_page(2)
         elif label == "BOOT LOG":
-            self.show(*self.pages[0], "BACK", "HISTORY + AUDIO")
+            self._report_page(0)
         elif label == "STEAM UPDATE":
             lines = [
                 "RESTART STEAM TO CHECK FOR A CLIENT UPDATE.",
@@ -169,8 +181,7 @@ class MaintenancePanel(Panel):
                 self.pages = [
                     ("REPORT UNAVAILABLE", ["COULD NOT READ THE LOCAL REPORT."])
                 ]
-            buttons = ("BACK", "HISTORY + AUDIO") if len(self.pages) == 2 else ("BACK",)
-            self.show(*self.pages[0], *buttons)
+            self._report_page(0)
             return True
         if self.update is not None:
             if not self.update.done():

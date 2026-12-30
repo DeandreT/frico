@@ -119,6 +119,16 @@ and progress separately. Markers may span retries and cannot establish
 an update outcome or explain setup error (2). Compositor SIGXCPU
 candidates may lack verification.
 
+When the command supplies manager history, choose **Current → Manager**.
+The first check is periodic or standalone. **Offered** means an update
+was available; **No offer** means the check explicitly found none.
+The separate apply section shows checks and application evidence from
+the latest attributable apply job. A later periodic check cannot replace
+it. **Unknown** means there is no reliable result for that field.
+Coverage applies to each section separately. Even an observed check
+cannot confirm installation. Neither history belongs to a known boot or
+setup dialog. Switching pages reuses the same read.
+
 From **Current**, choose **History + Audio** for undated Steam client
 history, the current default mixer level and mute flag, and Steam's volume
 handler setting. Manifest and download failures appear separately from
