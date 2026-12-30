@@ -1,17 +1,34 @@
 # PICO Controls in the SteamVR dashboard
 
-On a Phoenix build with this layer, let the regular SteamVR session
-start. Leave Valve's setup and login in place. **With neither hand
-connected, tap Volume Down, point your head at PICO Controls and tap
-Volume Up.** Once a controller connects, use left Menu or right Home to
-toggle the dashboard, point and squeeze the trigger. The volume keys
-return to their normal function. Close the dashboard to resume setup.
+## First use
 
-This requires the [headset and controller bindings](../../../xr/driver/FIRST_USE.md),
-valid pointing, a running compositor and a dashboard that shows third-party
-tabs. If setup suppresses the dashboard or hides the tab, the controls
-are unavailable at that step. The tab never opens itself, replaces
-Steam login, takes a Steam app identity or grabs keys.
+Once SteamVR starts, check the horizontal dashboard strip below Steam
+setup. Hover over the **PICO / CONTROLS** icon to identify **PICO Controls**.
+If the strip is missing, use the shortcut below that matches whether
+a controller is connected. This can bring the setup panel back into view.
+Let it settle before selecting anything.
+
+- **With either controller connected**, tap **left Menu or right Home**
+  once and release. Avoid holding or double-pressing it.
+- **With neither controller connected**, tap **Volume Down** for the strip,
+  aim with your head and tap **Volume Up** to select. Once either hand
+  connects, the [headset shortcuts](../../../system/sensors/README.md#selecting-before-pairing)
+  stop and the keys return to normal volume handling.
+
+Move one controller at a time. Setup illustrations can stay still. A model
+that follows your hand doesn't prove you can select anything. Check that
+the pointer follows your aim, then hover over a button for a highlight or
+label. Squeeze and release the pointing hand's trigger to select (`LeftClick`).
+To request a handoff (`SwitchLaserHand`), aim the other controller at empty
+space, squeeze and release its trigger, then check which hand points.
+
+The guided tour can hide the strip. If the grip lesson stalls, the
+[default PICO grip](../../../xr/tests/fixtures/overpressure-2026.12.6/pico4_vrcompositor_bindings.json)
+sends a middle click (`MiddleClick`) instead of activating Frame's quick
+mouse. Choose **Skip** if the tour offers it. Skipping moves past the
+lesson; it doesn't fix pointing. If the strip appears but **PICO Controls**
+is missing, the tab is unavailable at that step. If the tab opens but
+**Steam Update** is missing, check the [installation requirements](#steam-update-permanent-installations).
 
 ## Controllers
 
@@ -75,20 +92,26 @@ is the last observation; another caller can change it.
 
 ## Steam Update (permanent installations)
 
-With `--permanent-maintenance` and both [client update overlays](../../full/STORAGE.md#manual-request-on-a-permanent-phoenix-boot),
-choose **PICO Controls → Steam Update**. Save your work and connect power.
-Restarting Steam can interrupt setup. If the network time marker is missing
-or unreadable, the panel warns that the update may fail. You can cancel
-and return later or choose **Restart Steam** now. Closing the tab before
-confirmation cancels. No button combination or Steam account sign-in is
-required. The dashboard must be accessible and Steam must be running
-with a provisioned persistent home.
+**Try Again** retries setup. **Help** returns to setup. Neither requests
+the Frico Steam client updater. To check for a Steam client
+update separately, save your work, connect power and choose **PICO Controls
+→ Steam Update → Restart Steam** once. This can interrupt setup. If network
+time is unconfirmed, the update may fail. Choose **Cancel** to wait.
+Closing the tab before confirmation cancels the request.
+**Restart Steam** requests a restart of the Steam client alone.
 
-After confirmation the user service handles one request. Return to the
-same Controls session to see the result. **Steam restart requested** means
-to check Steam for progress. Only Steam can tell you whether an update was
-installed. Cleanup can fail after Steam accepts the restart. If the result
-is uncertain, check Steam and do not repeat the request.
+For headset recovery, **Maintenance → Restart to Fastboot** checks availability.
+Only **Yes, Restart** authorizes the headset restart request.
+
+Return to the same Controls session for the result. **Steam restart
+requested** only means Steam was asked to restart. Check Steam for progress
+and installation. Cleanup can fail after Steam accepts the request.
+If the outcome is uncertain, **do not repeat it**.
+
+The button requires `--permanent-maintenance` and both
+[client update overlays](../../full/STORAGE.md#manual-request-on-a-permanent-phoenix-boot).
+Steam must be running with a provisioned persistent home. No Steam account
+sign-in is required.
 
 ## Assemble a new overlay
 
