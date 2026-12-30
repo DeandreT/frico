@@ -44,6 +44,43 @@ cannot help until a local session is available.
   remains independent. The default sink reports the `wpctl` scalar and mute flag;
   it cannot recover earlier volume or establish audibility.
 
+### Native manager history
+
+`--current` appends two ASCII lines from `systemmanager.txt` in the same
+Steam log directory. `--previous` never reads this file. **Both lines
+describe undated user history.** The records can predate this boot. Neither
+line identifies a setup screen, a particular dialog or the cause of an
+aggregate error such as (2).
+
+```
+Steam manager history (boot unknown): scope=periodic os-check=error client-check=none coverage=observed
+Steam apply history (boot unknown): os-check=unknown client-check=unknown os-apply=unknown client-apply=unknown coverage=unknown
+```
+
+* `scope=periodic` requires a periodic marker immediately before the check
+  job. `check` means the job has no such attribution. `unknown` withholds
+  attribution. The closing counts delimit the check; their values and the
+  combined “up to date” message never supply either component result.
+* `error` requires an explicit component check error. `available` and `none`
+  mean a successful check reported an offer or no offer, respectively.
+  A helper exit alone cannot establish either. A check cannot establish
+  download, installation, activation or a change to the running build.
+* The apply line stays separate even if a periodic check follows an apply
+  start. An apply marker gives `coverage=partial` with unknown fields.
+  No observed boundary yet ties component checks or numeric application
+  results to an individual apply attempt. The reader never fills those
+  fields from an adjacent check, a restart prompt or another attempt.
+* `coverage=observed` describes the listed observations only. `partial`
+  warns of incomplete or ambiguous evidence. `unknown` includes absence,
+  unsafe paths, access errors and unrecognized history. Never interpret
+  missing evidence as success.
+
+The reader uses the same ordinary-user `openat2` restrictions as bootstrap
+history. It reads at most 64 KiB, rejects larger files as partial and
+ignores rotated siblings. It checks the open file and path again before
+using a snapshot. Only fixed categories leave the parser. Command text,
+timestamps, identifiers and user strings stay out of the report.
+
 ## Optional full-build overlay
 
 From `bringup/root-status`, use the existing nightly ARM64 musl toolchain,

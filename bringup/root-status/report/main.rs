@@ -2,6 +2,7 @@
 //! Local permanent-install command. No responder, state file or startup service.
 #[path = "../src/evidence.rs"]
 mod evidence;
+mod manager;
 #[cfg(test)]
 mod tests;
 #[path = "../src/updater.rs"]
@@ -242,6 +243,7 @@ fn main() -> ExitCode {
         let steam = history(&|| File::open("/home"), 1000).unwrap_or_else(|_| "unavailable".into());
         println!("Steam bootstrap history (boot unknown): {steam}");
         println!("{}", volume::current(&run));
+        println!("{}", manager::history(&|| File::open("/home"), 1000));
     }
     ExitCode::SUCCESS
 }
