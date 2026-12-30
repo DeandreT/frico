@@ -133,7 +133,7 @@ def payloads(projections: list[str]) -> list[str]:
             changed = flags[:index] + replacement + flags[index + 1 :]
             texts.add(f"{prefix}/{budget}/{'-'.join(changed)}/{windows} missing")
     for index, value in product(range(3, 9), ["", "0", "?", "010", "91", "90"]):
-        fields = good.split("/")
+        fields = list[str](good.split("/"))
         fields[index] = value
         texts.add("unknown " + "/".join(fields))
     for slot in slots:
