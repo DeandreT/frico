@@ -78,7 +78,7 @@ class FrameOverlayTests(unittest.TestCase):
         owner.write_text("[Service]\nEnvironment=OWNER=keep\n")
         # The later vendor fragment restores the original effective arguments.
         (owner.parent / "10-owner.conf").write_text(
-            "[Service]\nEnvironment=STEAM_EXTRA_ARGS=-other\n"
+            "[Service]\nExecStartPre=/legacy\nEnvironment=STEAM_EXTRA_ARGS=-other\n"
         )
         (owner.parent.parent / "other.service").symlink_to("unrelated.service")
         # A lower-priority fragment of the same name has no effect.
@@ -175,6 +175,12 @@ class FrameOverlayTests(unittest.TestCase):
         bootstrap = self.base / _volume.BOOTSTRAP
         bootstrap.unlink()
         del pins[_volume.BOOTSTRAP]
+        unit = self.base / _volume.UNIT
+        unit.write_text(
+            unit.read_text()
+            + "ExecStartPre=/usr/bin/cp -u /usr/share/deckard/RUNSTEAM.sh %h/.local/share/Steam/\n"
+        )
+        pins[_volume.UNIT] = hashlib.sha256(unit.read_bytes()).hexdigest()
         launcher = "usr/share/deckard/RUNSTEAM.sh"
         (self.base / launcher).write_bytes(b"new launcher")
         pins[launcher] = hashlib.sha256(b"new launcher").hexdigest()
@@ -233,6 +239,8 @@ class FrameOverlayTests(unittest.TestCase):
                 "Environment=STEAM_ENABLE_VOLUME_HANDLER=0",
                 "UnsetEnvironment=STEAM_ENABLE_VOLUME_HANDLER",
                 "ExecStart=/other",
+                "ExecStartPre=",
+                "ExecStartPre = \nExecStartPre=/usr/bin/cp /other %h/.local/share/Steam/RUNSTEAM.sh",
             ):
                 owner.write_text(f"[Service]\n{directive}\n")
                 with (
@@ -241,7 +249,16 @@ class FrameOverlayTests(unittest.TestCase):
                 ):
                     selected()
                 self.assertFalse(self.out.exists())
-            owner.write_text("[Service]\nEnvironment=OWNER=keep\n")
+            shared = self.base / "usr/lib/systemd/user/service.d/90-owner.conf"
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_text("[Service]\nExecStartPre=/other\n")
+            owner.unlink()
+            with self.assertRaisesRegex(SessionAuditError, "launch override"):
+                selected()
+            self.assertFalse(self.out.exists())
+            # The unit-specific fragment shadows the service-wide addition.
+            unrelated = "[Unit]\nExecStartPre=/ignored\n[Service]\n# ExecStartPre=\nEnvironment=OWNER=keep\n"
+            owner.write_text(unrelated)
             stock = self.out.parent / "stock"
             build(self.base, self.pico, stock)
             selected()
@@ -261,7 +278,7 @@ class FrameOverlayTests(unittest.TestCase):
                 fragment: b"[Service]\nEnvironment=STEAM_ENABLE_VOLUME_HANDLER=1\n",
             },
         )
-        self.assertEqual(owner.read_text(), "[Service]\nEnvironment=OWNER=keep\n")
+        self.assertEqual(owner.read_text(), unrelated)
 
     def test_volume_alias_and_bom(self) -> None:
         units = self.pico / "etc/systemd/user"

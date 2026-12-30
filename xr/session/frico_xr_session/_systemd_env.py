@@ -551,6 +551,7 @@ def parse_systemd_env_dropin(
     *,
     require_inert_env_only: bool = False,
     allow_packaged_mesavars_env_file: bool = False,
+    reject_exec_start_pre: bool = False,
 ) -> ParsedEnvironment:
     """Parse systemd ``[Service]`` environment directives and collect ``ExecStart=`` assignments.
 
@@ -563,6 +564,7 @@ def parse_systemd_env_dropin(
     ``Environment=KEY=VALUE`` allowlist when ``require_inert_env_only=True``.
     When ``allow_packaged_mesavars_env_file=True`` (opt-in for verified base vendor units only),
     accepts at most one exact non-continued ``EnvironmentFile=/usr/share/deckard/mesavars.sh``.
+    ``reject_exec_start_pre`` flags even empty resets of launcher preparation.
     """
     env_ops: list[tuple[str, ...]] = []
     unset_ops: list[tuple[str, ...]] = []
@@ -718,6 +720,8 @@ def parse_systemd_env_dropin(
                 if lbl != "<custom-directive>"
                 else "unsupported_env_directive"
             )
+        elif key == "ExecStartPre" and reject_exec_start_pre:
+            _add_unsupported("unsupported_directive_ExecStartPre")
         elif key == "ExecStart":
             exec_start.append(rhs)
 

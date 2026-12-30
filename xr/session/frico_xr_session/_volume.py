@@ -103,7 +103,9 @@ def volume_fragment(root: TwoLayerRoot, profile: str = "0.3.0") -> tuple[str, by
         if "\ufeff" in text:
             raise SessionAuditError("Unsupported Steam unit byte order mark")
         parsed = env.parse_systemd_env_dropin(
-            text, allow_packaged_mesavars_env_file=not name
+            text,
+            allow_packaged_mesavars_env_file=not name,
+            reject_exec_start_pre=profile == "0.5.11" and bool(name),
         )
         if parsed["unsupported_features"] or (name and parsed["exec_start"]):
             raise SessionAuditError("Unsupported Steam launch override")
