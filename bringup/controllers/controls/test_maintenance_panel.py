@@ -205,7 +205,12 @@ class Packaging(unittest.TestCase):
             self.assertFalse(root.exists())
             subprocess.run([*args, "--permanent-maintenance"], check=True)
             dest = root / "usr/libexec/frico/controls"
-            for name in ("maintenance.py", "maintenance_panel.py", "panel.py"):
+            for name in (
+                "maintenance.py",
+                "maintenance_panel.py",
+                "steam_update.py",
+                "panel.py",
+            ):
                 self.assertEqual((dest / name).read_bytes(), (here / name).read_bytes())
             unit = "frico-pico-controls.service"
             self.assertEqual(

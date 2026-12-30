@@ -73,6 +73,23 @@ leave Fastboot selected for a later restart. If the outcome is uncertain,
 the restart may already be in progress. Do not retry. A displayed selection
 is the last observation; another caller can change it.
 
+## Steam Update (permanent installations)
+
+With `--permanent-maintenance` and both [client update overlays](../../full/STORAGE.md#manual-request-on-a-permanent-phoenix-boot),
+choose **PICO Controls → Steam Update**. Save your work and connect power.
+Restarting Steam can interrupt setup. If the network time marker is missing
+or unreadable, the panel warns that the update may fail. You can cancel
+and return later or choose **Restart Steam** now. Closing the tab before
+confirmation cancels. No button combination or Steam account sign-in is
+required. The dashboard must be accessible and Steam must be running
+with a provisioned persistent home.
+
+After confirmation the user service handles one request. Return to the
+same Controls session to see the result. **Steam restart requested** means
+to check Steam for progress. Only Steam can tell you whether an update was
+installed. Cleanup can fail after Steam accepts the restart. If the result
+is uncertain, check Steam and do not repeat the request.
+
 ## Assemble a new overlay
 
 Use the [full Phoenix assembly](../../full/ASSEMBLY.md), including the

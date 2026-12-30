@@ -6,6 +6,7 @@ from threading import Event
 
 import maintenance
 from panel import Panel
+import steam_update
 
 
 class _Decision:
@@ -33,6 +34,7 @@ class _Decision:
 class MaintenancePanel(Panel):
     def __init__(self, pool: Executor) -> None:
         self.request: Future[maintenance.Result] | None = None
+        self.update: Future[steam_update.Result] | None = None
         self.confirmed = False
         self.unread = False
         super().__init__(pool)
@@ -41,8 +43,12 @@ class MaintenancePanel(Panel):
         super().home()
         if not self.confirmed:
             self.buttons += ("MAINTENANCE",)
+            if steam_update.available():
+                self.buttons += ("STEAM UPDATE",)
 
     def hide(self) -> None:
+        if self.update is not None:
+            return
         if self.request is None:
             if not self.unread:
                 super().hide()
@@ -64,7 +70,26 @@ class MaintenancePanel(Panel):
                 self.show("REQUESTING RESTART", ["WAIT FOR THE RESULT."])
                 self.decision.answer.set()
             return
-        if label == "MAINTENANCE":
+        if label == "STEAM UPDATE":
+            lines = [
+                "RESTART STEAM TO CHECK FOR A CLIENT UPDATE.",
+                "SETUP MAY BE INTERRUPTED.",
+                "SAVE YOUR WORK AND CONNECT POWER.",
+            ]
+            if not steam_update.time_confirmed():
+                lines.append("NETWORK TIME UNCONFIRMED. UPDATE MAY FAIL.")
+            self.show(
+                "RESTART STEAM?",
+                lines,
+                "CANCEL",
+                "RESTART STEAM",
+            )
+        elif label == "CANCEL":
+            self.home()
+        elif label == "RESTART STEAM":
+            self.show("REQUESTING RESTART", ["WAIT FOR STEAM."])
+            self.update = self.pool.submit(steam_update.request)
+        elif label == "MAINTENANCE":
             self.show(
                 "MAINTENANCE",
                 [
@@ -88,6 +113,25 @@ class MaintenancePanel(Panel):
             super().click(label)
 
     def tick(self) -> bool:
+        if self.update is not None:
+            if not self.update.done():
+                return False
+            job, self.update = self.update, None
+            self.unread = True
+            status = "unknown" if job.exception() else job.result()
+            title, message = {
+                "requested": (
+                    "STEAM RESTART REQUESTED",
+                    "CHECK STEAM FOR UPDATE PROGRESS.",
+                ),
+                "unavailable": (
+                    "UPDATE UNAVAILABLE",
+                    "COULD NOT START THE UPDATE SERVICE.",
+                ),
+                "unknown": ("UPDATE REQUEST UNCERTAIN", "CHECK STEAM. DO NOT RETRY."),
+            }[status]
+            self.show(title, [message], "BACK")
+            return True
         if self.request is None:
             return super().tick()
         if self.request.done():

@@ -165,7 +165,8 @@ manager alive through cleanup.
 Success reports a restart request only. Check the running build and setup
 separately. On failure inspect the request unit's `Result` and journal
 alongside Steam's own restart history; preserve any conflicting override.
-This service supplies no dashboard button, remote shell or OS updater.
+The optional [permanent PICO Controls tab](../controllers/controls/README.md#steam-update-permanent-installations)
+can request this job from the headset. It adds no remote shell or OS updater.
 
 ## What a fresh retail install would change
 
