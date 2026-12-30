@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+namespace frico.permanent
+
+priv fn fixture() -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("ANDROID!")
+    bytes.resize(64, 0)
+    bytes.push_str(ARGS)
+    bytes.resize(5 * PAGE, 0)
+    bytes.put_u32_le(8, 4097)
+    bytes.put_u32_le(12, 0x8000)
+    bytes.put_u32_le(16, 4096)
+    bytes.put_u32_le(20, 0x1000000)
+    bytes.put_u32_le(32, 0x100)
+    bytes.put_u32_le(36, 4096)
+    bytes.put_u32_le(40, 2)
+    bytes.put_u32_le(1644, 1660)
+    bytes.put_u32_le(1648, 1)
+    bytes.put_u64_le(1652, 0x1f00000)
+    bytes
+}
+
+test "page-aligned ramdisk has no extra page" {
+    let bytes = fixture()
+    let layout = boot_layout(bytes)?
+    assert layout.ramdisk_offset == 3 * PAGE
+    assert layout.dtb_offset == 4 * PAGE
+    let assert .Err(.Mismatch) = try check_pair(bytes, "short")
+    let assert .Err(.Compression(_)) = try check_pair(bytes, bytes.view_range(3 * PAGE, 4 * PAGE))
+    bytes.put_u32_le(4 * PAGE + 1, 1)
+    let assert .Err(.Padding) = try boot_layout(bytes)
+}
+
+test "reject incomplete headers and out-of-range section ends" {
+    let bytes = fixture()
+    let assert .Err(.Header) = try boot_layout(bytes.view_range(0, PAGE - 1))
+    let assert .Err(.Extent) = try boot_layout(bytes.view_range(0, 5 * PAGE - 1))
+    for at in [8u64, 16, 1648] {
+        let bad = fixture()
+        bad.put_u32_le(at, 0xffffffff)
+        let assert .Err(.Extent) = try boot_layout(bad)
+        bad.put_u32_le(at, 0)
+        let assert .Err(.Extent) = try boot_layout(bad)
+    }
+}

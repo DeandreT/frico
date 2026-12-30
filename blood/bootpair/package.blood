@@ -1,0 +1,7 @@
+Package {
+    name: "bootpair"
+    src: "."
+    entry: "bootpair.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "frico.permanent" }]
+}
