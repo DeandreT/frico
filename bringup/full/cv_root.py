@@ -10,12 +10,8 @@ import stat
 import subprocess
 import tempfile
 
+from cv_guest import DEFAULT, PROFILES, Profile
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
-
-PARENT = "668da2b1d32e9b779a1ee27ed570961ceaaf83a5dfeadd8129b62603223c319d"
-SIZE = 5368709120
-# Logical tree of the pinned parent excluding only the installed CV children.
-RETAINED = "50d6af4a56be2027e9374ec437689f93df020b1fda33a48476c91ea736087822"
 
 
 def appliance() -> bytes:
@@ -82,7 +78,7 @@ def appliance() -> bytes:
     return encode_cpio_newc(entries)
 
 
-def check_geometry(image: Path) -> None:
+def check_geometry(image: Path, profile: Profile = DEFAULT) -> None:
     report = subprocess.check_output(
         ["btrfs", "inspect-internal", "dump-super", image], text=True
     )
@@ -92,20 +88,20 @@ def check_geometry(image: Path) -> None:
         if len(parts := line.split()) >= 2
     }
     for name, expected in {
-        "total_bytes": str(SIZE),
+        "total_bytes": str(profile.size),
         "num_devices": "1",
         "nodesize": "4096",
         "sectorsize": "4096",
         "log_root": "0",
         "csum_type": "0",
-        "fsid": "826badcc-e855-4202-bfc3-82ddb8a7223d",
+        "fsid": profile.fsid,
     }.items():
         if fields.get(name) != expected:
             raise ValueError(f"unexpected Frame {name}")
 
 
-def guest(image: Path, kernel: Path, *, create: bool) -> str:
-    check_geometry(image)
+def guest(image: Path, kernel: Path, *, create: bool, profile: Profile) -> str:
+    check_geometry(image, profile)
     with tempfile.TemporaryDirectory(dir=image.parent) as scratch:
         initrd = Path(scratch) / "initramfs"
         initrd.write_bytes(appliance())
@@ -132,7 +128,8 @@ def guest(image: Path, kernel: Path, *, create: bool) -> str:
                     "-initrd",
                     initrd,
                     "-append",
-                    "console=ttyS0 quiet panic=-1" + (" cv.create" if create else ""),
+                    f"console=ttyS0 quiet panic=-1 cv.profile={profile.version}"
+                    + (" cv.create" if create else ""),
                     "-drive",
                     f"file=/proc/self/fd/{fd},if=virtio,format=raw,readonly={'off' if create else 'on'}",
                 ],
@@ -145,35 +142,39 @@ def guest(image: Path, kernel: Path, *, create: bool) -> str:
             # Measure the same open file passed to QEMU, even if its name changed.
             disk.seek(0)
             pin = hashlib.file_digest(disk, "sha256").hexdigest()
-    if ("FRICO_CV_TREE " + RETAINED).encode() not in result.stdout.splitlines():
-        detail = result.stdout.partition(b"Kernel panic")[0][-1800:]
-        raise ValueError(f"CV selection verification failed: {detail!r}")
+    if ("FRICO_CV_TREE " + profile.retained).encode() not in result.stdout.splitlines():
+        raise ValueError(f"CV selection verification failed for {profile.version}")
     return pin
 
 
-def verify(image: Path, kernel: Path, pin: str) -> None:
+def verify(image: Path, kernel: Path, pin: str, *, profile: Profile = DEFAULT) -> None:
     if (
-        image.lstat().st_size != SIZE
+        image.lstat().st_size != profile.size
         or not image.is_file()
         or image.is_symlink()
-        or pin == PARENT
+        or pin == profile.parent
     ):
         raise ValueError("expected selected Frame image")
-    if guest(image, kernel, create=False) != pin:
+    if guest(image, kernel, create=False, profile=profile) != pin:
         raise ValueError("selected root changed")
 
 
-def create(parent: Path, output: Path, kernel: Path) -> str:
-    if not stat.S_ISREG(parent.lstat().st_mode) or parent.stat().st_size != SIZE:
+def create(
+    parent: Path, output: Path, kernel: Path, *, profile: Profile = DEFAULT
+) -> str:
+    if (
+        not stat.S_ISREG(parent.lstat().st_mode)
+        or parent.stat().st_size != profile.size
+    ):
         raise ValueError("expected regular Frame parent")
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         copy = Path(scratch) / "frame.btrfs"
         shutil.copyfile(parent, copy)
         with copy.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != PARENT:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != profile.parent:
                 raise ValueError("unexpected Frame parent")
-        pin = guest(copy, kernel, create=True)
-        check_geometry(copy)
+        pin = guest(copy, kernel, create=True, profile=profile)
+        check_geometry(copy, profile)
         copy.chmod(0o400)
         os.link(copy, output)
         return pin
@@ -182,6 +183,7 @@ def create(parent: Path, output: Path, kernel: Path) -> str:
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=PROFILES, default=DEFAULT.version)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument(
         "--parent", type=Path, help="create a new selection from this original"
@@ -190,10 +192,11 @@ if __name__ == "__main__":
         "image", type=Path, help="new output, or existing selection to verify"
     )
     args = parser.parse_args()
+    selected = PROFILES[args.profile]
     if args.parent:
-        digest = create(args.parent, args.image, args.kernel)
+        digest = create(args.parent, args.image, args.kernel, profile=selected)
     else:
         with args.image.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
-        verify(args.image, args.kernel, digest)
+        verify(args.image, args.kernel, digest, profile=selected)
     print(digest, args.image)

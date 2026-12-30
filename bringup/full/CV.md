@@ -19,7 +19,8 @@ The tool builds a temporary initramfs from host tools and its own Python
 helper. Only the filesystem image is attached. No network, host shares,
 Steam or target executables are used.
 
-Start with the genuine `ROOT` from [assembly](ASSEMBLY.md#base-and-driver).
+The default profile is **0.3.0**. Start with the genuine `ROOT` from
+[assembly](ASSEMBLY.md#base-and-driver).
 Use a fresh private directory with space for a 5 GiB file. Keep inputs
 stationary through verification and packaging.
 
@@ -54,7 +55,32 @@ capabilities), sizes and modification/change times except for the changed
 `cv` directory's size and times. Btrfs allocation and transaction metadata
 can differ. Record the actual SHA-256 printed for each resulting image.
 
-## Pack and seal
+## SteamOS 0.5.11 (offline selection only)
+
+For the 10 GiB stable `vr/aarch64` build `20261201.6121205`, specify
+`--profile 0.5.11` for both creation and verification. Supply the original
+signed Btrfs image as `PARENT` and a new path in a private directory as
+`SELECTED`. Allow space for a 10 GiB copy.
+
+```bash
+python3 bringup/full/cv_root.py --profile 0.5.11 --kernel "$CV_KERNEL" --parent "$PARENT" "$SELECTED"
+python3 bringup/full/cv_root.py --profile 0.5.11 --kernel "$CV_KERNEL" "$SELECTED"
+```
+
+The [profile](cv_guest.py) pins the parent SHA-256
+`89a5256b132aa070fd1c75ee2230a7b462481f7364b4d76303bc4a348cb754db`,
+Btrfs identity, installed `deckard-steamvr-rel-r26931722+6968e2a5-1`
+records and retained tree. The same rule removes 52 files and 15 directories
+under `cv`, leaving the empty directory, 2,878 package files, 209 directories
+and 50 links. Verification covers the installed database and all other
+retained paths. The selected copy is a **private derivative**. The vendor
+signature applies only to the original. Record the derivative's own SHA-256
+and calculate any storage measurement from that exact copy.
+
+This option affects only `cv_root.py`. The packer still requests the default
+profile, and the 10 GiB volume exceeds the loader's 6 GiB limit.
+
+## Pack and seal (0.3.0)
 
 Define [common](ASSEMBLY.md#shared-pack-arguments) using the selected `ROOT`
 and append `common+=(--cv-kernel "$CV_KERNEL")` once. Each pack independently
