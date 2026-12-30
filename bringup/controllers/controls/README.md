@@ -4,8 +4,8 @@
 
 Once SteamVR starts, check the horizontal dashboard strip below Steam
 setup. Hover over the **PICO / CONTROLS** icon to identify **PICO Controls**.
-If the strip is missing, use the [shortcut](../../../xr/driver/FIRST_USE.md)
-below. During setup this can bring the panel back in front of you.
+If the strip is missing, use the shortcut below that matches whether
+a controller is connected. This can bring the setup panel back into view.
 Let it settle before selecting anything.
 
 - **With either controller connected**, tap **left Menu or right Home**
@@ -98,8 +98,10 @@ update separately, save your work, connect power and choose **PICO Controls
 → Steam Update → Restart Steam** once. This can interrupt setup. If network
 time is unconfirmed, the update may fail. Choose **Cancel** to wait.
 Closing the tab before confirmation cancels the request.
-**Maintenance → Restart to Fastboot** separately requests a headset
-restart for recovery.
+**Restart Steam** requests a restart of the Steam client alone.
+
+For headset recovery, **Maintenance → Restart to Fastboot** checks availability.
+Only **Yes, Restart** authorizes the headset restart request.
 
 Return to the same Controls session for the result. **Steam restart
 requested** only means Steam was asked to restart. Check Steam for progress
