@@ -1,0 +1,90 @@
+SPDX-License-Identifier: Unlicense
+--- a/pico4-fan
++++ b/pico4-fan
+@@ -272 +272 @@
+-            with contextlib.suppress(OSError):
++            with contextlib.suppress(OSError, UnicodeError):
+@@ -518,0 +519,51 @@
++# Phoenix: one mainline and one stock name per physical TSENS channel.
++CHANNELS = [(f"cpu{i}-thermal", f"cpu-0-{i}-usr") for i in range(4)] + [
++    (f"cpu{i + 4}-{side}-thermal", f"cpu-1-{bank * 4 + i}-usr")
++    for bank, side in enumerate(("top", "bottom")) for i in range(4)
++] + [(f"gpu-{side}-thermal", f"gpuss-{i}-usr") for i, side in enumerate(("top", "bottom"))]
++
++
++class Coverage:
++    """Keep the original valid-sample history for shutdown, never as proof of current coverage."""
++
++    def __init__(self, zones: Zones) -> None:
++        self.zones = zones
++        self.sensors = [Sensor(name, "") for name, _ in CHANNELS]
++        self.scan_at = float("-inf")
++        self.last = None
++        self.needed = 0
++
++    def sample(self, now: float) -> bool:
++        if now >= self.scan_at:
++            self.scan_at = now + RETRY
++            try:
++                inventory = self.zones.kinds()
++            except (OSError, ValueError):
++                inventory = []
++            for sensor, aliases in zip(self.sensors, CHANNELS):
++                paths = [path for kind, path in inventory if kind in aliases]
++                sensor.path = paths[0] if len(paths) == 1 else ""
++        complete = True
++        for sensor, aliases in zip(self.sensors, CHANNELS):
++            value = None
++            if sensor.path:
++                # A numeric zone can disappear or be reused. Never follow an old open descriptor.
++                path = Path(sensor.path)
++                try:
++                    if path.with_name("type").read_text().strip() in aliases:
++                        raw = path.read_bytes()
++                        if raw.endswith(b"\n") and raw[:-1].isdigit():
++                            value = int(raw)
++                except (OSError, ValueError):
++                    pass
++            sensor.add(value)
++            if value is None or not VALID[0] <= value <= VALID[1]:
++                complete = False
++        if self.last is not None and now - self.last >= WINDOW * PERIOD:
++            self.needed = WINDOW
++        self.last = now
++        # Once interrupted, replace every slot before trusting the means again.
++        self.needed = max(0, self.needed - 1) if complete else WINDOW
++        return self.needed == 0
++
++
+@@ -533,0 +585 @@
++        coverage: Coverage | None = None,
+@@ -535,0 +588,3 @@
++        self.coverage = coverage
++        if coverage is not None:
++            sensors = coverage.sensors
+@@ -568,2 +623,6 @@
+-        for s in self.sensors:
+-            s.add(self.read(s.path))
++        if self.coverage is None:
++            for s in self.sensors:
++                s.add(self.read(s.path))
++            complete = True
++        else:
++            complete = self.coverage.sample(now)
+@@ -574 +633,9 @@
+-        duty, reason = self.controller.step(hottest_mean, hottest_now)
++        watch_mean = hottest_mean
++        if complete:
++            duty, reason = self.controller.step(hottest_mean, hottest_now)
++        else:
++            # Do not seed table hysteresis with forced duty or clear an existing boost.
++            if hottest_now is not None and hottest_now >= self.controller.boost_on:
++                self.controller.boosting = True
++            hottest_mean, hottest = None, None
++            duty, reason = self.controller.boost_duty, "failsafe"
+@@ -584 +651 @@
+-        self.watch(now, hottest_mean)
++        self.watch(now, watch_mean)
+@@ -599 +666 @@
+-            "sensors": {s.name: {"now_c": c(s.now), "mean_c": c(s.mean())} for s in self.sensors},
++            "sensors": {s.name: {"now_c": c(s.now), "mean_c": c(s.mean()) if complete else None} for s in self.sensors},
