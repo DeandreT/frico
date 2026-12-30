@@ -1,0 +1,14 @@
+Copyright 2026, overpressure contributors.
+SPDX-License-Identifier: BSL-1.0
+--- a/pico4_hmd.c
++++ b/pico4_hmd.c
+@@ -1865,5 +1865,4 @@ pico4_hmd_create
+-	if (ipd_ret == 0 || h->initial_brightness >= 0) {
+-		if (os_thread_helper_init(&h->ipd_oth) != 0 || os_thread_helper_start(&h->ipd_oth, ipd_thread, h) != 0) {
+-			h->initial_brightness = -1;
+-			P4_WARN(h, "Cannot monitor the lens separation or adjust the backlight");
+-		}
++	// Keep polling IPD after startup timeouts. Brightness still requires a valid initial read.
++	if (os_thread_helper_init(&h->ipd_oth) != 0 || os_thread_helper_start(&h->ipd_oth, ipd_thread, h) != 0) {
++		h->initial_brightness = -1;
++		P4_WARN(h, "Cannot monitor the lens separation or adjust the backlight");
