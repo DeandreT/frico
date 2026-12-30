@@ -16,6 +16,7 @@ priv fn reason(error: frico.permanent.Error) -> str {
         .GuardMarker => "missing guarded init marker",
         .SpecMarker => "wrong permanent specification",
         .StateSpec(cause) => "invalid guarded state: $cause",
+        .RootSpec(cause) => "invalid root specification: $cause",
         .ConflictingProfile => "conflicting profile",
         .UpdateHelper => "missing update helper"
     }

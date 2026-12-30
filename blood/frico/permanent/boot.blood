@@ -66,6 +66,12 @@ pub fn boot_layout(image: [u8]) -> BootLayout fails { BootError } {
 
 /// Compare the complete gzip representation before decoding the embedded slice.
 pub fn check_pair(image: [u8], companion: [u8]) -> u64 fails { BootError } {
+    let (count, _) = inspect_pair(image, companion)?
+    count
+}
+
+/// Return the count and the binding from the same validated archive.
+pub fn inspect_pair(image: [u8], companion: [u8]) -> (u64, RootSpec) fails { BootError } {
     let layout = boot_layout(image)?
     let start = layout.ramdisk_offset
     let embedded = image[start..start + layout.ramdisk_size]
@@ -73,6 +79,6 @@ pub fn check_pair(image: [u8], companion: [u8]) -> u64 fails { BootError } {
     let raw = std.compress.gzip.decompress(embedded, MAX_BYTES) catch {
         cause => fail .Compression(cause)
     }
-    let report = inventory(raw) catch { cause => fail .Permanent(cause) }
-    report.members.len()
+    let (report, root) = inspect_archive(raw) catch { cause => fail .Permanent(cause) }
+    (report.members.len(), move root)
 }

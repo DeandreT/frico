@@ -11,7 +11,8 @@ pub enum Required { Init, Permanent, Board, Root, State }
 pub enum Error {
     TooLarge, Archive(vesicle.Error), Tail, Utf8, Path, Duplicate,
     Missing(Required), Mode(Required), Length(Required),
-    InitMarker, GuardMarker, SpecMarker, StateSpec(StateError), ConflictingProfile, UpdateHelper
+    InitMarker, GuardMarker, SpecMarker, StateSpec(StateError), RootSpec(RootError),
+    ConflictingProfile, UpdateHelper
 }
 
 @derive(std.Json)
@@ -30,7 +31,7 @@ priv fn required(file: Required) -> str {
     }
 }
 
-priv fn check(file: Required, mode: u32, data: [u8]) fails { Error } {
+priv fn check(file: Required, mode: u32, data: [u8]) -> Option<RootSpec> fails { Error } {
     // Exact regular-file modes from pack.py: 0100755 and 0100400.
     let expected: u32 = if file == .Init { 0x81ed } else { 0x8100 }
     if mode != expected { fail .Mode(file) }
@@ -51,13 +52,22 @@ priv fn check(file: Required, mode: u32, data: [u8]) fails { Error } {
         .State => {
             let _ = parse_guarded(data) catch { cause => fail .StateSpec(cause) }
         },
-        .Board | .Root => {}
+        .Root => {
+            let spec = parse_root(data) catch { cause => fail .RootSpec(cause) }
+            return .Some(move spec)
+        },
+        .Board => {}
     }
+    .None
 }
 
-/// One expanded pack.py archive. Validate markers and state in their named
-/// records; no payload becomes part of the report.
+/// Keep the parsed root binding out of the serializable inventory.
 pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
+    let (report, _) = inspect_archive(bytes)?
+    move report
+}
+
+priv fn inspect_archive(bytes: [u8]) -> (Inventory, RootSpec) fails { Error } {
     if bytes.len() > MAX_BYTES { fail .TooLarge }
     let reader = vesicle.Reader.new(bytes, vesicle.Limits {
         entries: 65536, name: 4096, total_names: 16777216,
@@ -66,6 +76,7 @@ pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
     let files = [Required.Init, .Permanent, .Board, .Root, .State]
     let seen = std.Set.new<str>()
     let members: Vec<Member> = []
+    let root: Option<RootSpec> = .None
     loop {
         let record = reader.next() catch { cause => fail .Archive(cause) }
         match record {
@@ -78,7 +89,8 @@ pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
                     && !seen.contains("private/usr/local/bin/frico-steam-update") {
                     fail .UpdateHelper
                 }
-                return Inventory { members: move members, end }
+                let .Some(spec) = move root else { fail .Missing(.Root) }
+                return (Inventory { members: move members, end }, move spec)
             },
             .Entry(entry) => {
                 let name = std.text.from_utf8_slice(entry.name) catch {
@@ -95,7 +107,12 @@ pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
                     fail .ConflictingProfile
                 }
                 for file in files {
-                    if name == required(file) { check(file, entry.mode, entry.data)? }
+                    if name == required(file) {
+                        if check(file, entry.mode, entry.data)? is .Some(spec) {
+                            root = .Some(move spec)
+                        }
+                        break
+                    }
                 }
                 members.push(Member { name: move name, mode: entry.mode, length: entry.data.len() })
             }

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+namespace bootpair
+
+// Read the closed file through one descriptor. Never allocate from its size.
+priv fn matches_root(path: str, spec: frico.permanent.RootSpec) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.len != spec.length { return false }
+    let hash = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    while offset < spec.length {
+        let left = spec.length - offset
+        let size = if left < 1048576 { left } else { 1048576 }
+        chunk.clear()
+        if std.sys.Fs.read_at(fd, offset, size, mut chunk)? != size { return false }
+        hash.update(chunk)
+        offset += size
+    }
+    chunk.clear()
+    if std.sys.Fs.read_at(fd, offset, 1, mut chunk)? != 0 { return false }
+    std.enc.hex_str(hash.finish()) == spec.sha256
+}
