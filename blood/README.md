@@ -21,6 +21,46 @@ blood --frozen test --engine native
 blood --frozen test --engine vm --seeds 128
 ```
 
+## Permanent initramfs inventory
+
+`permanentcheck` reads gzip bytes on stdin and writes a JSON inventory
+on success. Keep that output local: it contains every member name. An
+input error returns nonzero without an inventory. No files are extracted.
+
+```bash
+blood --frozen build permanentcheck.main -o "$work/permanentcheck"
+# Generated comparison with the Python producer and reader (Python 3.12+)
+PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
+    python3 -B ../bringup/full/compare_permanent.py "$work/permanentcheck"
+# For an existing input: "$work/permanentcheck" <initramfs.gz
+```
+
+`frico.permanent.inventory` takes the expanded bytes of one `070701`
+archive from the [permanent packer](../bringup/full/pack.py). It returns
+`members` in archive order, each with a UTF-8 `name`, numeric `mode` and
+payload `length` in bytes. `end` is the offset after the four-byte-aligned
+trailer and must equal the expanded length. This producer adds no outer
+block padding. Multiple gzip members may encode the one archive.
+
+The adapter buffers up to 512 MiB each of compressed and expanded input.
+Vesicle limits ordinary entries to 65,536 and names to 4,096 bytes each
+and 16 MiB total, including terminators. Paths must be unique, relative
+and free of empty, `.` and `..` components. Vesicle also checks hex
+fields, zero checksums and internal padding that the Python inventory
+reader skips.
+
+The checker requires a regular `0755` init of at most 4 MiB with the
+guard and permanent markers and no installed-trial marker. It checks
+the exact `permanent-return.spec` bytes and requires that file, `board.ext4`,
+`state.spec` and `root.spec` to be nonempty regular `0400` files. The
+state specification is limited to 256 bytes. Trial and display specs,
+trial status paths and the update service without its helper are refused.
+
+These checks cover inventory and marker agreement only. A same-length
+payload substitution may leave the report unchanged. Keep the existing
+ELF, state, board, payload integrity and boot checks; this tool verifies
+neither signatures nor bootability.
+
 ## Seat archive inventory
 
 `seatcheck` takes the same three closed files as

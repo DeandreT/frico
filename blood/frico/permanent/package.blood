@@ -1,0 +1,15 @@
+Package {
+    name: "frico.permanent"
+    src: "."
+    caps: []
+    deps: [
+        Dep {
+            name: "vesicle"
+            source: .Git {
+                url: "https://github.com/DeandreT/bloodbank.git"
+                rev: "68af1c695983ccf1da31423262a096d8f0ff38bf"
+                path: "libraries/vesicle"
+            }
+        }
+    ]
+}
