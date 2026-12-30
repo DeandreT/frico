@@ -31,7 +31,9 @@ priv fn required(file: Required) -> str {
     }
 }
 
-priv fn check(file: Required, mode: u32, data: [u8]) -> Option<RootSpec> fails { Error } {
+priv enum Binding { Root(RootSpec), Measurement(str), None }
+
+priv fn check(file: Required, mode: u32, data: [u8]) -> Binding fails { Error } {
     // Exact regular-file modes from pack.py: 0100755 and 0100400.
     let expected: u32 = if file == .Init { 0x81ed } else { 0x8100 }
     if mode != expected { fail .Mode(file) }
@@ -50,11 +52,12 @@ priv fn check(file: Required, mode: u32, data: [u8]) -> Option<RootSpec> fails {
             if !std.bytes.eq(data, MARKER) { fail .SpecMarker }
         },
         .State => {
-            let _ = parse_guarded(data) catch { cause => fail .StateSpec(cause) }
+            let state = parse_guarded(data) catch { cause => fail .StateSpec(cause) }
+            return .Measurement(move state.measurement)
         },
         .Root => {
             let spec = parse_root(data) catch { cause => fail .RootSpec(cause) }
-            return .Some(move spec)
+            return .Root(move spec)
         },
         .Board => {}
     }
@@ -67,7 +70,9 @@ pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
     move report
 }
 
-priv fn inspect_archive(bytes: [u8]) -> (Inventory, RootSpec) fails { Error } {
+pub struct FrameBinding { pub root: RootSpec, pub measurement: str }
+
+priv fn inspect_archive(bytes: [u8]) -> (Inventory, FrameBinding) fails { Error } {
     if bytes.len() > MAX_BYTES { fail .TooLarge }
     let reader = vesicle.Reader.new(bytes, vesicle.Limits {
         entries: 65536, name: 4096, total_names: 16777216,
@@ -77,6 +82,7 @@ priv fn inspect_archive(bytes: [u8]) -> (Inventory, RootSpec) fails { Error } {
     let seen = std.Set.new<str>()
     let members: Vec<Member> = []
     let root: Option<RootSpec> = .None
+    let measurement: Option<str> = .None
     loop {
         let record = reader.next() catch { cause => fail .Archive(cause) }
         match record {
@@ -90,7 +96,9 @@ priv fn inspect_archive(bytes: [u8]) -> (Inventory, RootSpec) fails { Error } {
                     fail .UpdateHelper
                 }
                 let .Some(spec) = move root else { fail .Missing(.Root) }
-                return (Inventory { members: move members, end }, move spec)
+                let .Some(pin) = move measurement else { fail .Missing(.State) }
+                return (Inventory { members: move members, end },
+                    FrameBinding { root: move spec, measurement: move pin })
             },
             .Entry(entry) => {
                 let name = std.text.from_utf8_slice(entry.name) catch {
@@ -108,8 +116,11 @@ priv fn inspect_archive(bytes: [u8]) -> (Inventory, RootSpec) fails { Error } {
                 }
                 for file in files {
                     if name == required(file) {
-                        if check(file, entry.mode, entry.data)? is .Some(spec) {
-                            root = .Some(move spec)
+                        let binding = check(file, entry.mode, entry.data)?
+                        match move binding {
+                            .Root(spec) => { root = .Some(move spec) },
+                            .Measurement(pin) => { measurement = .Some(move pin) },
+                            .None => {}
                         }
                         break
                     }

@@ -14,7 +14,7 @@ from frico_vm.initramfs import encode_cpio_newc
 import pack
 from provision import embedded, file_hash
 from state_spec import StateSpec
-from storage import verity_digest
+from storage import reuse, verity_digest
 
 PAGE = 4096
 
@@ -160,19 +160,23 @@ def main(exe: Path, root: Path) -> None:
     if embedded(root, "state.spec") != legacy:
         raise AssertionError("expected embedded legacy fixture")
     check(b"permanent archive")
-    # Exercise multiple reads, including a partial last chunk. Recompute the
-    # independent verity measurement only for this small generated fixture.
+
+    def bind(pin: str, measurement: str) -> None:
+        fields = {
+            "root.spec": f"btrfs\n{frame.stat().st_size}\n{pin}\n5\n".encode(),
+            "state.spec": StateSpec("a" * 32, measurement, 8192).encode(),
+        }
+        bound = [replace(e, data=fields.get(e.path, e.data)) for e in entries]
+        wrap(gzip.compress(encode_cpio_newc(bound), mtime=0))
+        for name, expected in fields.items():
+            if embedded(root, name) != expected:
+                raise AssertionError("provision recovered a different specification")
+
+    # Exercise multiple reads, including a partial last chunk.
     data = bytes(range(256)) * 8192 + bytes(PAGE)
     frame.write_bytes(data)
-    spec = f"btrfs\n{len(data)}\n{file_hash(frame)}\n5\n".encode()
-    guarded = StateSpec("a" * 32, verity_digest(frame), 1 << 30).encode()
-    fields = {"root.spec": spec, "state.spec": guarded}
-    bound = [replace(e, data=fields.get(e.path, e.data)) for e in entries]
-    wrap(gzip.compress(encode_cpio_newc(bound), mtime=0))
-    if embedded(root, "root.spec") != spec:
-        raise AssertionError(
-            "provision did not recover the generated root specification"
-        )
+    bind(file_hash(frame), verity_digest(frame))
+    spec = embedded(root, "root.spec")
     check()
     check(frame=frame)
     for other in (data[:-1] + b"x", data[:-PAGE], data + bytes(PAGE)):
@@ -180,6 +184,35 @@ def main(exe: Path, root: Path) -> None:
         if f"btrfs\n{frame.stat().st_size}\n{file_hash(frame)}\n5\n".encode() == spec:
             raise AssertionError("expected a different root binding")
         check(b"supplied root does not match", frame=frame)
+
+    # One more leaf after a full level needs a padded singleton sibling.
+    # Use the same generated block pattern as the Linux kernel vectors.
+    for blocks in (1, 2, 127, 128, 129, 16383, 16384, 16385):
+        with frame.open("wb") as out:
+            for index in range(blocks):
+                out.write(struct.pack("<I", index) * (PAGE // 4))
+        pin = file_hash(frame)
+        measurement = verity_digest(frame)
+        bind(pin, measurement)
+        check(frame=frame)
+
+    # Each field individually remains canonical. Without the file neither
+    # disagreement is observable. With it both comparisons must run.
+    bind(pin, pin)
+    check()
+    check(b"supplied root does not match", frame=frame)
+    record = root / "state.spec"
+    record.write_bytes(embedded(root, "state.spec"))
+    try:
+        reuse(frame, record, file_hash(record))
+    except ValueError as error:
+        if "does not match Frame root" not in str(error):
+            raise
+    else:
+        raise AssertionError("reuse accepted the whole-file hash as fs-verity")
+    bind(measurement, measurement)
+    check()
+    check(b"supplied root does not match", frame=frame)
     print(f"Checked {count} synthetic Phoenix pairs")
 
 

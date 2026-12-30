@@ -31,7 +31,7 @@ extracts members.
 ```bash
 blood --frozen build bootpair.main -o "$work/bootpair"
 "$work/bootpair" /path/to/boot.img /path/to/initramfs.gz
-# Also compare a supplied Frame root against the embedded root.spec:
+# Also compare a supplied Frame root against root.spec and state.spec:
 "$work/bootpair" /path/to/boot.img /path/to/initramfs.gz /path/to/frame.btrfs
 ```
 
@@ -51,13 +51,14 @@ identical contents can break the pairing. The host command buffers both
 regular files (UTF-8 paths, 96 MiB each) and up to 512 MiB of expanded
 data. The file ceiling says nothing about a particular partition's size.
 
-Without a third argument, `bootpair` checks the root record's format only.
-With a root, it uses the binding returned by `frico.permanent.inspect_pair`
-from that same archive. It opens one regular file, rejects a final symlink,
-checks length, streams at most 1 MiB per read through `std.crypto.Sha256`
-and checks EOF and the digest before printing the count. Keep writers
-closed throughout. This comparison detects a different supplied file;
-it cannot authenticate a set of files replaced together.
+Without a third argument, `bootpair` checks both records' formats but
+cannot tell whether either digest matches a root. With a root, it uses
+`frico.permanent.inspect_frame` to obtain both bindings from that same
+archive. It opens one regular file, rejects a final symlink and checks
+the exact length. Each read supplies up to 1 MiB to both the whole-file
+SHA-256 and the fs-verity calculation. EOF and both digests must match
+before the command prints the count. Keep writers closed throughout.
+The comparison cannot authenticate a set of files replaced together.
 
 The Android ID is opaque. The check cannot verify signatures, validate
 kernel or DTB contents, inspect a device or establish bootability. Keep
@@ -131,10 +132,18 @@ the permanent producer always writes subvolume 5.
 
 The `root.spec` digest covers all bytes of the supplied file. Installed
 PID 1 uses the separate `state.spec` fs-verity measurement when opening
-the stored root. Neither command verifies fs-verity, filesystem structure
-or actual storage. Keep the existing ELF, partition, guard, integrity and
-boot checks. The optional SHA-256 comparison uses Blood's experimental
-standard library and makes no authentication claim.
+the stored root. Like [`storage.verity_digest`](../bringup/full/storage.py),
+`frico.permanent.Verity` computes Linux fs-verity v1 for nonempty aligned
+input with SHA-256, no salt and 4 KiB blocks. Each tree block holds up
+to 128 digests, with zero padding for incomplete groups. A single leaf
+is already the tree root. The measurement hashes the 256-byte descriptor
+containing the file size and tree root. Only one pending block per level
+is needed.
+
+This offline calculation uses Blood's experimental standard library.
+It neither enables nor queries kernel enforcement on the supplied file.
+It cannot verify filesystem structure, installed media or the actual
+guard. Keep the existing ELF, partition, guard, integrity and boot checks.
 
 ## Seat archive inventory
 
