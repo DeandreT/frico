@@ -11,6 +11,9 @@ test "init carries both markers but only the spec is an exact match" {
     let assert .Err(.InitMarker) = try check(.Init, 0x81ed, "FRICO_STATE_V2 guard verified")
     let mixed = "${init}FRICO_INSTALLED_TRIAL_V1\n"
     let assert .Err(.ConflictingProfile) = try check(.Init, 0x81ed, mixed)
+    let display = "${init}FRICO_DISPLAY_RAM_V1"
+    check(.Init, 0x81ed, display)?
+    let assert .Err(.ConflictingProfile) = try check(.Init, 0x81ed, "${display}\nmore")
 }
 
 test "archive errors preserve the reader cause" {

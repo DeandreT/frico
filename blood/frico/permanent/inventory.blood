@@ -40,7 +40,8 @@ priv fn check(file: Required, mode: u32, data: [u8]) fails { Error } {
             if data.len() > 4 * 1024 * 1024 { fail .Length(file) }
             if std.bytes.rfind(data, MARKER).is_none() { fail .InitMarker }
             if std.bytes.rfind(data, "FRICO_STATE_V2 guard verified").is_none() { fail .GuardMarker }
-            if std.bytes.rfind(data, "FRICO_INSTALLED_TRIAL_V1\n").is_some() {
+            if std.bytes.rfind(data, "FRICO_INSTALLED_TRIAL_V1\n").is_some()
+                || std.bytes.rfind(data, "FRICO_DISPLAY_RAM_V1\n").is_some() {
                 fail .ConflictingProfile
             }
         },
@@ -88,6 +89,8 @@ pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
                 }
                 if !seen.insert(name.clone()) { fail .Duplicate }
                 if name == "installed-trial.spec" || name == "display-test.spec"
+                    || name == "private/usr/lib/frico/display-test"
+                    || name.contains("/frico-display-test.")
                     || name.ends_with("/root-status") || name.contains("frico-root-status.service") {
                     fail .ConflictingProfile
                 }

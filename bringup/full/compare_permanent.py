@@ -18,12 +18,15 @@ GUARD = b"FRICO_STATE_V2 guard verified"
 INIT = b"\xff" + pack.PERMANENT_MARKER + b"\x00" + GUARD
 SERVICE = "private/usr/lib/systemd/user/frico-steam-update.service"
 HELPER = "private/usr/local/bin/frico-steam-update"
+DISPLAY = b"FRICO_DISPLAY_RAM_V1\n"
+DISPLAY_HELPER = "private/usr/lib/frico/display-test"
 
 
 def profile(binary: bytes, additions: list[CpioEntry]) -> list[CpioEntry]:
     entries = pack.entries(None, []) + additions
     pack.require_guarded_init(binary)
     pack.permanent_profile(entries, binary, True)
+    pack.display_profile(entries, None, binary, volatile_frame=False)
     state = StateSpec("a" * 32, "b" * 64, 8192).encode()
     return [
         *entries,
@@ -106,6 +109,16 @@ def main(exe: Path) -> None:
     ]
     extended = profile(INIT, extra)
     run(gzip.compress(encode_cpio_newc(extended)), extended)
+    near = profile(
+        INIT + DISPLAY[:-1],
+        [
+            CpioEntry(DISPLAY_HELPER + ".bak", 0o100755, DISPLAY),
+            CpioEntry("private/other/display-test", 0o100755),
+            CpioEntry("private/frico-display-test-extra.service", 0o100644),
+            CpioEntry("private/xfrico-display-test.service", 0o100644),
+        ],
+    )
+    run(gzip.compress(encode_cpio_newc(near)), near)
     # Same lengths and metadata, different ordinary bytes: no integrity claim.
     changed = [
         replace(e, data=b"x" * len(e.data)) if e.path == "board.ext4" else e
@@ -117,6 +130,9 @@ def main(exe: Path) -> None:
         (GUARD, []),
         (pack.PERMANENT_MARKER, []),
         (INIT + pack.TRIAL_MARKER, []),
+        (INIT + DISPLAY + b"\0", []),
+        (INIT, [CpioEntry(DISPLAY_HELPER, 0o100755)]),
+        (INIT, [CpioEntry("private/etc/frico-display-test.timer.d/a", 0o100644)]),
         (INIT, [extra[0]]),
         (INIT, [CpioEntry("private/bin/root-status", 0o100755)]),
         (INIT, [CpioEntry("private/frico-root-status.service.d/a", 0o100644)]),
