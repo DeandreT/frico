@@ -283,6 +283,9 @@ class Staging(unittest.TestCase):
             fake = Path(tmp) / "fixture"
             fake.write_bytes(b"generated")
             subprocess.run(["sh", here / "stage.sh", root, fake, fake], check=True)
+            self.assertFalse(
+                (root / "usr/libexec/frico/controls/setup_report.py").exists()
+            )
             unit = "frico-pico-controls.service"
             link = root / "etc/systemd/user/steamvr.service.wants" / unit
             self.assertEqual(str(link.readlink()), "/usr/lib/systemd/user/" + unit)

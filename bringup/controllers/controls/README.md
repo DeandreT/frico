@@ -90,6 +90,30 @@ leave Fastboot selected for a later restart. If the outcome is uncertain,
 the restart may already be in progress. Do not retry. A displayed selection
 is the last observation; another caller can change it.
 
+## Setup Report (future permanent builds)
+
+The existing #1475 installation does not include this viewer. A future
+permanent build needs both this version of Controls and the optional
+[local report command](../../root-status/report/README.md). You can use
+it only while SteamVR makes the PICO Controls tab accessible.
+
+Choose **Maintenance → Setup Report → Current** or **Previous**. The panel
+reads visible journal tails for the current boot or the previous retained
+boot. Missing boots can be skipped. Atomupd and RAUC show SteamOS update
+markers, including errors that may coexist with progress. Compositor
+SIGXCPU candidates may lack verification. These observations cannot
+establish an update outcome or diagnose a crash.
+
+From **Current**, choose **History + Audio** for undated Steam client
+history, the current default mixer level and mute flag, and Steam's volume
+handler setting. History may span boots. The mixer value is a scalar;
+it cannot establish audibility or whether a key worked.
+
+**Partial** means evidence may be missing. **Unavailable** can mean
+limited access, a missing tool or a failed read. **No data** means no
+usable rows were found. Cancel or hide the tab to discard the read.
+The viewer saves nothing and requests neither restart.
+
 ## Steam Update (permanent installations)
 
 **Try Again** retries setup. **Help** returns to setup. Neither requests

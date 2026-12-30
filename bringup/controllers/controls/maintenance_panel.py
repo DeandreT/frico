@@ -6,6 +6,7 @@ from threading import Event
 
 import maintenance
 from panel import Panel
+import setup_report
 import steam_update
 
 
@@ -35,11 +36,14 @@ class MaintenancePanel(Panel):
     def __init__(self, pool: Executor) -> None:
         self.request: Future[maintenance.Result] | None = None
         self.update: Future[steam_update.Result] | None = None
+        self.reading: Future[list[setup_report.Page]] | None = None
+        self.pages: list[setup_report.Page] = []
         self.confirmed = False
         self.unread = False
         super().__init__(pool)
 
     def home(self) -> None:
+        self.pages.clear()
         super().home()
         if not self.confirmed:
             self.buttons += ("MAINTENANCE",)
@@ -47,6 +51,10 @@ class MaintenancePanel(Panel):
                 self.buttons += ("STEAM UPDATE",)
 
     def hide(self) -> None:
+        if self.reading is not None:
+            self.cancel_read.set()
+            self.show("CLOSING REPORT", [])
+            return
         if self.update is not None:
             return
         if self.request is None:
@@ -59,6 +67,21 @@ class MaintenancePanel(Panel):
         self.decision.decline()
         self.show("CANCELLING", ["NO RESTART REQUESTED."])
 
+    def _scope(self) -> None:
+        self.pages.clear()
+        self.show(
+            "SETUP REPORT",
+            [
+                "READ ONLY. MARKERS DO NOT CONFIRM AN UPDATE.",
+                "CURRENT ALSO SHOWS STEAM HISTORY AND AUDIO.",
+                "PREVIOUS USES THE LAST VISIBLE RETAINED BOOT.",
+                "MISSING BOOTS MAY BE SKIPPED.",
+            ],
+            "BACK",
+            "CURRENT",
+            "PREVIOUS",
+        )
+
     def click(self, label: str) -> None:
         if self.stopping.is_set() or self.job or label not in self.buttons:
             return
@@ -70,7 +93,24 @@ class MaintenancePanel(Panel):
                 self.show("REQUESTING RESTART", ["WAIT FOR THE RESULT."])
                 self.decision.answer.set()
             return
-        if label == "STEAM UPDATE":
+        if self.reading is not None:
+            self.hide()
+        elif label == "SETUP REPORT" or (label == "BACK" and self.pages):
+            self._scope()
+        elif label in ("CURRENT", "PREVIOUS"):
+            self.cancel_read = Event()
+            self.show("READING REPORT", ["READING LOCAL EVIDENCE."], "CANCEL")
+            self.reading = self.pool.submit(
+                setup_report.report,
+                label == "PREVIOUS",
+                self.cancel_read,
+                self.stopping,
+            )
+        elif label == "HISTORY + AUDIO":
+            self.show(*self.pages[1], "BACK", "BOOT LOG")
+        elif label == "BOOT LOG":
+            self.show(*self.pages[0], "BACK", "HISTORY + AUDIO")
+        elif label == "STEAM UPDATE":
             lines = [
                 "RESTART STEAM TO CHECK FOR A CLIENT UPDATE.",
                 "SETUP MAY BE INTERRUPTED.",
@@ -89,7 +129,9 @@ class MaintenancePanel(Panel):
         elif label == "RESTART STEAM":
             self.show("REQUESTING RESTART", ["WAIT FOR STEAM."])
             self.update = self.pool.submit(steam_update.request)
-        elif label == "MAINTENANCE":
+        elif label == "MAINTENANCE" or (
+            label == "BACK" and self.title == "SETUP REPORT"
+        ):
             self.show(
                 "MAINTENANCE",
                 [
@@ -100,6 +142,8 @@ class MaintenancePanel(Panel):
                 "BACK",
                 "RESTART TO FASTBOOT",
             )
+            if setup_report.available():
+                self.buttons += ("SETUP REPORT",)
         elif label == "RESTART TO FASTBOOT":
             self.decision = _Decision(self.stopping)
             self.show("CHECKING RESTART", ["NO RESTART REQUESTED."], "CANCEL")
@@ -113,6 +157,21 @@ class MaintenancePanel(Panel):
             super().click(label)
 
     def tick(self) -> bool:
+        if self.reading is not None:
+            if not self.reading.done():
+                return False
+            job, self.reading = self.reading, None
+            if self.cancel_read.is_set():
+                self.home()
+                return True
+            self.pages = [] if job.exception() else job.result()
+            if not self.pages:
+                self.pages = [
+                    ("REPORT UNAVAILABLE", ["COULD NOT READ THE LOCAL REPORT."])
+                ]
+            buttons = ("BACK", "HISTORY + AUDIO") if len(self.pages) == 2 else ("BACK",)
+            self.show(*self.pages[0], *buttons)
+            return True
         if self.update is not None:
             if not self.update.done():
                 return False
