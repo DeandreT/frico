@@ -2,8 +2,8 @@
 use super::{Query, bounded};
 use std::{fs::File, os::unix::fs::MetadataExt};
 
-fn pid(query: &Query) -> Option<u32> {
-    let data = query(
+fn property(query: &Query, unit: &str, field: &str) -> Option<Vec<u8>> {
+    query(
         &[
             "/usr/bin/timeout",
             "-k",
@@ -13,12 +13,16 @@ fn pid(query: &Query) -> Option<u32> {
             "--user",
             "--no-pager",
             "show",
-            "steam.service",
-            "--property=MainPID",
+            unit,
+            field,
             "--value",
         ],
         32,
-    )?;
+    )
+}
+
+fn pid(query: &Query) -> Option<u32> {
+    let data = property(query, "steam.service", "--property=MainPID")?;
     let pid = std::str::from_utf8(&data).ok()?.trim().parse().ok()?;
     (pid > 1).then_some(pid)
 }
@@ -76,9 +80,12 @@ pub(super) fn mixer(data: &[u8]) -> Option<String> {
     Some(format!("{value} muted={muted}"))
 }
 
-pub(super) fn current(query: &Query) -> String {
-    let setting = active(query).unwrap_or("unavailable");
-    let output = query(
+fn default_sink(query: &Query) -> Option<String> {
+    // A listening socket alone can activate a dormant server on connect.
+    if property(query, "pipewire.service", "--property=ActiveState")? != b"active\n" {
+        return None;
+    }
+    query(
         &[
             "/usr/bin/timeout",
             "-k",
@@ -91,7 +98,11 @@ pub(super) fn current(query: &Query) -> String {
         64,
     )
     .and_then(|bytes| mixer(&bytes))
-    .unwrap_or_else(|| "unavailable".into());
+}
+
+pub(super) fn current(query: &Query) -> String {
+    let setting = active(query).unwrap_or("unavailable");
+    let output = default_sink(query).unwrap_or_else(|| "unavailable".into());
     format!(
         "Current steam.service MainPID STEAM_ENABLE_VOLUME_HANDLER: {setting}\nCurrent default sink: {output}"
     )

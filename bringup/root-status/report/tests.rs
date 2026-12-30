@@ -117,6 +117,37 @@ fn history_is_unattributed_and_never_follows_rotation() {
 }
 
 #[test]
+fn only_an_active_pipewire_service_allows_wpctl() {
+    for state in [
+        None,
+        Some("inactive\n"),
+        Some("unknown\n"),
+        Some("activating\n"),
+        Some("active\n"),
+    ] {
+        let called = std::cell::Cell::new(false);
+        let result = volume::current(&|args, _| {
+            if args.contains(&"steam.service") {
+                return Some(b"0\n".to_vec());
+            }
+            if args.contains(&"/usr/bin/wpctl") {
+                called.set(true);
+                return Some(b"Volume: 0.50\n".to_vec());
+            }
+            assert!(args.ends_with(&[
+                "show",
+                "pipewire.service",
+                "--property=ActiveState",
+                "--value"
+            ]));
+            state.map(|s| s.as_bytes().to_vec())
+        });
+        assert_eq!(called.get(), state == Some("active\n"));
+        assert_eq!(result.ends_with("sink: unavailable"), !called.get());
+    }
+}
+
+#[test]
 fn volume_is_strict_and_output_is_bounded() {
     use volume::{handler, mixer};
     assert_eq!(

@@ -38,7 +38,10 @@ cannot help until a local session is available.
   The command ignores rotated siblings. The live volume setting comes from
   the launch environment of the current `steam.service` main process (128 KiB
   maximum). This can be a launcher. It does not prove how Steam handled a
-  key. The current default sink reports the `wpctl` scalar and mute flag;
+  key. The command skips `wpctl` unless the user manager reports
+  `pipewire.service` active. If the service exits between that check and
+  connection, socket activation can still restart it. The Steam setting
+  remains independent. The default sink reports the `wpctl` scalar and mute flag;
   it cannot recover earlier volume or establish audibility.
 
 ## Optional full-build overlay
