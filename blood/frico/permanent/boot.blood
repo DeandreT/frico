@@ -72,6 +72,12 @@ pub fn check_pair(image: [u8], companion: [u8]) -> u64 fails { BootError } {
 
 /// Return the count and the binding from the same validated archive.
 pub fn inspect_pair(image: [u8], companion: [u8]) -> (u64, RootSpec) fails { BootError } {
+    let (count, binding) = inspect_frame(image, companion)?
+    (count, move binding.root)
+}
+
+/// Both file digests come from the same verified embedded archive.
+pub fn inspect_frame(image: [u8], companion: [u8]) -> (u64, FrameBinding) fails { BootError } {
     let layout = boot_layout(image)?
     let start = layout.ramdisk_offset
     let embedded = image[start..start + layout.ramdisk_size]

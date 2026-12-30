@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+namespace frico.permanent
+
+// Linux FS_IOC_MEASURE_VERITY on generated blocks filled with the
+// little-endian u32 block index, starting at zero.
+test "single leaf and padded parent agree with Linux" {
+    let block = std.bytes.Bytes.new()
+    block.resize(4096, 0)
+    let leaf = Verity.new(4096)?
+    leaf.update(block)?
+    assert std.enc.hex_str(leaf.finish()?) == "babc284ee4ffe7f449377fbf6692715b43aec7bc39c094a95878904d34bac97e"
+    let pair = Verity.new(8192)?
+    pair.update(block)?
+    for i in 0..1024 { block.put_u32_le(i * 4, 1) }
+    pair.update(block)?
+    assert std.enc.hex_str(pair.finish()?) == "d9a3dcc917094237b829ccc94fca0eda037adcacd4b6b6cdfef5d40cb718cd73"
+}
+
+test "verity requires exactly the declared number of full blocks" {
+    let assert .Err(.Geometry) = try Verity.new(0)
+    let assert .Err(.Geometry) = try Verity.new(4097)
+    let tree = Verity.new(4096)?
+    let assert .Err(.Geometry) = try tree.update("x")
+    let assert .Err(.Length) = try tree.finish()
+    let block = std.bytes.Bytes.new()
+    block.resize(4096, 0)
+    tree.update(block)?
+    let assert .Err(.Length) = try tree.update(block)
+}

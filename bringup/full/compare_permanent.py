@@ -21,6 +21,8 @@ HELPER = "private/usr/local/bin/frico-steam-update"
 DISPLAY = b"FRICO_DISPLAY_RAM_V1\n"
 DISPLAY_HELPER = "private/usr/lib/frico/display-test"
 ROOT = bytes(4096)
+# Linux FS_IOC_MEASURE_VERITY for a single zero block.
+MEASUREMENT = "babc284ee4ffe7f449377fbf6692715b43aec7bc39c094a95878904d34bac97e"
 
 
 def profile(binary: bytes, additions: list[CpioEntry]) -> list[CpioEntry]:
@@ -28,7 +30,7 @@ def profile(binary: bytes, additions: list[CpioEntry]) -> list[CpioEntry]:
     pack.require_guarded_init(binary)
     pack.permanent_profile(entries, binary, True)
     pack.display_profile(entries, None, binary, volatile_frame=False)
-    state = StateSpec("a" * 32, "b" * 64, 8192).encode()
+    state = StateSpec("a" * 32, MEASUREMENT, 8192).encode()
     return [
         *entries,
         CpioEntry("state.spec", 0o100400, state),
