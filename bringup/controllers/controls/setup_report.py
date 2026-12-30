@@ -214,7 +214,7 @@ def fan_snapshot(value: str) -> list[str]:
         return [status[value]]
     match = re.fullmatch(
         r"(table|hold|boost|failsafe) duty=([0-9]{1,3}) target=([0-9]{1,3}) "
-        r"rpm=([0-9]{1,5}) sensors=([0-9]{1,2}) peak=(unknown|[0-9]{1,3}\.[0-9])",
+        r"rpm=(unknown|[0-9]{1,5}) sensors=([0-9]{1,2}) peak=(unknown|[0-9]{1,3}\.[0-9])",
         value,
     )
     if not match:
@@ -222,7 +222,7 @@ def fan_snapshot(value: str) -> list[str]:
     reason, duty, target, rpm, count, peak = match.groups()
     if (
         max(int(duty), int(target)) > 100
-        or int(rpm) > 65535
+        or (rpm != "unknown" and int(rpm) > 65535)
         or int(count) > 14
         or (peak != "unknown" and (count != "14" or not 0 < float(peak) <= 110))
     ):
@@ -233,14 +233,19 @@ def fan_snapshot(value: str) -> list[str]:
         "boost": "BOOST - HIGH TEMPERATURE PROTECTION",
         "failsafe": "FAILSAFE - NO USABLE TEMPERATURE MEAN",
     }
+    peak_line = f"HOTTEST READING: {peak} C"
+    if peak == "unknown":
+        peak_line = (
+            "PEAK UNAVAILABLE"
+            if count == "14"
+            else "INCOMPLETE SENSOR DATA - PEAK UNKNOWN"
+        )
     return [
         explanation[reason],
         f"ACKNOWLEDGED: {duty} PCT   TARGET: {target} PCT",
-        f"LAST REPORTED SPEED: {rpm} RPM",
+        "SPEED UNAVAILABLE" if rpm == "unknown" else f"LAST REPORTED SPEED: {rpm} RPM",
         f"CPU AND GPU READINGS: {count} OF 14",
-        "INCOMPLETE SENSOR DATA - PEAK UNKNOWN"
-        if peak == "unknown"
-        else f"HOTTEST READING: {peak} C",
+        peak_line,
         "REOPEN CURRENT FOR A NEW SNAPSHOT.",
     ]
 

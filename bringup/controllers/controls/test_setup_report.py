@@ -84,6 +84,32 @@ class SetupReport(unittest.TestCase):
         self.fastboot.assert_not_called()
         self.steam.assert_not_called()
 
+    def test_wake_and_unconfirmed_peak(self) -> None:
+        fan = "table duty=45 target=45 rpm=unknown sensors=14 peak=unknown"
+        current = CURRENT + PERIODIC + APPLY + "Current fan: " + fan + "\n"
+        self.script(f"print({current!r}, end='')")
+        self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
+        self.complete()
+        self.click("FAN")
+        self.assertEqual(
+            self.ui.lines[:5],
+            [
+                "TABLE - TEMPERATURE CURVE",
+                "ACKNOWLEDGED: 45 PCT   TARGET: 45 PCT",
+                "SPEED UNAVAILABLE",
+                "CPU AND GPU READINGS: 14 OF 14",
+                "PEAK UNAVAILABLE",
+            ],
+        )
+        self.assertIn(
+            "LAST REPORTED SPEED: 0 RPM",
+            report.fan_snapshot(fan.replace("rpm=unknown", "rpm=0")),
+        )
+        self.assertEqual(
+            report.fan_snapshot(fan.replace("rpm=unknown", "rpm=null")),
+            ["FAN DATA UNAVAILABLE."],
+        )
+
     def test_fan_evidence(self) -> None:
         for status in ("unavailable", "mcu-error", "stale", "sleep"):
             lines = report.fan_snapshot(status)

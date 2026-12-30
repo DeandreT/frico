@@ -60,12 +60,15 @@ fn summarize(state: &Value, now: f64) -> Option<String> {
     let reason = state["reason"].as_str()?;
     let target = state["target"].as_u64()?;
     let duty = state["duty"].as_u64()?;
-    let rpm = state["rpm"].as_u64()?;
+    // Sleep clears the tachometer until the next scheduled read after wake.
+    let rpm = match state.get("rpm")? {
+        Value::Null => "unknown".to_owned(),
+        value => u16::try_from(value.as_u64()?).ok()?.to_string(),
+    };
     if !matches!(reason, "table" | "hold" | "boost" | "failsafe")
         || state["boost"].as_bool()? != (reason == "boost")
         || target > 100
         || duty > 100
-        || rpm > u16::MAX.into()
     {
         return None;
     }
@@ -138,11 +141,29 @@ mod tests {
     }
 
     #[test]
+    fn wake_before_next_speed_read() {
+        let mut s = sample();
+        s["rpm"] = Value::Null;
+        s["sleep"] = json!(true);
+        assert_eq!(summarize(&s, 1000.0).unwrap(), "sleep");
+        s["sleep"] = json!(false);
+        assert_eq!(
+            summarize(&s, 1001.0).unwrap(),
+            "table duty=45 target=45 rpm=unknown sensors=14 peak=74.2"
+        );
+        s["rpm"] = json!(0);
+        assert!(summarize(&s, 1001.0).unwrap().contains(" rpm=0 "));
+        s.as_object_mut().unwrap().remove("rpm");
+        assert_eq!(summarize(&s, 1001.0), None);
+    }
+
+    #[test]
     fn withhold_bad_or_inconsistent_evidence() {
         for (key, bad) in [
             ("duty", json!(101)),
             ("target", json!(-1)),
             ("rpm", json!(65536)),
+            ("rpm", json!("unknown")),
             ("reason", json!("private")),
             ("boost", json!(true)),
             ("error", json!(false)),
