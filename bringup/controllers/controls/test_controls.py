@@ -116,6 +116,51 @@ class Controls(unittest.TestCase):
         )
         self.assertEqual(self.ui.lines[-1], "READBACK: 61.47 MM")
 
+    def test_fresh_jitter_keeps_confirmed_target_and_readback(self) -> None:
+        for current in ("63.98", "64.02"):
+            self.sent.clear()
+            self.answers = ["64.00", current, "64.50", "64.49"]
+            self.press("LENS IPD", "+ 0.5", "REVIEW", "MOVE LENSES")
+            self.assertEqual(
+                self.sent,
+                [
+                    [panel.LENS],
+                    [panel.LENS],
+                    [panel.LENS, "set", "64.50"],
+                    [panel.LENS],
+                ],
+            )
+            self.assertEqual(self.ui.lines[-1], "READBACK: 64.49 MM")
+            self.press("BACK")
+
+    def test_changed_or_missing_preflight_never_retries(self) -> None:
+        for before, current, target in (
+            (6400, "64.03", 6450),
+            (6400, "63.97", 6350),
+            (6200, "61.99", 6250),
+            (6199, "62.00", 6249),
+            (5801, "58.00", 5800),
+            (7199, "72.01", 7200),
+        ):
+            self.answers = [current]
+            self.assertEqual(
+                panel.move(before, target, True, Event())[0],
+                "READING CHANGED - NO MOVE",
+            )
+        for failure in ("invalid", subprocess.TimeoutExpired("fake", 4)):
+            self.answers = ["64.00", failure]
+            self.press("LENS IPD", "+ 0.5", "REVIEW", "MOVE LENSES")
+            self.assertEqual(self.ui.lines[0], "READING UNAVAILABLE - NO MOVE")
+            self.assertEqual(self.ui.lines[-1], "READBACK: UNAVAILABLE")
+            self.press("BACK")
+        self.answers = ["64.00"]
+        with patch.object(panel.time, "clock_gettime", side_effect=[10, 14]):
+            self.assertEqual(
+                panel.move(6400, 6450, False, Event()),
+                ("READING UNAVAILABLE - NO MOVE", None),
+            )
+        self.assertEqual(self.sent, [[panel.LENS]] * 11)
+
     def test_move_gates_and_errors(self) -> None:
         for bad in ("57", "nan", "74.00", "63.00\n64.00", PermissionError()):
             self.answers = [bad]
@@ -271,7 +316,9 @@ class Controls(unittest.TestCase):
         stop.set()
         self.answers = ["unknown unknown", "63.00"]
         self.assertEqual(panel.pair("left", stop)[0], "CANCELLED")
-        self.assertIn("NO MOVE", panel.move(6300, 6400, False, stop)[0])
+        self.assertEqual(
+            panel.move(6300, 6400, False, stop)[0], "CONTROLS STOPPING - NO MOVE"
+        )
         self.assertEqual(self.sent, [[panel.STATION, "status"], [panel.LENS]])
 
 
