@@ -2,6 +2,7 @@
 //! Local permanent-install command. No responder, state file or startup service.
 #[path = "../src/evidence.rs"]
 mod evidence;
+mod fan;
 mod manager;
 #[cfg(test)]
 mod tests;
@@ -244,6 +245,7 @@ fn main() -> ExitCode {
         println!("Steam bootstrap history (boot unknown): {steam}");
         println!("{}", volume::current(&run));
         println!("{}", manager::history(&|| File::open("/home"), 1000));
+        println!("Current fan: {}", fan::current());
     }
     ExitCode::SUCCESS
 }

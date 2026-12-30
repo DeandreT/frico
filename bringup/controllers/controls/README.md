@@ -130,7 +130,14 @@ limit or change during the read. **Unknown** means there is no reliable
 result for that field. Checks cannot confirm installation. Neither history
 is tied to a known boot or setup dialog. Switching pages reuses the same read.
 
-From **Current**, choose **History + Audio** for undated Steam client
+Choose **Current → Fan** for a snapshot when the report supports it.
+**Table** follows the temperature curve. **Hold** keeps the previous
+setting. **Boost** indicates heat protection; **Failsafe** means the
+daemon lacks a usable temperature mean. Compare the requested target
+with the last acknowledged duty and reported RPM. Incomplete readings
+can coexist with an old mean. Reopen **Current** to refresh.
+
+From **Current**, choose **Steam+Audio** (or **History + Audio**) for undated Steam client
 history, the current default mixer level and mute flag, and Steam's volume
 handler setting. Manifest and download failures appear separately from
 progress. History may span boots. The mixer value is a scalar;

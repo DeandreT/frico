@@ -73,7 +73,7 @@ class MaintenancePanel(Panel):
             "SETUP REPORT",
             [
                 "READ ONLY. MARKERS DO NOT CONFIRM AN UPDATE.",
-                "CURRENT ALSO SHOWS STEAM HISTORY AND AUDIO.",
+                "CURRENT: STEAM HISTORY, AUDIO AND FAN IF AVAILABLE.",
                 "PREVIOUS USES THE LAST VISIBLE RETAINED BOOT.",
                 "MISSING BOOTS MAY BE SKIPPED.",
             ],
@@ -86,10 +86,16 @@ class MaintenancePanel(Panel):
         buttons = ["BACK"]
         if index != 0:
             buttons.append("BOOT LOG")
-        if len(self.pages) == 3 and index != 2:
+        if (
+            len(self.pages) >= 3
+            and self.pages[2][0] == "STEAM MANAGER HISTORY"
+            and index != 2
+        ):
             buttons.append("MANAGER")
+        if self.pages[-1][0] == "FAN SNAPSHOT" and index != len(self.pages) - 1:
+            buttons.append("FAN")
         if len(self.pages) >= 2 and index != 1:
-            buttons.append("HISTORY + AUDIO")
+            buttons.append("STEAM+AUDIO" if len(buttons) == 3 else "HISTORY + AUDIO")
         self.show(*self.pages[index], *buttons)
 
     def click(self, label: str) -> None:
@@ -116,8 +122,10 @@ class MaintenancePanel(Panel):
                 self.cancel_read,
                 self.stopping,
             )
-        elif label == "HISTORY + AUDIO":
+        elif label in ("HISTORY + AUDIO", "STEAM+AUDIO"):
             self._report_page(1)
+        elif label == "FAN":
+            self._report_page(len(self.pages) - 1)
         elif label == "MANAGER":
             self._report_page(2)
         elif label == "BOOT LOG":

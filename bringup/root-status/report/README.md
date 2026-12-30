@@ -85,6 +85,22 @@ ignores rotated siblings. It checks the open file and path again before
 using a snapshot. Only fixed categories leave the parser. Command text,
 timestamps, identifiers and user strings stay out of the report.
 
+## Current fan snapshot
+
+The last line of `--current` reads up to 64 KiB of the public
+`/run/pico4-fan/state.json` as the session user. The daemon replaces this
+file about once a second and queries RPM about every ten seconds. Reject
+timestamps older than five seconds or more than 0.1 seconds ahead. A
+clock change can invalidate a snapshot. Missing access, stale state, sleep
+and controller errors withhold measurements.
+
+Duty is the last acknowledged setting; target is the requested percentage.
+Count current readings from the fourteen standard Phoenix CPU and GPU
+channels. Show the hottest instantaneous reading only when all are present,
+in range and consistent with the daemon's peak. These readings differ from
+the rolling means used for the curve. They cannot establish continuous
+coverage, airflow or the cause of a startup delay. No UART access is needed.
+
 ## Optional full-build overlay
 
 From `bringup/root-status`, use the existing nightly ARM64 musl toolchain,
