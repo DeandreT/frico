@@ -16,7 +16,7 @@ if [ "${4-}" = --observe-init ]; then
     sed -i 's/^OBSERVE_INIT = False$/OBSERVE_INIT = True/' "$bin/dashboard.py"
     grep -qx 'OBSERVE_INIT = True' "$bin/dashboard.py"
 elif [ "$#" = 4 ]; then
-    install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$bin/"
+    install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$here/steam_update.py" "$bin/"
     sed -i 's/^from panel import Panel$/from maintenance_panel import MaintenancePanel as Panel/' "$bin/dashboard.py"
     grep -qx 'from maintenance_panel import MaintenancePanel as Panel' "$bin/dashboard.py"
 fi
