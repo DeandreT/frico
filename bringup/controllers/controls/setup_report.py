@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Read the optional local report. Only fixed summaries reach the renderer."""
 
+from collections.abc import Sequence
 import os
 from pathlib import Path
 import re
@@ -151,6 +152,57 @@ def compositor(value: str) -> str:
     return result + (" - PARTIAL" if match[3] else "")
 
 
+CHECK = {
+    "error": "ERROR",
+    "available": "OFFERED",
+    "none": "NO OFFER",
+    "unknown": "UNKNOWN",
+}
+SCOPE = {
+    "periodic": "PERIODIC CHECK",
+    "check": "CHECK - TRIGGER UNKNOWN",
+    "unknown": "CHECK TYPE UNKNOWN",
+}
+COVERAGE = {"observed": "OBSERVED", "partial": "PARTIAL", "unknown": "UNKNOWN"}
+
+
+def manager_history(lines: Sequence[str]) -> list[str]:
+    manager = "Steam manager history (boot unknown):"
+    apply = "Steam apply history (boot unknown):"
+    if not any(line.startswith((manager, apply)) for line in lines):
+        return []
+
+    def fields(prefix: str, pattern: str) -> tuple[str, ...]:
+        rows = [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
+        grammar = re.compile(pattern)
+        match = grammar.fullmatch(rows[0]) if len(rows) == 1 else None
+        if match:
+            return match.groups("unknown")
+        # Coverage is last. Missing and malformed sections are independent.
+        return ("unknown",) * (grammar.groups - 1) + ("partial" if rows else "unknown",)
+
+    # Check results cannot establish whether an apply was attempted.
+    checks = r" os-check=(error|available|none|unknown) client-check=(error|available|none|unknown)"
+    coverage = r" coverage=(observed|partial|unknown)"
+    scope, os_check, client_check, seen = fields(
+        manager, r" scope=(periodic|check|unknown)" + checks + coverage
+    )
+    os_job, client_job, apply_coverage = fields(
+        apply, checks + r" os-apply=unknown client-apply=unknown" + coverage
+    )
+    return [
+        "UNDATED - BOOT AND DIALOG UNKNOWN",
+        SCOPE[scope] + " - COVERAGE: " + COVERAGE[seen],
+        "OS: " + CHECK[os_check] + "   STEAM CLIENT: " + CHECK[client_check],
+        "APPLY HISTORY - COVERAGE: " + COVERAGE[apply_coverage],
+        "OS: CHECK " + CHECK[os_job] + ", APPLY UNKNOWN",
+        "STEAM CLIENT: CHECK " + CHECK[client_job] + ", APPLY UNKNOWN",
+        "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT."
+        if apply_coverage == "partial"
+        else "CHECKS DO NOT CONFIRM INSTALLATION.",
+    ]
+
+
 def summarize(data: bytes, previous: bool) -> list[Page]:
     lines = data.decode("ascii").splitlines()
     scope = "previous retained" if previous else "current"
@@ -182,7 +234,7 @@ def summarize(data: bytes, previous: bool) -> list[Page]:
     handler = {"0": "0", "1": "1", "other": "OTHER", "unset": "UNSET"}.get(
         setting, "UNAVAILABLE"
     )
-    return [
+    pages: list[Page] = [
         ("CURRENT BOOT", journal),
         (
             "STEAM HISTORY AND AUDIO",
@@ -194,6 +246,9 @@ def summarize(data: bytes, previous: bool) -> list[Page]:
             ],
         ),
     ]
+    if manager := manager_history(lines):
+        pages.append(("STEAM MANAGER HISTORY", manager))
+    return pages
 
 
 def report(previous: bool, cancel: Event, stopping: Event) -> list[Page]:
