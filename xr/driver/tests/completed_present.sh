@@ -15,3 +15,7 @@ cc -std=c11 -D_GNU_SOURCE -UNDEBUG -O2 -Wall -Wextra -Werror -pthread \
     -I"$work" "$here/completed_present.c" -Wl,--wrap=clock_gettime \
     -Wl,--wrap=nanosleep -o "$work/control"
 "$work/control"
+cc -std=c11 -D_GNU_SOURCE -UNDEBUG -O2 -Wall -Wextra -Werror -pthread \
+    -I"$work" "$here/present/requested.c" -Wl,--wrap=clock_gettime \
+    -Wl,--wrap=nanosleep -o "$work/requested"
+(cd "$work" && ulimit -c 0 && timeout 5 ./requested)

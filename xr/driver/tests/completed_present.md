@@ -23,8 +23,9 @@ Use an absolute private scratch directory. The script checks the unmodified
 source against the package digest and compiles it directly into the host
 fixture. It uses neither the optional summary producer nor a Vulkan runtime.
 Only the fixture's process-name input and environment select compositor
-pacing (one frame ahead, 5 ms lead). The link-time clock advances only with
-the generated vblank. Sleeping during a zero-timeout poll fails the test.
+pacing. The first control uses one frame ahead and 5 ms lead. The second
+compares that configuration with downstream dispatch. Both use generated
+time. Sleeping during a zero-timeout poll fails the test.
 
 ## Reading the controls
 
@@ -48,6 +49,45 @@ counter. No Vulkan work is submitted. Both wait variants follow the same steps:
    query. A failed internal counter query lets the pacing check return
    success, while a direct counter read returns the supplied out-of-date
    error. The fixture never reads failed output.
+
+## Requested-ID dispatch and the 15 ms pattern
+
+The same script builds [requested.c](present/requested.c) from the unmodified
+source. The pinned [device lookup](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-swapchain-usage/pico4-swapchain-usage.c#L1019-L1040)
+already returns the downstream wait and counter functions when
+`PICO4_FRAMES_AHEAD=0`. This is a fixture choice. It also removes the
+four-image minimum: a request for two stays at two. The layer still strips
+storage usage. The separate [lead publication](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-swapchain-usage/pico4-swapchain-usage.c#L132-L155)
+can still advertise 5000 µs despite bypassing prediction. The comparison
+sets `PICO4_VSYNC_LEAD_US=0` in a fresh private directory to avoid that
+mismatch. Zero lead skips publication; it does not remove a stale file.
+
+Each requested-ID wait calls downstream once with the original device,
+swapchain, ID and timeout. Check both APIs, including the second API's
+structure type, null chain and unchanged fields. A pending first ID times
+out on a poll. An accepted ID without delivery times out even as counts
+advance. A completed ID succeeds immediately with an unchanged or frozen
+count. For a gap in issued IDs, the generated watermark first covers the
+gap when the later ID completes. Generated device-loss and out-of-date
+errors propagate; a failed counter read remains separate from the wait.
+
+The 15 ms timeout matches the packaged compositor's `vkWaitForPresentKHR`
+failure-marker sites. The second API is a parity check. The stream below
+is a synthetic producer: calibrate over two ticks, do 3 or 8 ms of work,
+submit, wait once, read the client counter and repeat. Each submission
+becomes ready 4 ms later. Assign the first subsequent refresh slot, at
+most one delivery per tick in FIFO order. The model excludes acquisition
+stalls, queue contention and driver overhead. It measures simulated wait
+duration, submission-to-delivery delay and deliveries per second through
+the last assigned tick, including the initial phase. Early returns do
+not count as deliveries.
+
+With 8 ms of work at 90 Hz, 12 ms exceeds one period. Waiting for each
+requested ID starts the next iteration on a tick and misses the next slot
+every time. One-frame pacing can start work before delivery and recover
+after the initial miss. At 72 Hz the same work fits in one period.
+These timings characterize the fixture only. They establish neither the
+compositor's workload nor GPU progress, physical latency or signal cause.
 
 ## Interpreting optional startup summaries
 
