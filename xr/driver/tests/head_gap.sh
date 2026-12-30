@@ -5,7 +5,9 @@ set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 packages=$(realpath "${1:?overpressure/packages clone}")
 headers=$(realpath "${2:?Monado include root}")
-work=$(mktemp -d "${TMPDIR:?private scratch}/head-gap.XXXXXXXX")
+export TMPDIR="${TMPDIR:?private scratch}"
+TMPDIR=$(realpath -e -- "$TMPDIR")
+work=$(mktemp -d "$TMPDIR/head-gap.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir xrt
