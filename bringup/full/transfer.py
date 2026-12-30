@@ -468,11 +468,14 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, name):
             label = name.replace("_", "-")
             query = getattr(client, name, None)
-            names = (name, "update_base") if name == "updater" else (name,)
-            paired = all(
-                callable(getattr(m, n, None)) for m in (client, decoder) for n in names
-            )
-            if not (args.installed_trial and args.display and paired):
+            paired = callable(getattr(decoder, name, None))
+            if name == "updater":
+                paired = paired and all(
+                    callable(getattr(m, "update_base", None)) for m in (client, decoder)
+                )
+            if not (
+                args.installed_trial and args.display and callable(query) and paired
+            ):
                 parser.error(
                     f"--{label} requires --installed-trial --display and the matching kit"
                 )
