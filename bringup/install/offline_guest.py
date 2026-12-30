@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: MIT
+"""Exercise generated guarded ext4 handoff in the six-LUN ARM64 guest."""
+
+import argparse
+import gzip
+import lzma
+import os
+from pathlib import Path
+import select
+import stat
+import subprocess
+import tempfile
+import time
+import uuid
+
+from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+from lun_guest import MIB, VERSION, machine
+from state_spec import GUARD, StateSpec
+from storage import verity_digest
+
+PREFIX = 9 * MIB
+END = MIB + PREFIX - len(GUARD)
+
+
+def initramfs(kernel: Path, helper: Path, spec: StateSpec) -> bytes:
+    entries = [CpioEntry(name, stat.S_IFDIR | 0o755) for name in ("dev", "proc", "sys")]
+    entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1))
+    files = {
+        "busybox": (kernel / "usr/bin/busybox").read_bytes(),
+        "check": helper.read_bytes(),
+        "state.plan": spec.encode(),
+    }
+    script = [
+        "#!/busybox sh",
+        "set -eu",
+        "/busybox mount -t devtmpfs devtmpfs /dev",
+        "/busybox mount -t proc proc /proc",
+        "/busybox mount -t sysfs sysfs /sys",
+    ]
+    for name in (
+        "crc32c_generic",
+        "scsi_common",
+        "scsi_mod",
+        "sd_mod",
+        "ufshcd-core",
+        "ufshcd-pci",
+        "crc16",
+        "mbcache",
+        "jbd2",
+        "ext4",
+    ):
+        (module,) = (kernel / "usr/lib/modules" / VERSION).rglob(name + ".ko.xz")
+        files[name + ".ko"] = lzma.decompress(module.read_bytes())
+        script.append(f"/busybox insmod /{name}.ko")
+    files["init"] = "\n".join([*script, "exec /check", ""]).encode()
+    entries.extend(CpioEntry(k, stat.S_IFREG | 0o755, v) for k, v in files.items())
+    return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
+
+
+def boot(work: Path, command: list[str], base: bytes, case: str) -> None:
+    entry = CpioEntry("case", stat.S_IFREG | 0o400, case.encode())
+    (work / "init.gz").write_bytes(base + gzip.compress(encode_cpio_newc([entry])))
+    deadline = time.monotonic() + 90
+    log = bytearray()
+    with subprocess.Popen(
+        command, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
+    ) as vm:
+        try:
+            assert vm.stdout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([vm.stdout], [], [], left)[0]:
+                    raise TimeoutError(log[-1024:])
+                data = os.read(vm.stdout.fileno(), 4096)
+                if not data:
+                    break
+                log.extend(data)
+                if case == "interrupt" and b"OFFLINE_CUT" in log:
+                    vm.kill()
+                    vm.wait(timeout=10)
+                    return
+            if vm.wait(timeout=10) or f"OFFLINE_PASS {case}".encode() not in log:
+                raise RuntimeError(log[-2048:])
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+
+
+def exercise(work: Path, kernel: Path, helper: Path) -> None:
+    content = work / "content"
+    content.mkdir()
+    files = {"frame.btrfs": bytes(range(256)) * 256}
+    for name in ("home", "upper", "work"):
+        (content / name).mkdir()
+        if name != "work":
+            files[name + "/keep"] = name.encode()
+    for name, data in files.items():
+        (content / name).write_bytes(data)
+    identity = uuid.uuid4()
+    spec = StateSpec(identity.hex, verity_digest(content / "frame.btrfs"), PREFIX)
+    base = initramfs(kernel, helper, spec)
+    image = work / "state.ext4"
+    subprocess.run(
+        [
+            "mkfs.ext4",
+            "-q",
+            "-b",
+            "4096",
+            "-O",
+            "verity,has_journal",
+            "-U",
+            str(identity),
+            "-d",
+            content,
+            image,
+            str(PREFIX // 4096 - 1),
+        ],
+        check=True,
+    )
+    command, expected = machine(
+        work,
+        kernel,
+        work / "init.gz",
+        source_only=False,
+        case="offline",
+        state=image.read_bytes() + GUARD,
+    )
+    disk = work / "lun0.raw"
+    other = work / "lun1.raw"
+
+    def run(case: str, *, readonly: bool = False) -> None:
+        before = disk.read_bytes()
+        boot(work, command, base, case)
+        after = disk.read_bytes()
+        if readonly and before != after:
+            raise RuntimeError(f"{case}: changed refused disk")
+        if before[:MIB] != after[:MIB] or before[END:] != after[END:]:
+            raise RuntimeError(f"{case}: changed GPT, guard or tail")
+        for path, data in expected.items():
+            if path != disk and path.read_bytes() != data:
+                raise RuntimeError(f"{case}: changed sibling LUN")
+        print(case, "passed", flush=True)
+
+    run("seed")
+    with disk.open("r+b") as f:
+        f.seek(END + 4095)
+        f.write(b"X")
+    run("guard", readonly=True)
+    with disk.open("r+b") as f:
+        f.seek(END + 4095)
+        f.write(GUARD[-1:])
+    original = expected[other].copy()
+    expected[other][MIB + 1128 : MIB + 1144] = identity.bytes
+    other.write_bytes(expected[other])
+    run("duplicate", readonly=True)
+    other.write_bytes(original)
+    expected[other] = original
+    run("reject", readonly=True)
+    run("exercise")
+    image.write_bytes(disk.read_bytes()[MIB:END])
+    subprocess.run(["e2fsck", "-fn", image], check=True)
+    files["probe"] = b"guest witness"
+
+    def compare(snapshot: Path) -> None:
+        for name, data in files.items():
+            actual = subprocess.check_output(
+                ["debugfs", "-R", f"cat /{name}", snapshot]
+            )
+            if actual != data:
+                raise RuntimeError(f"{snapshot.name}: /{name} mismatch")
+        print(snapshot.name, "files match", flush=True)
+
+    compare(image)
+    run("interrupt")
+    interrupted = disk.read_bytes()[MIB:END]
+    if not interrupted[1024 + 96] & 4:
+        raise RuntimeError("missing ext4 recovery flag")
+    dirty = work / "before-replay.ext4"
+    dirty.write_bytes(interrupted)
+    compare(dirty)
+    run("dirty", readonly=True)
+
+    # Only the replayed view must expose the new, synchronized directory entry.
+    recovered = work / "after-replay.ext4"
+    recovered.write_bytes(interrupted)
+    subprocess.run(["e2fsck", "-p", "-E", "journal_only", recovered], check=True)
+    subprocess.run(["e2fsck", "-fn", recovered], check=True)
+    files["interrupted"] = b"guest witness"
+    compare(recovered)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("kernel", "helper", "work"):
+        parser.add_argument("--" + arg, type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(dir=args.work.resolve()) as tmp:
+        exercise(Path(tmp), args.kernel.resolve(), args.helper.resolve())
