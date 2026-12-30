@@ -39,6 +39,10 @@ fn session(trial: bool) {
     raw(&guest).unwrap();
     let mut client = Command::new("python3")
         .env(
+            "FRICO_TEST_UPDATER",
+            cfg!(all(feature = "updater", not(feature = "display-test"))).to_string(),
+        )
+        .env(
             "FRICO_TEST_BTREADY",
             cfg!(all(
                 feature = "bluetooth-probe",
@@ -249,6 +253,14 @@ fn session(trial: bool) {
         || "110?1".into(),
         #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
         pico_init::tests::paired,
+        #[cfg(all(feature = "updater", not(feature = "display-test")))]
+        |early| {
+            if early {
+                "existing/0/10000000".into()
+            } else {
+                "appended/0/00000100 tail/0/00000100 empty/0/00000000".into()
+            }
+        },
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
         present::tests::paired,
         #[cfg(all(feature = "present-poll", not(feature = "display-test")))]

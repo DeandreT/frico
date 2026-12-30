@@ -90,6 +90,7 @@ def _query(
         kind in (b"PSI", b"PSI2", b"XCPU")
         or (strict and kind in (b"VOLUME", b"POWER"))
         or kind in (b"PRESENT", b"PRESENT2", b"PICOINIT", b"BTREADY")
+        or kind in (b"UPDATEBASE", b"UPDATER")
         or kind in (b"TRACKING2", b"TRACKING3", b"STOCK", b"STOCK2")
     )
     deadline = time.monotonic() + timeout
@@ -562,20 +563,19 @@ class SteamVR(TypedDict):
 
 
 _PLATFORM = frozenset(
-    [
-        "phoenix",
-        "pico4",
-        "sm8250",
-        "sm8650",
-        "kona-mtp",
-        "kona",
-        "deckard",
-        "virt",
-        "bare8250",
-        "bare8650",
-        "other",
-    ]
+    ["phoenix", "pico4", "sm8250", "sm8650", "kona-mtp", "kona"]
+    + ["deckard", "virt", "bare8250", "bare8650", "other"]
 )
+
+
+def update_base(fd: int) -> "observations.UpdateFeed":
+    _require_observations()
+    return observations.update_base(_query(fd, 1, False, b"UPDATEBASE", strict=True))
+
+
+def updater(fd: int) -> "observations.Updater":
+    _require_observations()
+    return observations.updater(_query(fd, 4, False, b"UPDATER", strict=True))
 
 
 def pico_init(fd: int) -> "observations.PicoInit":
