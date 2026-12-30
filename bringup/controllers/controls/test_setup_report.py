@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
 from pathlib import Path
+from select import select
 from subprocess import Popen
 import sys
 import tempfile
@@ -136,7 +137,6 @@ class SetupReport(unittest.TestCase):
                 self.assertEqual(report.report(False, Event(), Event()), [])
 
     def test_cancel_hide_stop(self) -> None:
-        started = Event()
         children: list[Popen[bytes]] = []
 
         def start(
@@ -155,16 +155,30 @@ class SetupReport(unittest.TestCase):
                 start_new_session=start_new_session,
             )
             children.append(child)
-            started.set()
             return child
 
+        # The inner command holds this pipe until exit. Wait for it to start
+        # before cancelling, then require EOF well before its own deadline.
+        ready = self.tool.with_name("query")
+        os.mkfifo(ready)
+        query = f"import time; f=open({str(ready)!r}, 'wb'); f.write(b'R'); f.flush(); time.sleep(10)"
+        self.script(
+            "import subprocess\n"
+            "subprocess.run(['/usr/bin/timeout', '--foreground', '-k', '1', '4', "
+            "'/usr/bin/prlimit', '--as=268435456', '--', sys.executable, '-I', "
+            f"'-c', {query!r}], check=True)"
+        )
         for action in ("cancel", "hide", "stop"):
-            self.script("time.sleep(60)")
-            started.clear()
             children.clear()
-            with patch.object(report.subprocess, "Popen", side_effect=start):
+            with (
+                patch.object(report.subprocess, "Popen", side_effect=start),
+                os.fdopen(
+                    os.open(ready, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0
+                ) as pipe,
+            ):
                 self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
-                self.assertTrue(started.wait(2))
+                self.assertTrue(select([pipe], [], [], 2)[0])
+                self.assertEqual(pipe.read(1), b"R")
                 self.assertFalse(self.ui.tick())
                 if action == "hide":
                     self.ui.hide()
@@ -173,11 +187,26 @@ class SetupReport(unittest.TestCase):
                 else:
                     self.ui.stopping.set()
                 self.complete()
+                self.assertTrue(select([pipe], [], [], 1)[0])
+                self.assertEqual(pipe.read(1), b"")
                 self.assertIsNotNone(children[0].returncode)
                 assert children[0].stdout
                 self.assertTrue(children[0].stdout.closed)
                 if action != "stop":
                     self.assertEqual(self.ui.title, "PICO CONTROLS")
+
+    def test_verified_timestamp(self) -> None:
+        for stamp in ("unknown", "0", "123", "UNKNOWN", "unknown1", "-1", "", "1.2"):
+            with self.subTest(stamp=stamp):
+                value = f"verified; report-us={stamp} CPU-seconds=absent RT-us=absent (soft/hard)"
+                data = CURRENT.replace("SIGXCPU: no data", "SIGXCPU: " + value)
+                pages = report.summarize(data.encode(), False)
+                expected = (
+                    "VERIFIED REPORT"
+                    if stamp in ("unknown", "0", "123")
+                    else "UNAVAILABLE"
+                )
+                self.assertIn("COMPOSITOR SIGXCPU: " + expected, pages[0][1])
 
     def test_private_and_partial(self) -> None:
         self.assertFalse(report.summarize(CURRENT.encode(), True))

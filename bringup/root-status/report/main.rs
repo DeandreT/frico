@@ -53,8 +53,14 @@ fn bounded(reader: impl Read, limit: usize) -> Option<Vec<u8>> {
 }
 
 fn run(args: &[&str], limit: usize) -> Option<Vec<u8>> {
-    let mut child = Command::new(args[0])
-        .args(&args[1..])
+    let ["/usr/bin/timeout", query @ ..] = args else {
+        return None;
+    };
+    // Each query runs one program (prlimit execs it). Keep timeout and
+    // that program in the caller's group so Controls can cancel the read.
+    let mut child = Command::new("/usr/bin/timeout")
+        .arg("--foreground")
+        .args(query)
         .env_clear()
         .env("LC_ALL", "C")
         .env("XDG_RUNTIME_DIR", "/run/user/1000")

@@ -113,7 +113,7 @@ def compositor(value: str) -> str:
     if value == "no data":
         return "NO DATA"
     if re.fullmatch(
-        r"verified; report-us=[0-9]+ CPU-seconds=[a-z0-9/]+ RT-us=[a-z0-9/]+ \(soft/hard\)",
+        r"verified; report-us=(?:[0-9]+|unknown) CPU-seconds=[a-z0-9/]+ RT-us=[a-z0-9/]+ \(soft/hard\)",
         value,
     ):
         return "VERIFIED REPORT"

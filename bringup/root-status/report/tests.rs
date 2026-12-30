@@ -11,6 +11,36 @@ fn visible(id: &str) -> Vec<u8> {
 }
 
 #[test]
+fn query_keeps_callers_group_and_timeout() {
+    let stat = run(
+        &[
+            "/usr/bin/timeout",
+            "-k",
+            "1",
+            "4",
+            "/usr/bin/prlimit",
+            "--as=268435456",
+            "--",
+            "/usr/bin/cat",
+            "/proc/self/stat",
+        ],
+        4096,
+    )
+    .unwrap();
+    let text = std::str::from_utf8(&stat).unwrap();
+    let group = text.split_whitespace().nth(4).unwrap();
+    // SAFETY: getpgrp takes no arguments and only reads our process group.
+    assert_eq!(group, unsafe { libc::getpgrp() }.to_string());
+    assert!(
+        run(
+            &["/usr/bin/timeout", "-k", "1", "0.1", "/usr/bin/sleep", "2"],
+            32
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn denial_is_distinct_from_empty_or_partial() {
     assert!(report(&|_, _| None, NOW, false).contains("unavailable"));
     let only_current = |args: &[&str], _| args.contains(&"--boot=0").then(|| visible(NOW));
@@ -71,6 +101,15 @@ fn previous_pins_both_queries_and_preserves_retries() {
     assert!(output.contains("fetch-failed, installing (partial)"));
     assert!(output.contains("RAUC: installed (partial)"));
     assert!(output.contains("verified; report-us=123"));
+    let mut undated = core.clone();
+    undated
+        .as_object_mut()
+        .unwrap()
+        .remove("__MONOTONIC_TIMESTAMP");
+    assert_eq!(
+        crash(format!("{undated}\n").as_bytes(), OLD).as_deref(),
+        Some("verified; report-us=unknown CPU-seconds=absent RT-us=absent (soft/hard)")
+    );
     for forbidden in ["private", OLD, NOW, "bootstrap", "sink", "VOLUME_HANDLER"] {
         assert!(!output.contains(forbidden));
     }
