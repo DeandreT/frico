@@ -246,3 +246,30 @@ fn volume_is_strict_and_output_is_bounded() {
     assert!(bounded(&b"1234"[..], 3).is_none());
     assert_eq!(bounded(&b"123"[..], 3).unwrap(), b"123");
 }
+
+#[test]
+fn current_fits_controls_even_with_all_markers_and_full_limits() {
+    let all = |names: &[&str]| {
+        markers(
+            update::Feed {
+                bits: u8::MAX,
+                partial: true,
+                seen: true,
+            },
+            names,
+        )
+    };
+    let n = u64::MAX;
+    let manager = manager::longest();
+    let text = format!(
+        "Boot: current\nSystem journal: limited to visible retained tails\natomupd: {}\nRAUC: {}\n\
+         vrcompositor SIGXCPU: verified; report-us={n} CPU-seconds={n}/{n} RT-us={n}/{n} (soft/hard)\n\
+         Steam bootstrap history (boot unknown): appeared during read (partial): {}\n\
+         Current steam.service MainPID STEAM_ENABLE_VOLUME_HANDLER: unavailable\n\
+         Current default sink: 999.99 muted=false\n{manager}\n",
+        all(ATOM),
+        all(RAUC),
+        all(STEAM)
+    );
+    assert!(text.is_ascii() && text.len() <= 2048);
+}
