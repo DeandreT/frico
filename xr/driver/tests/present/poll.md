@@ -47,6 +47,45 @@ First entry without recorded return means incomplete coverage, including
 expiry or exit during dispatch. Later unreturned calls and internal polls
 are invisible. No flags imply neither normal completion nor absence of spin.
 
+## Optional observation after the wait cap
+
+For isolated engineering builds only, add `-DFRICO_PRESENT_POLL_TAIL` alongside
+`-DFRICO_PRESENT_POLL_V2`. Run the host controls and alternating cost comparison
+with the same private scratch and pinned source as above:
+
+```sh
+TMPDIR="$scratch" sh xr/driver/tests/present/tail_check.sh "$source/pico4-swapchain-usage.c"
+```
+
+The extra build attempts one exclusive reservation during setup in a separate
+private `/run/frico-present-tail` directory with the same permissions and
+basename as its v2 slot. Missing storage or a collision leaves ordinary v2
+coverage. No directory, reader, service or transport is installed here.
+No file operations occur in the polling loop.
+
+Wait 257 freezes the ordinary word as usual. Only a wait-cap closure starts
+the extra word, using the layout below. Wait 257 is its first wait. Keep
+the original owner and five-second deadline, with fresh baselines and at
+most 4,194,304 further waits (including that one) and as many client reads.
+Sample groups at 1, 8, 64 and every 512 calls within the group. This can
+miss a final partial interval. A version-only word gives no evidence.
+
+In the extra word, bit 13 also compares successive usable client counts
+across successful zero waits on the same device and swapchain. A failed
+read, wait error, nonzero wait or handle change breaks that comparison.
+Change in either direction qualifies. Internal pacing reads are invisible.
+Success still breaks the CPU group: repeated progress can coexist with a
+long runnable interval and short or absent milestones. Never add groups
+together or infer actual scanout from a changed count.
+
+Keep these words out of the v2 endpoint. Matching names, claim order and
+PIDs cannot tie them to a failure. In a controlled guest a parent can
+allocate a fresh shared mapping for one single-threaded child, reap that
+exact child, inspect its words and discard the mapping before the next
+fork. That associates the observation and exit only for that child.
+Attribution in a running service would require an independently trusted
+invocation and exit boundary. Treat anonymous files as unattributed.
+
 ## Slot format
 
 Use a separate private UID 1000 tmpfs directory `/run/frico-present-v2`

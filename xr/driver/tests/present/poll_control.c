@@ -362,9 +362,9 @@ static void controls(void)
 }
 #endif
 
-int main(int argc, char **argv)
+static void setup(void)
 {
-    assert(argc == 2 && sched_getscheduler(0) == SCHED_OTHER);
+    assert(sched_getscheduler(0) == SCHED_OTHER);
     setbuf(stdout, NULL);
     device = (VkDevice)&device;
     chain = (VkSwapchainKHR)&chain;
@@ -377,10 +377,17 @@ int main(int argc, char **argv)
     assert(get_device_proc_addr(device, "vkWaitForPresentKHR") == (PFN_vkVoidFunction)observed_wait);
     assert(get_device_proc_addr(device, "vkWaitForPresent2KHR") == (PFN_vkVoidFunction)observed_wait2);
     assert(get_device_proc_addr(device, "vkGetSwapchainCounterEXT") == (PFN_vkVoidFunction)observed_counter);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    setup();
     if (!strcmp(argv[1], "bench"))
         bench();
 #ifdef FRICO_PRESENT_POLL_V2
     else
         controls();
 #endif
+    return 0;
 }

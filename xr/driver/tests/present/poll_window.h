@@ -18,6 +18,20 @@ enum {
 #define WAIT_CAP (UINT64_C(1) << 43)
 #define READ_CAP (UINT64_C(1) << 44)
 
+#ifdef FRICO_PRESENT_POLL_TAIL
+/* Only the original owner can close the prefix with WAIT_CAP. Use that
+ * atomic publication as the handoff; neither mapping pointer changes. */
+static summary *sink(void)
+{
+    return tail_record && (atomic_load(record) & WAIT_CAP) ? tail_record : record;
+}
+
+static bool tail_seen;
+#define TAIL_LIMIT 4194304u
+#else
+#define sink() record
+#endif
+
 struct sample {
     uint64_t cpu;
     long voluntary;
@@ -46,16 +60,27 @@ static unsigned thresholds(uint64_t ns)
 
 /* Conservative invalidation: a second caller (even sequential) or recursion
  * makes the entire claim unsuitable. Never let a racing return restore it. */
-static void publish(uint64_t bits)
+static void publish_to(summary *slot, uint64_t bits)
 {
-    uint64_t old = atomic_load(record);
+    uint64_t old = atomic_load(slot);
     while (!(old & CLOSED)) {
         uint64_t next = old | bits;
         if (bits & (OVERLAP | LOST))
             next = (next & ~WINDOWS) | CLOSED;
-        if (next == old || atomic_compare_exchange_strong(record, &old, next))
+        if (next == old || atomic_compare_exchange_strong(slot, &old, next))
             break;
     }
+}
+
+static void publish(uint64_t bits)
+{
+    publish_to(sink(), bits);
+#ifdef FRICO_PRESENT_POLL_TAIL
+    /* A rejected caller can race the handoff. If the prefix won the CAS,
+     * invalidate the tail instead, including any already sampled prefix. */
+    if ((bits & (OVERLAP | LOST | TIME_CAP)) && sink() == tail_record)
+        publish_to(tail_record, bits);
+#endif
 }
 
 static atomic_flag claimed = ATOMIC_FLAG_INIT;
@@ -96,7 +121,12 @@ static uint64_t progress(unsigned kind)
     unsigned n = ++window.length;
     window.kinds = n == 1 ? kind : window.kinds | kind;
     uint64_t bits = kind == 1 ? SEEN_EQUAL : SEEN_POLL;
-    if (n == 1 || n == 8 || n == 64 || !(n % (kind == 2 ? 16 : 512)))
+    unsigned stride = kind == 2 ? 16 : 512;
+#ifdef FRICO_PRESENT_POLL_TAIL
+    if (sink() == tail_record)
+        stride = 512;
+#endif
+    if (n == 1 || n == 8 || n == 64 || !(n % stride))
         bits |= checkpoint(sample_caller(n == 1));
     return bits;
 }
@@ -117,7 +147,7 @@ static bool in_time(void)
 
 static bool begin_call(bool counter, bool zero)
 {
-    if (atomic_load(record) & CLOSED)
+    if (atomic_load(sink()) & CLOSED)
         return false;
     if (busy || (!owner && atomic_flag_test_and_set(&claimed))) {
         int saved = errno;
@@ -129,7 +159,27 @@ static bool begin_call(bool counter, bool zero)
     owner = busy = true;
     int saved = errno;
     unsigned n = counter ? reads++ : waits++;
-    if (n >= (counter ? 4194304u : 256u)) {
+    unsigned limit = counter ? 4194304u : 256u;
+#ifdef FRICO_PRESENT_POLL_TAIL
+    if (tail_record && !counter) {
+        if (sink() == record && n == 256) {
+            publish(CLOSED | WAIT_CAP);
+            if (sink() != tail_record) {
+                busy = false;
+                errno = saved;
+                return false;
+            }
+            /* Wait 257 is the first tail entry. No prefix CPU or previous
+             * counter is carried forward. Keep the original deadline. */
+            memset(&window, 0, sizeof(window));
+            reads = n = 0;
+            waits = 1;
+        }
+        if (sink() == tail_record)
+            limit = TAIL_LIMIT;
+    }
+#endif
+    if (n >= limit) {
         publish(CLOSED | (counter ? READ_CAP : WAIT_CAP));
         busy = false;
     } else if (!n) {
@@ -166,16 +216,28 @@ static VkResult finish_call(VkDevice d, VkSwapchainKHR chain, VkResult result,
                             bool counter, bool zero, const uint64_t *value)
 {
     int saved = errno;
-    if (in_time() && !(atomic_load(record) & CLOSED)) {
+    if (in_time() && !(atomic_load(sink()) & CLOSED)) {
         uint64_t bits = 0;
         if (window.device != d || window.chain != chain) {
             window.device = d;
             window.chain = chain;
             window.baseline = false;
             window.length = 0;
+#ifdef FRICO_PRESENT_POLL_TAIL
+            tail_seen = false;
+#endif
         }
         if (counter && result == VK_SUCCESS && value) {
             bits = RETURN_COUNTER;
+#ifdef FRICO_PRESENT_POLL_TAIL
+            /* Compare client reads across successful zero waits for the
+             * tail's change flag only. Never bridge the CPU group. */
+            if (sink() == tail_record) {
+                if (tail_seen && window.value != *value)
+                    bits |= CHANGED;
+                tail_seen = true;
+            }
+#endif
             if (window.baseline && window.value == *value)
                 bits |= progress(1);
             else {
@@ -199,6 +261,10 @@ static VkResult finish_call(VkDevice d, VkSwapchainKHR chain, VkResult result,
             else {
                 window.length = 0;
                 window.baseline = false;
+#ifdef FRICO_PRESENT_POLL_TAIL
+                if (counter || !zero || result != VK_SUCCESS)
+                    tail_seen = false;
+#endif
             }
         }
         publish(bits);

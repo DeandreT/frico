@@ -35,6 +35,12 @@ enum {
 };
 
 static summary *record;
+#ifdef FRICO_PRESENT_POLL_TAIL
+#ifndef FRICO_PRESENT_POLL_V2
+#error "The optional poll tail requires FRICO_PRESENT_POLL_V2"
+#endif
+static summary *tail_record;
+#endif
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static uint64_t deadline;
 #ifdef FRICO_PRESENT_POLL_V2
@@ -44,7 +50,7 @@ static unsigned waits, reads;
 static _Atomic unsigned waits, reads;
 #endif
 
-static summary *reserve_slot(const char *path)
+static summary *reserve_named(const char *path, const char **name)
 {
     int dir = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
     if (dir < 0)
@@ -53,9 +59,14 @@ static summary *reserve_slot(const char *path)
     summary *slot = MAP_FAILED;
     if (!fstat(dir, &st) && st.st_uid == geteuid() && (st.st_mode & 0777) == 0700) {
         int flags = O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW;
-        int fd = openat(dir, "first", flags, 0600);
-        if (fd < 0 && errno == EEXIST)
-            fd = openat(dir, "replacement", flags, 0600);
+        bool choose = !*name;
+        if (choose)
+            *name = "first";
+        int fd = openat(dir, *name, flags, 0600);
+        if (choose && fd < 0 && errno == EEXIST) {
+            *name = "replacement";
+            fd = openat(dir, *name, flags, 0600);
+        }
         if (fd >= 0) {
             if (!posix_fallocate(fd, 0, sizeof(summary)))
                 slot = mmap(NULL, sizeof(summary), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -66,6 +77,18 @@ static summary *reserve_slot(const char *path)
     if (slot == MAP_FAILED)
         return NULL;
     atomic_init(slot, VERSION);
+    return slot;
+}
+
+static summary *reserve_slot(const char *path)
+{
+    const char *name = NULL;
+    summary *slot = reserve_named(path, &name);
+#ifdef FRICO_PRESENT_POLL_TAIL
+    /* Reserve up front; never open or allocate files inside a poll. */
+    if (slot)
+        tail_record = reserve_named("/run/frico-present-tail", &name);
+#endif
     return slot;
 }
 
