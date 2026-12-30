@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Generated local socket pair only. No installer entry point or device access.
+//! Generated local socket pair or opt-in QEMU bulk fixture only.
+#[cfg(all(feature = "wire-fixture", target_arch = "aarch64"))]
+#[path = "frame_wire/bulk.rs"]
+mod bulk;
+#[cfg(all(feature = "wire-fixture", target_arch = "aarch64"))]
+use bulk::mount;
 #[cfg(not(feature = "guest-fixture"))]
 fn main() {
     eprintln!("frame_wire requires guest-fixture");
@@ -35,5 +40,9 @@ fn require(ok: bool, why: &'static str) -> std::io::Result<()> {
 
 #[cfg(feature = "guest-fixture")]
 fn main() -> std::io::Result<()> {
+    #[cfg(all(feature = "wire-fixture", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("bulk-guest") {
+        return bulk::run();
+    }
     fixture::run()
 }

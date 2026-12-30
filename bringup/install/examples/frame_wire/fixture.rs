@@ -10,7 +10,7 @@ use std::time::Duration;
 
 const SMALL: u64 = 3 * BLOCK as u64 + 4096;
 
-fn hex(s: &str) -> Hash {
+pub(super) fn hex(s: &str) -> Hash {
     std::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
 }
 
@@ -35,7 +35,7 @@ fn expected(size: u64) -> Expected {
     }
 }
 
-fn binding() -> Vec<u8> {
+pub(super) fn binding() -> Vec<u8> {
     let mut data = Vec::new();
     for label in [
         "signed source",
@@ -85,11 +85,13 @@ fn parse(raw: &[u8], size: u64) -> io::Result<Frame<'_>> {
     Frame::parse(raw, expected(size), hash(b"fixture geometry"), &binding())
 }
 
-fn sink(frame: &Frame<'_>, wire: &mut dyn Read, damage: bool) -> io::Result<()> {
-    let mut source = frame.reader(wire);
-    let mut file = tempfile::tempfile()?;
+pub(super) fn copy_file(
+    mut source: impl Read,
+    file: &mut std::fs::File,
+    size: u64,
+) -> io::Result<()> {
     let mut buf = vec![0; 128 << 10];
-    let mut left = frame.expected.size;
+    let mut left = size;
     while left > 0 {
         let n = left.min(buf.len() as u64) as usize;
         source.read_exact(&mut buf[..n])?;
@@ -101,6 +103,13 @@ fn sink(frame: &Frame<'_>, wire: &mut dyn Read, damage: bool) -> io::Result<()> 
         left -= n as u64;
     }
     require(source.read(&mut [0])? == 0, "logical EOF")?;
+    // Seeking past a final zero span alone does not extend a file.
+    file.set_len(size)
+}
+
+fn sink(frame: &Frame<'_>, wire: &mut dyn Read, damage: bool) -> io::Result<()> {
+    let mut file = tempfile::tempfile()?;
+    copy_file(frame.reader(wire), &mut file, frame.expected.size)?;
     if damage {
         file.rewind()?;
         file.write_all(b"!")?;
