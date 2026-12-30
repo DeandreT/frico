@@ -73,6 +73,35 @@ fn aggregate_does_not_override_component_checks() {
 }
 
 #[test]
+fn latest_closed_check_replaces_both_components_in_file_order() {
+    let none = periodic();
+    let offer = none
+        .replace(NO_OFFER, OFFER)
+        .replace("nAvailable=0", "nAvailable=1");
+    for (first, last, expected) in [
+        (&none, &offer, Check::Available),
+        (&offer, &none, Check::None),
+    ] {
+        let history = format!("{}{first}{last}", rows(&[APPLY])).replace('\n', "\r\n");
+        assert_eq!(
+            summarize(history.as_bytes()),
+            line("periodic", Check::Error, expected, "observed", "partial")
+        );
+    }
+    let incomplete = rows(&[BEGIN, CLIENT_START, OFFER, END]);
+    assert_eq!(
+        summarize((none + &incomplete).as_bytes()),
+        line(
+            "check",
+            Check::Unknown,
+            Check::Available,
+            "partial",
+            "unknown"
+        )
+    );
+}
+
+#[test]
 fn never_join_ambiguous_or_mixed_jobs() {
     for input in [
         rows(&[START, BEGIN, CLIENT_START, BEGIN, NO_OFFER, END]),
@@ -93,7 +122,9 @@ fn never_join_ambiguous_or_mixed_jobs() {
             END,
             "CSystemManagerCheckForUpdateJob: nAvailable=0 nRestartPendingCount=0 extra",
         ),
-        periodic() + &rows(&[BEGIN, CLIENT_START, OFFER, END]),
+        periodic() + &rows(&[START, BEGIN, CLIENT_START, OFFER, OS_START]),
+        periodic() + &rows(&[START, BEGIN, CLIENT_START, BEGIN, OFFER, END]),
+        rows(&[BEGIN, CLIENT_START, "Client version: 0", OFFER, END]),
         periodic() + &rows(&[BEGIN]),
         periodic().replace(
             NO_OFFER,

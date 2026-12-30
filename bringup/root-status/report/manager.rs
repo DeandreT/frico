@@ -38,7 +38,7 @@ impl Check {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Default)]
 struct Job {
     periodic: bool,
     client: Check,
@@ -141,11 +141,11 @@ fn summarize(data: &[u8]) -> String {
                 let Some(job) = active.take() else {
                     return partial();
                 };
-                if complete.is_some_and(|old| old != job) {
-                    return partial();
-                }
+                // File order only. Replace the entire check, including unknown
+                // components, so no result survives from an earlier attempt.
                 complete = Some(job);
             }
+            _ if active.is_some() && text.starts_with("Client version: ") => return partial(),
             _ if text.starts_with("YieldingCheckForUpdateSteamClient:")
                 || text.starts_with("YieldingCheckForUpdateOS:")
                 || text.starts_with("Error: YieldingCheckForUpdate") =>

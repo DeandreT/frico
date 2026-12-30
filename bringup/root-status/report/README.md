@@ -61,6 +61,10 @@ Steam apply history (boot unknown): os-check=unknown client-check=unknown os-app
   job. `check` means the job has no such attribution. `unknown` withholds
   attribution. The closing counts delimit the check; their values and the
   combined “up to date” message never supply either component result.
+  The last separately closed check in file order replaces the whole prior
+  check. Missing components stay unknown. Overlapping jobs, a session
+  boundary inside a check or an unfinished later check leave the result
+  partial rather than falling back to an earlier observation.
 * `error` requires an explicit component check error. `available` and `none`
   mean a successful check reported an offer or no offer, respectively.
   A helper exit alone cannot establish either. A check cannot establish
