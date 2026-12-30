@@ -59,8 +59,13 @@ Keep fingers clear. Only **Move Lenses** requests motion. Removing the
 headset may be necessary if uncomfortable. Closing the tab discards a
 pending confirmation; it cannot undo an accepted action.
 
-The panel rechecks the original reading before sending `set` and asks
-for another measurement afterward, including on tool failure. A near stop
+The panel takes one fresh reading before sending `set`. It allows up to
+[0.02 mm of measurement jitter](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_hmd.c#L1040-L1044)
+only if the reading stays on the same side of the 62 mm warning boundary
+and the target still requires movement in the confirmed direction. A larger
+change, unavailable or expired reading, or shutdown blocks the move.
+The panel never retries automatically. After dispatch it asks for another
+measurement, including on tool failure. A near stop
 can differ from the target. A missing readback or tool error leaves the
 move unconfirmed. Check the lenses before considering another move. The
 [packaged lens tool](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-xr/pico4-lens)

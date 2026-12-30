@@ -13,6 +13,8 @@ from typing import cast
 
 STATION = "/usr/libexec/frico/controls/pico-station"
 LENS = "/usr/bin/pico4-lens"
+READ_TIMEOUT = 4
+IPD_JITTER = 2  # Hundredths of a mm, as documented by pico4_hmd.c.
 HANDS = ("left", "right")
 STATES = ("unknown", "away", "connected")
 Hands = tuple[str, str] | None
@@ -73,7 +75,12 @@ def position(text: str | None) -> int | None:
 
 
 def measure() -> int | None:
-    return position(call(LENS, timeout=4))
+    # Count suspend time too: don't accept a reply from a stalled pre-suspend read.
+    start = time.clock_gettime(time.CLOCK_BOOTTIME)
+    value = position(call(LENS, timeout=READ_TIMEOUT))
+    if time.clock_gettime(time.CLOCK_BOOTTIME) - start >= READ_TIMEOUT:
+        return None
+    return value
 
 
 def mm(value: int | None) -> str:
@@ -89,8 +96,16 @@ def move(before: int, target: int, warned: bool, stopping: Event) -> MoveResult:
     ):
         return "INVALID REQUEST", None
     current = measure()
-    if current != before or stopping.is_set():
-        return "READING CHANGED OR UNAVAILABLE - NO MOVE", current
+    if stopping.is_set():
+        return "CONTROLS STOPPING - NO MOVE", current
+    if current is None:
+        return "READING UNAVAILABLE - NO MOVE", None
+    if (
+        abs(current - before) > IPD_JITTER
+        or (current < 6200) != (before < 6200)
+        or (target - before) * (target - current) <= 0
+    ):
+        return "READING CHANGED - NO MOVE", current
     reported = position(call(LENS, "set", f"{target / 100:.2f}", timeout=25))
     actual = measure()
     if reported is None or actual is None or abs(reported - actual) > 30:
