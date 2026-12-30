@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MIT
+//! One legacy-to-measured migration on an exclusively held offline volume.
+use std::ffi::CString;
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{
+    DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink,
+};
+use std::path::{Component, Path, PathBuf};
+
+pub struct Measurement(pub [u8; 32]);
+
+const WIFI: &str = "etc/NetworkManager/system-connections";
+const WITNESS: &str = "var/lib/frico-recovery";
+const TRIAL: &str = ".frico-trial-persistence-v1";
+
+fn require(ok: bool) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::other("unsupported offline state"))
+    }
+}
+
+fn cpath(path: &Path) -> io::Result<CString> {
+    Ok(CString::new(path.as_os_str().as_bytes())?)
+}
+
+fn check(rc: libc::c_int) -> io::Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+// Never silently lose ACLs, capabilities or OverlayFS metadata.
+fn attributes(src: &CString, dst: &CString) -> io::Result<()> {
+    let mut names = vec![0u8; 65536];
+    // SAFETY: both names are terminated; buffers are sized for the supplied lengths.
+    unsafe {
+        let n = libc::llistxattr(src.as_ptr(), names.as_mut_ptr().cast(), names.len());
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for name in names[..n as usize].split_inclusive(|&b| b == 0) {
+            require(name.starts_with(b"user.") && !name.starts_with(b"user.overlay."))?;
+            let mut value = vec![0u8; 65536];
+            let len = libc::lgetxattr(
+                src.as_ptr(),
+                name.as_ptr().cast(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            );
+            if len < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            check(libc::lsetxattr(
+                dst.as_ptr(),
+                name.as_ptr().cast(),
+                value.as_ptr().cast(),
+                len as usize,
+                libc::XATTR_CREATE,
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+fn metadata(src: &Path, dst: &Path, m: &Metadata) -> io::Result<()> {
+    let from = cpath(src)?;
+    let to = cpath(dst)?;
+    std::os::unix::fs::lchown(dst, Some(m.uid()), Some(m.gid()))?;
+    if !m.is_symlink() {
+        fs::set_permissions(dst, m.permissions())?;
+    }
+    attributes(&from, &to)?;
+    let times = [
+        libc::timespec {
+            tv_sec: m.atime(),
+            tv_nsec: m.atime_nsec(),
+        },
+        libc::timespec {
+            tv_sec: m.mtime(),
+            tv_nsec: m.mtime_nsec(),
+        },
+    ];
+    // SAFETY: terminated path and two initialized timespecs. Never resolve a link.
+    check(unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })
+}
+
+// Permit e.g. ~/.steam/root -> ../.local/share/Steam. Only leading parent
+// components are allowed, so another symlink cannot shorten a prefix before '..'.
+fn confined(target: &Path, depth: usize) -> bool {
+    let mut parents = 0;
+    let mut descended = false;
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => descended = true,
+            Component::CurDir => (),
+            Component::ParentDir if !descended => parents += 1,
+            _ => return false,
+        }
+    }
+    parents <= depth
+}
+
+// The Steam SDK links name the running system's /home. Rebase lexically
+// so even an offline reader stays in this generation, never the host home.
+fn home_link(target: PathBuf, parents: usize) -> io::Result<PathBuf> {
+    let target = if target.starts_with("/home/steamos") {
+        Path::new(&"../".repeat(parents)).join(target.strip_prefix("/home").unwrap())
+    } else {
+        target
+    };
+    require(confined(&target, parents))?;
+    Ok(target)
+}
+
+fn copy(src: &Path, dst: &Path, dev: u64, depth: usize) -> io::Result<()> {
+    let m = src.symlink_metadata()?;
+    require(m.dev() == dev && m.mode() & 0o6000 == 0 && depth <= 128)?;
+    let sync = if m.is_dir() {
+        fs::DirBuilder::new().mode(0o700).create(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            copy(&entry.path(), &dst.join(entry.file_name()), dev, depth + 1)?;
+        }
+        Some(File::open(dst)?)
+    } else if m.is_symlink() {
+        require(depth > 0)?;
+        symlink(home_link(fs::read_link(src)?, depth - 1)?, dst)?;
+        None
+    } else if m.file_type().is_fifo() {
+        // Only home is recursive. Recreate the node without opening either
+        // pipe; the enclosing directory sync covers the new entry.
+        require(depth > 0 && m.nlink() == 1)?;
+        let name = cpath(dst)?;
+        // SAFETY: name is a live, NUL-terminated destination path.
+        check(unsafe { libc::mkfifo(name.as_ptr(), 0o600) })?;
+        None
+    } else {
+        require(m.is_file() && m.nlink() == 1)?;
+        let mut input = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(src)?;
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dst)?;
+        require(io::copy(&mut input, &mut output)? == m.len())?;
+        // A reopened descriptor can miss writeback errors from this copy.
+        Some(output)
+    };
+    metadata(src, dst, &m)?;
+    if let Some(file) = sync {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+// Only walk fixed, real directories, including each ancestor of optional files.
+fn directory(path: &Path, dev: u64) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => {
+            let m = result?;
+            require(m.is_dir() && m.dev() == dev)?;
+            Ok(true)
+        }
+    }
+}
+
+fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> {
+    let mut src = old.to_owned();
+    for component in Path::new(relative) {
+        src.push(component);
+        if !directory(&src, dev)? {
+            return Ok(());
+        }
+    }
+    let mut dst = new.to_owned();
+    for component in Path::new(relative) {
+        dst.push(component);
+        fs::create_dir(&dst)?;
+        fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
+    }
+    if relative == WIFI {
+        fs::set_permissions(&dst, fs::Permissions::from_mode(0o700))?;
+        for entry in fs::read_dir(&src)? {
+            let entry = entry?;
+            if !entry.file_name().as_bytes().ends_with(b".nmconnection") {
+                continue;
+            }
+            let m = entry.path().symlink_metadata()?;
+            require(m.is_file() && m.uid() == 0 && m.gid() == 0 && m.mode() & 0o7777 == 0o600)?;
+            copy(&entry.path(), &dst.join(entry.file_name()), dev, 0)?;
+        }
+    } else {
+        let witness = old.join(WITNESS);
+        match witness.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            result => {
+                let m = result?;
+                require(m.is_file() && m.uid() == 0 && m.gid() == 0 && m.mode() & 0o111 == 0)?;
+                copy(&witness, &new.join(WITNESS), dev, 0)?;
+            }
+        }
+    }
+    while dst != new {
+        File::open(&dst)?.sync_all()?;
+        dst.pop();
+    }
+    Ok(())
+}
+
+/// Caller owns a verified, quiescent noatime mount without submounts and
+/// supplies the staged root's verified fs-verity measurement, not its SHA-256.
+pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
+    let id = measurement.0.map(|b| format!("{b:02x}")).concat();
+    let parent = File::open(volume)?;
+    let dev = parent.metadata()?.dev();
+    let root = volume
+        .join(format!("frame-{id}.btrfs"))
+        .symlink_metadata()?;
+    require(root.is_file() && root.dev() == dev && root.len() > 0)?;
+    let home = volume.join("home");
+    let upper = volume.join("upper");
+    require(directory(&home, dev)? && directory(&upper, dev)?)?;
+    // Either half of an installed trial still belongs to the original spec.
+    // Do not follow even a dangling marker or a substituted var directory.
+    let var = upper.join("var");
+    directory(&var, dev)?;
+    for path in [home.join(TRIAL), var.join(TRIAL)] {
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(io::Error::other("unresolved installed trial")),
+        }
+    }
+    let stage = volume.join(format!(".state-{id}.partial"));
+    let final_name = volume.join(format!("state-{id}"));
+    let from = cpath(&stage)?;
+    let to = cpath(&final_name)?;
+    fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    let result = (|| {
+        let fresh = stage.join("upper");
+        fs::create_dir(&fresh)?;
+        fs::set_permissions(&fresh, fs::Permissions::from_mode(0o755))?;
+        fs::create_dir(stage.join("work"))?;
+        copy(&home, &stage.join("home"), dev, 0)?;
+        settings(&upper, &fresh, WIFI, dev)?;
+        settings(&upper, &fresh, "var/lib", dev)?;
+        for dir in [&fresh, &stage.join("work"), &stage] {
+            File::open(dir)?.sync_all()?;
+        }
+        // SAFETY: both paths are live C strings on the same offline volume.
+        check(unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        })
+    })();
+    if let Err(error) = result {
+        fs::remove_dir_all(stage)?;
+        return Err(error);
+    }
+    parent.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_links_stay_under_home() {
+        assert!(confined(Path::new("../.local/share/Steam"), 2));
+        assert!(confined(Path::new("missing"), 0));
+        for target in ["../../../upper", "/ram/home", "alias/../outside"] {
+            assert!(!confined(Path::new(target), 2));
+        }
+    }
+
+    #[test]
+    fn steam_links_are_lexical_and_confined() {
+        assert_eq!(
+            home_link("/home/steamos/.local/share/Steam/linuxarm64".into(), 2).unwrap(),
+            Path::new("../../steamos/.local/share/Steam/linuxarm64")
+        );
+        for target in [
+            "/home/steamos-old/file",
+            "/home/steamos/../upper",
+            "/home/steamos/alias/../../work",
+            "/ram/home/steamos",
+        ] {
+            assert!(home_link(target.into(), 2).is_err());
+        }
+    }
+}
