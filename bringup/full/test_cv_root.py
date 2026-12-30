@@ -39,7 +39,7 @@ class Selection(unittest.TestCase):
         }
 
     def test_inventory(self) -> None:
-        db = self.root / cv_guest.DB
+        db = self.root / cv_guest.DEFAULT.database
         db.mkdir(parents=True)
         (db / "desc").write_bytes(b"pinned")
         (db / "files").write_text("%FILES%\ndir/\ndir/file\nalias\n")
@@ -66,6 +66,52 @@ class Selection(unittest.TestCase):
             (db / "files").write_text("%FILES%\ndir/\n")
             with self.assertRaisesRegex(ValueError, "disagree"):
                 cv_guest.inventory(self.root)
+
+    def test_new_profile_requires_all_three_installed_records(self) -> None:
+        profile = cv_guest.FRAME_0511
+        db = self.root / profile.database
+        db.mkdir(parents=True)
+        (db / "desc").write_bytes(b"synthetic")
+        (db / "files").write_text(f"%FILES%\n{CV}/\n")
+        (db / "mtree").write_bytes(gzip.compress(f"#mtree\n./{CV} type=dir\n".encode()))
+        fixture = profile._replace(
+            desc=sha256(db / "desc"),
+            files=sha256(db / "files"),
+            mtree=sha256(db / "mtree"),
+        )
+        self.assertEqual(cv_guest.inventory(self.root, fixture), {CV: ("dir", "")})
+        for name in ("desc", "files", "mtree"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                cv_guest.inventory(
+                    self.root, fixture._replace(**{name: getattr(profile, name)})
+                )
+
+    def test_profiles_do_not_auto_select_or_accept_stock(self) -> None:
+        image = self.root / "stock"
+        image.touch()
+        output = self.root / "selection"
+        with patch("cv_root.guest") as guest:
+            for current, other in (
+                (cv_guest.DEFAULT, cv_guest.FRAME_0511),
+                (cv_guest.FRAME_0511, cv_guest.DEFAULT),
+            ):
+                os.truncate(image, current.size)
+                with self.assertRaisesRegex(ValueError, "selected Frame"):
+                    cv_root.verify(image, self.root, current.parent, profile=current)
+                with self.assertRaisesRegex(ValueError, "regular Frame"):
+                    cv_root.create(image, output, self.root, profile=other)
+            with self.assertRaisesRegex(ValueError, "selected Frame"):
+                cv_root.verify(image, self.root, "0" * 64)
+            image.write_bytes(b"fake")
+            with self.assertRaisesRegex(ValueError, "unexpected Frame parent"):
+                cv_root.create(
+                    image,
+                    output,
+                    self.root,
+                    profile=cv_guest.FRAME_0511._replace(size=4),
+                )
+            self.assertFalse(output.exists())
+            guest.assert_not_called()
 
     def test_only_children_change(self) -> None:
         before = measure(self.root, self.package, selected=False)
@@ -168,7 +214,7 @@ class Packer(unittest.TestCase):
                 patch("pack.kernel_inputs", return_value=(b"", b"")),
                 patch("pack.verify_static_aarch64_elf"),
                 patch("pack.wrap_boot"),
-                patch("cv_root.SIZE", 4096),
+                patch.object(cv_guest.Profile, "size", 4096),
                 patch("cv_root.guest", return_value=pin) as guest,
             ):
                 with self.assertRaisesRegex(ValueError, "changed"):
@@ -188,7 +234,9 @@ class Packer(unittest.TestCase):
                     state_spec=spec,
                     cv_kernel=w,
                 )
-                guest.assert_called_with(root, w, create=False)
+                guest.assert_called_with(
+                    root, w, create=False, profile=cv_guest.DEFAULT
+                )
                 data = gzip.decompress((fresh / "initramfs.gz").read_bytes())
                 self.assertIn(f"btrfs\n4096\n{pin}\n5\n".encode(), data)
                 self.assertIn(b"/dsp_service.service\0", data)
