@@ -101,15 +101,22 @@ _RECOVERY_INPUTS = {
 
 def check_recovery_steam(root: TwoLayerRoot, fragment: str) -> list[str]:
     """Verify the recovery launch chain and return distinct user unit roots."""
+    return check_steam_inputs(root, fragment, _RECOVERY_INPUTS)
+
+
+def check_steam_inputs(
+    root: TwoLayerRoot, fragment: str, inputs: dict[str, str]
+) -> list[str]:
+    label = "Frame recovery" if inputs is _RECOVERY_INPUTS else "Frame 0.5.11"
     directories = []
-    for name, digest in _RECOVERY_INPUTS.items():
+    for name, digest in inputs.items():
         data, entry, _ = root.read_bytes(name, max_bytes=16384)
         if (
             data is None
             or entry.resolved_vpath != name
             or hashlib.sha256(data).hexdigest() != digest
         ):
-            raise _paths.SessionAuditError("Unrecognized Frame recovery Steam inputs")
+            raise _paths.SessionAuditError(f"Unrecognized {label} Steam inputs")
     # System-wide portion of the default user-manager search order.
     for prefix in (
         "etc/xdg",
@@ -128,7 +135,7 @@ def check_recovery_steam(root: TwoLayerRoot, fragment: str) -> list[str]:
                 base = TwoLayerRoot(root.base_root, root.base_root, strict=True)
                 if base.lstat_link_raw(path)[2] == "symlink":
                     raise _paths.SessionAuditError(
-                        "Conflicting Frame recovery Steam override"
+                        f"Conflicting {label} Steam override"
                     )
             # The stock XDG alias repeats the /etc directory checked next.
             # A missing child below a valid alias resolves as unresolved_symlink.
@@ -145,12 +152,13 @@ def check_recovery_steam(root: TwoLayerRoot, fragment: str) -> list[str]:
         directories.append(f"{prefix}/systemd/user")
         paths = [unit + ".d/" + fragment]
         if prefix != "usr/lib":
-            paths.extend((unit, unit + ".d/disable_bootstrapper.conf"))
+            paths.append(unit)
+        bootstrap = unit + ".d/disable_bootstrapper.conf"
+        if bootstrap not in inputs:
+            paths.append(bootstrap)
         for path in paths:
             if root.resolve(path).status != "missing":
-                raise _paths.SessionAuditError(
-                    "Conflicting Frame recovery Steam override"
-                )
+                raise _paths.SessionAuditError(f"Conflicting {label} Steam override")
     return directories
 
 

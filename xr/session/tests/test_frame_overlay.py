@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frico_xr_session import handoff
+from frico_xr_session import _volume, handoff
 from frico_xr_session.frame_overlay import ENV, LOGIN, LOGS, REMAP_DEST_PATH, build
 from frico_xr_session.handoff import render_inert_steamvr_env_dropin
 from frico_xr_session.inspector import SessionAuditError
@@ -169,6 +169,99 @@ class FrameOverlayTests(unittest.TestCase):
             self.assertRaisesRegex(SessionAuditError, "Conflicting"),
         ):
             build(self.base, self.pico, self.out, steam_volume_only=True)
+
+    def test_volume_0511(self) -> None:
+        pins = self.recovery_inputs()
+        bootstrap = self.base / _volume.BOOTSTRAP
+        bootstrap.unlink()
+        del pins[_volume.BOOTSTRAP]
+        launcher = "usr/share/deckard/RUNSTEAM.sh"
+        (self.base / launcher).write_bytes(b"new launcher")
+        pins[launcher] = hashlib.sha256(b"new launcher").hexdigest()
+        archive = self.base / "usr/lib/steam/steam.tar.zst"
+        archive.parent.mkdir(exist_ok=True)
+        archive.write_bytes(b"new archive")
+        expected = (
+            archive.stat().st_size,
+            hashlib.sha256(archive.read_bytes()).hexdigest(),
+        )
+        owner = self.pico / "etc/systemd/user/steam.service.d/90-owner.conf"
+        owner.parent.mkdir(parents=True, exist_ok=True)
+
+        def selected() -> None:
+            build(
+                self.base,
+                self.pico,
+                self.out,
+                steam_volume_only=True,
+                steam_volume_profile="0.5.11",
+            )
+
+        with self.assertRaises(SessionAuditError):
+            build(self.base, self.pico, self.out, steam_volume_only=True)
+        with self.assertRaises(SessionAuditError):
+            build(self.base, self.pico, self.out, frame_recovery_steam_client_env=True)
+        with self.assertRaises(SessionAuditError):
+            build(self.base, self.pico, self.out, steam_volume_profile="0.5.11")
+        with (
+            patch.object(_volume, "_INPUTS_0511", pins),
+            patch.object(_volume, "_ARCHIVE_0511", expected),
+        ):
+            for path, data in (
+                (bootstrap, b"[Service]\nEnvironment=OTHER=1\n"),
+                (self.base / launcher, b"# fixture\n"),
+                (archive, b"old archive"),
+                (archive, b""),
+                (self.pico / "usr/lib/steam/steam.tar.zst", b"new archive"),
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                saved = path.read_bytes() if path.exists() else None
+                path.write_bytes(data)
+                with self.subTest(path=path), self.assertRaises(SessionAuditError):
+                    selected()
+                self.assertFalse(self.out.exists())
+                if saved is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(saved)
+            for directive in (
+                "Environment=STEAM_EXTRA_ARGS=-skipinitialbootstrap",
+                "Environment=STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xf0",
+                "Environment=STEAM_DESKTOP_APP_AFFINITY_LIST=0xf0",
+                "Environment=STEAM_CEF_USE_AUTOMATIC_PROXY=1",
+                "Environment=STEAM_ENABLE_VOLUME_HANDLER=1",
+                "Environment=STEAM_ENABLE_VOLUME_HANDLER=0",
+                "UnsetEnvironment=STEAM_ENABLE_VOLUME_HANDLER",
+                "ExecStart=/other",
+            ):
+                owner.write_text(f"[Service]\n{directive}\n")
+                with (
+                    self.subTest(directive=directive),
+                    self.assertRaises(SessionAuditError),
+                ):
+                    selected()
+                self.assertFalse(self.out.exists())
+            owner.write_text("[Service]\nEnvironment=OWNER=keep\n")
+            stock = self.out.parent / "stock"
+            build(self.base, self.pico, stock)
+            selected()
+
+        def contents(folder: Path) -> dict[Path, bytes]:
+            return {
+                p.relative_to(folder): p.read_bytes()
+                for p in folder.rglob("*")
+                if p.is_file()
+            }
+
+        fragment = Path("etc/systemd/user/steam.service.d/60-pico4-volume.conf")
+        self.assertEqual(
+            contents(self.out),
+            {
+                **contents(stock),
+                fragment: b"[Service]\nEnvironment=STEAM_ENABLE_VOLUME_HANDLER=1\n",
+            },
+        )
+        self.assertEqual(owner.read_text(), "[Service]\nEnvironment=OWNER=keep\n")
 
     def test_volume_alias_and_bom(self) -> None:
         units = self.pico / "etc/systemd/user"

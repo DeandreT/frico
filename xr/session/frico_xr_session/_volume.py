@@ -1,17 +1,47 @@
 # SPDX-License-Identifier: MIT
 """Check the single Steam volume assignment against the offline unit layers."""
 
+import hashlib
+import os
 from pathlib import PurePosixPath
 
 from . import _systemd_env as env
 from ._paths import SessionAuditError, TwoLayerRoot
-from .handoff import check_recovery_steam
+from .handoff import _RECOVERY_INPUTS, check_recovery_steam, check_steam_inputs
 
 NAME = "60-pico4-volume.conf"
 KEY = "STEAM_ENABLE_VOLUME_HANDLER"
 CONTENT = f"[Service]\nEnvironment={KEY}=1\n".encode()
 UNIT = "usr/lib/systemd/user/steam.service"
 BOOTSTRAP = UNIT + ".d/disable_bootstrapper.conf"
+_INPUTS_0511 = {
+    UNIT: _RECOVERY_INPUTS[UNIT],
+    "usr/share/deckard/mesavars.sh": _RECOVERY_INPUTS["usr/share/deckard/mesavars.sh"],
+    "usr/share/deckard/select_steam.sh": _RECOVERY_INPUTS[
+        "usr/share/deckard/select_steam.sh"
+    ],
+    "usr/share/deckard/RUNSTEAM.sh": "bfa88563b2eab917ba915b3d2434fdd428631b665e68f4d0bb83a179c6a71569",
+}
+# cp -u may keep the archived launcher. Both copies match on this release.
+_ARCHIVE_0511 = (
+    706_554_005,
+    "835e745be9524f2a21140984ae6c20e5b49d1b0ac34acf3d3544a67e13713df2",
+)
+
+
+def _check_archive(root: TwoLayerRoot) -> None:
+    fd, meta, _ = env._open_confined_base_leaf(root, "usr/lib/steam/steam.tar.zst")
+    if fd is None:
+        raise SessionAuditError("Expected stock Frame Steam archive")
+    size, expected = _ARCHIVE_0511
+    with os.fdopen(fd, "rb") as stream:
+        if meta is None or meta.st_size != size:
+            raise SessionAuditError("Unexpected Frame Steam archive size")
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise SessionAuditError("Unrecognized Frame Steam archive")
 
 
 def _reject_aliases(root: TwoLayerRoot, directories: list[str]) -> None:
@@ -31,8 +61,14 @@ def _reject_aliases(root: TwoLayerRoot, directories: list[str]) -> None:
                 raise SessionAuditError("Unsupported Steam service alias")
 
 
-def volume_fragment(root: TwoLayerRoot) -> tuple[str, bytes]:
-    directories = check_recovery_steam(root, NAME)
+def volume_fragment(root: TwoLayerRoot, profile: str = "0.3.0") -> tuple[str, bytes]:
+    if profile == "0.3.0":
+        directories = check_recovery_steam(root, NAME)
+    elif profile == "0.5.11":
+        directories = check_steam_inputs(root, NAME, _INPUTS_0511)
+        _check_archive(root)
+    else:
+        raise SessionAuditError("Unsupported Steam volume profile")
     _reject_aliases(root, directories)
     # Specific fragments win over service-wide defaults of the same name.
     # Within each scope keep the first directory's copy, then sort by basename.
