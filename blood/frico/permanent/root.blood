@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+namespace frico.permanent
+
+@derive(Copy, Eq, Show)
+pub enum RootError { Shape, Length, Digest }
+
+pub struct RootSpec {
+    pub length: u64
+    pub sha256: str
+}
+
+/// Canonical permanent pack.py record. The pin covers the whole file;
+/// state.spec carries a separate fs-verity measurement.
+pub fn parse_root(raw: [u8]) -> RootSpec fails { RootError } {
+    // "btrfs\n", at most ten decimal digits, LF, 64 hex digits and "\n5\n".
+    if raw.len() > 84 { fail .Shape }
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail .Shape }
+    let lines = text.split("\n")
+    if lines.len() != 5 || lines[0] != "btrfs" || lines[3] != "5" || lines[4] != "" {
+        fail .Shape
+    }
+    let length = std.text.parse_u64(lines[1]) catch { _ => fail .Length }
+    if length == 0 || length > (6u64 << 30) || length % 4096 != 0 || lines[1] != "$length" {
+        fail .Length
+    }
+    if !lower_hex(lines[2], 64) { fail .Digest }
+    RootSpec { length, sha256: lines[2].clone() }
+}

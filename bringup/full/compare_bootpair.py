@@ -9,10 +9,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from compare_permanent import INIT, profile
+from compare_permanent import INIT, ROOT, profile
 from frico_vm.initramfs import encode_cpio_newc
 import pack
-from provision import embedded
+from provision import embedded, file_hash
+from state_spec import StateSpec
+from storage import verity_digest
 
 PAGE = 4096
 
@@ -25,12 +27,13 @@ def main(exe: Path, root: Path) -> None:
     zipped = gzip.compress(raw, mtime=0)
     count = 0
 
-    def check(reason: bytes | None = None) -> None:
+    def check(reason: bytes | None = None, *, frame: Path | None = None) -> None:
         nonlocal count
         count += 1
-        result = subprocess.run(
-            [exe, boot, companion], capture_output=True, timeout=15, check=False
-        )
+        args = [exe, boot, companion]
+        if frame is not None:
+            args.append(frame)
+        result = subprocess.run(args, capture_output=True, timeout=15, check=False)
         if reason is None:
             expected = f"permanent archive: {len(entries)} entries\n".encode()
             if result.returncode or result.stderr or result.stdout != expected:
@@ -64,6 +67,9 @@ def main(exe: Path, root: Path) -> None:
 
     image = wrap(zipped)
     check()
+    frame = root / "frame.btrfs"
+    frame.write_bytes(ROOT)
+    check(frame=frame)
     start = 2 * PAGE
     # A changed gzip timestamp still expands to an identical archive.
     other = gzip.compress(raw, mtime=1)
@@ -154,6 +160,26 @@ def main(exe: Path, root: Path) -> None:
     if embedded(root, "state.spec") != legacy:
         raise AssertionError("expected embedded legacy fixture")
     check(b"permanent archive")
+    # Exercise multiple reads, including a partial last chunk. Recompute the
+    # independent verity measurement only for this small generated fixture.
+    data = bytes(range(256)) * 8192 + bytes(PAGE)
+    frame.write_bytes(data)
+    spec = f"btrfs\n{len(data)}\n{file_hash(frame)}\n5\n".encode()
+    guarded = StateSpec("a" * 32, verity_digest(frame), 1 << 30).encode()
+    fields = {"root.spec": spec, "state.spec": guarded}
+    bound = [replace(e, data=fields.get(e.path, e.data)) for e in entries]
+    wrap(gzip.compress(encode_cpio_newc(bound), mtime=0))
+    if embedded(root, "root.spec") != spec:
+        raise AssertionError(
+            "provision did not recover the generated root specification"
+        )
+    check()
+    check(frame=frame)
+    for other in (data[:-1] + b"x", data[:-PAGE], data + bytes(PAGE)):
+        frame.write_bytes(other)
+        if f"btrfs\n{frame.stat().st_size}\n{file_hash(frame)}\n5\n".encode() == spec:
+            raise AssertionError("expected a different root binding")
+        check(b"supplied root does not match", frame=frame)
     print(f"Checked {count} synthetic Phoenix pairs")
 
 

@@ -20,6 +20,7 @@ SERVICE = "private/usr/lib/systemd/user/frico-steam-update.service"
 HELPER = "private/usr/local/bin/frico-steam-update"
 DISPLAY = b"FRICO_DISPLAY_RAM_V1\n"
 DISPLAY_HELPER = "private/usr/lib/frico/display-test"
+ROOT = bytes(4096)
 
 
 def profile(binary: bytes, additions: list[CpioEntry]) -> list[CpioEntry]:
@@ -33,7 +34,11 @@ def profile(binary: bytes, additions: list[CpioEntry]) -> list[CpioEntry]:
         CpioEntry("state.spec", 0o100400, state),
         CpioEntry("init", 0o100755, binary),
         CpioEntry("board.ext4", 0o100400, bytes(4096)),
-        CpioEntry("root.spec", 0o100400, b"btrfs\n4096\n" + b"0" * 64 + b"\n5\n"),
+        CpioEntry(
+            "root.spec",
+            0o100400,
+            f"btrfs\n{len(ROOT)}\n{pack.digest(ROOT)}\n5\n".encode(),
+        ),
     ]
 
 
@@ -97,6 +102,34 @@ def main(exe: Path) -> None:
     raw = encode_cpio_newc(entries)
     encoded = gzip.compress(raw, compresslevel=6, mtime=0)
     run(encoded, entries)
+    pin = pack.digest(ROOT).encode()
+    for record in (
+        b"ext4\n4096\n" + pin + b"\n5\n",
+        b"btrfs\n4096\n" + pin + b"\n6\n",
+        b"btrfs\n4096\n" + pin + b"\n05\n",
+        b"btrfs\n4096\n" + pin + b"\n5",
+        b"btrfs\n4096\n" + pin + b"\n5\nextra\n",
+        b"btrfs\r\n4096\r\n" + pin + b"\r\n5\r\n",
+        *(
+            b"btrfs\n4096\n" + bad + b"\n5\n"
+            for bad in (pin.upper(), pin[:-1], b"g" * 64, b"\xff" * 64)
+        ),
+        *(
+            b"btrfs\n" + size + b"\n" + pin + b"\n5\n"
+            for size in (
+                b"0",
+                b"4097",
+                b"+4096",
+                b"04096",
+                b"6442455040",
+                b"18446744073709551616",
+            )
+        ),
+    ):
+        invalid = [
+            replace(e, data=record) if e.path == "root.spec" else e for e in entries
+        ]
+        reject(encode_cpio_newc(invalid), b"invalid root specification")
     run(gzip.compress(raw[:127]) + gzip.compress(raw[127:]), entries)
     run(gzip.compress(raw, compresslevel=0) + bytes(8), entries)
     extra = [

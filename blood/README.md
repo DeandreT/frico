@@ -23,7 +23,7 @@ blood --frozen test --engine vm --seeds 128
 
 ## Phoenix v2 permanent boot pair
 
-Use `bootpair` on two closed, local files from the same permanent repack.
+Use `bootpair` on closed local files from the same permanent repack.
 It prints only `permanent archive: N entries` on success. A refusal exits
 nonzero without a count. The command reads each file once and never
 extracts members.
@@ -31,6 +31,8 @@ extracts members.
 ```bash
 blood --frozen build bootpair.main -o "$work/bootpair"
 "$work/bootpair" /path/to/boot.img /path/to/initramfs.gz
+# Also compare a supplied Frame root against the embedded root.spec:
+"$work/bootpair" /path/to/boot.img /path/to/initramfs.gz /path/to/frame.btrfs
 ```
 
 `frico.permanent.boot_layout` reads the little-endian Android v2 layout
@@ -49,9 +51,17 @@ identical contents can break the pairing. The host command buffers both
 regular files (UTF-8 paths, 96 MiB each) and up to 512 MiB of expanded
 data. The file ceiling says nothing about a particular partition's size.
 
-The Android ID is opaque. The check cannot authenticate a pair replaced
-together, verify signatures, validate kernel or DTB contents, inspect a
-device or establish bootability. Keep all production checks in place.
+Without a third argument, `bootpair` checks the root record's format only.
+With a root, it uses the binding returned by `frico.permanent.inspect_pair`
+from that same archive. It opens one regular file, rejects a final symlink,
+checks length, streams at most 1 MiB per read through `std.crypto.Sha256`
+and checks EOF and the digest before printing the count. Keep writers
+closed throughout. This comparison detects a different supplied file;
+it cannot authenticate a set of files replaced together.
+
+The Android ID is opaque. The check cannot verify signatures, validate
+kernel or DTB contents, inspect a device or establish bootability. Keep
+all production checks in place.
 
 For an independent generated comparison, use Python 3.12+, `mkbootimg`,
 `unpack_bootimg` and GNU cpio. The runner uses disposable dummy sections.
@@ -111,12 +121,20 @@ The [Python producer](../bringup/full/state_spec.py) and
 two-line records. Rust allows uppercase legacy hex; Python accepts more
 line separators, including bare CR. Neither legacy form carries a prefix.
 
-The state measurement records fs-verity, while `root.spec` records a
-whole-file SHA-256. The checker cannot compare them for equality or
-verify either against media. A same-length payload substitution may
-leave the report unchanged. Keep the existing ELF, partition, guard,
-integrity and boot checks; this tool verifies neither signatures nor
-bootability.
+`frico.permanent.parse_root` follows the exact [packer](../bringup/full/pack.py)
+and [provisioning](../bringup/full/provision.py) representation: four
+LF-terminated lines with `btrfs`, canonical decimal byte length, 64
+lowercase hexadecimal SHA-256 digits and `5`. Length must be a positive
+multiple of 4,096 up to 6 GiB inclusive. Permanent PID 1 requires Btrfs
+and this geometry. Its general parser can read other subvolume IDs;
+the permanent producer always writes subvolume 5.
+
+The `root.spec` digest covers all bytes of the supplied file. Installed
+PID 1 uses the separate `state.spec` fs-verity measurement when opening
+the stored root. Neither command verifies fs-verity, filesystem structure
+or actual storage. Keep the existing ELF, partition, guard, integrity and
+boot checks. The optional SHA-256 comparison uses Blood's experimental
+standard library and makes no authentication claim.
 
 ## Seat archive inventory
 
