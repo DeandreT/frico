@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! One bounded query. Never return journal text, identities or locations.
-use serde_core::de::{Deserializer, MapAccess, Visitor};
-use std::{collections::BTreeMap, fmt};
+pub(super) use crate::evidence::Row;
+use serde_core::de::Deserializer;
 
 const LIMIT: usize = 8 * 1024 * 1024;
 const FOOTER: &str = "\nELF object binary architecture: AARCH64\n";
@@ -42,25 +42,6 @@ pub(super) fn snapshot() -> String {
     crate::startup::run(&query(), LIMIT as u64)
         .and_then(|bytes| summarize(&bytes))
         .unwrap_or_else(|| "unavailable".into())
-}
-
-// Reject repeated JSON keys and journalctl's arrays (binary or repeated fields)
-// without constructing a potentially enormous Value for every byte.
-pub(super) struct Row;
-impl<'de> Visitor<'de> for Row {
-    type Value = BTreeMap<&'de str, Option<String>>;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("flat journal record")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut fields = BTreeMap::new();
-        while let Some((key, value)) = map.next_entry()? {
-            if fields.len() >= 24 || fields.insert(key, value).is_some() {
-                return Err(serde_core::de::Error::custom("invalid journal fields"));
-            }
-        }
-        Ok(fields)
-    }
 }
 
 #[derive(Debug, PartialEq)]

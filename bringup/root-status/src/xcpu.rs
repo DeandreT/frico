@@ -3,7 +3,7 @@
 use serde_core::de::Deserializer;
 
 const CAP: usize = 8;
-const BYTES: usize = 64 * 1024;
+pub(crate) const BYTES: usize = 64 * 1024;
 const FILTERS: [&str; 7] = [
     "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1",
     "_TRANSPORT=journal",
@@ -14,7 +14,7 @@ const FILTERS: [&str; 7] = [
     "COREDUMP_EXE=/opt/steamvr/bin/linuxarm64/vrcompositor",
 ];
 
-fn query() -> Vec<&'static str> {
+pub(crate) fn query() -> Vec<&'static str> {
     let mut args = vec![
         "/usr/bin/timeout",
         "-k",
@@ -33,12 +33,6 @@ fn query() -> Vec<&'static str> {
     ];
     args.extend(FILTERS);
     args
-}
-
-pub(super) fn snapshot() -> String {
-    crate::startup::run(&query(), BYTES as u64)
-        .and_then(|data| summarize(&data))
-        .unwrap_or_else(|| "unavailable".into())
 }
 
 fn decimal(s: &str) -> Option<u64> {
@@ -77,9 +71,9 @@ fn limits(text: &str, name: &str, unit: &str) -> String {
     "unusable".into()
 }
 
-fn pairs(field: Option<&Option<String>>) -> String {
+fn pairs(field: Option<&Option<String>>) -> (String, String) {
     match field {
-        None => "absent absent".into(),
+        None => ("absent".into(), "absent".into()),
         Some(Some(text))
             if text.len() <= 2048
                 && text.ends_with('\n')
@@ -89,13 +83,12 @@ fn pairs(field: Option<&Option<String>>) -> String {
                         "Limit                     Soft Limit           Hard Limit           Units     ",
                     ) =>
         {
-            format!(
-                "{} {}",
+            (
                 limits(text, "Max cpu time", "seconds"),
-                limits(text, "Max realtime timeout", "us")
+                limits(text, "Max realtime timeout", "us"),
             )
         }
-        _ => "unusable unusable".into(),
+        _ => ("unusable".into(), "unusable".into()),
     }
 }
 
@@ -112,26 +105,45 @@ fn sender(unit: &str) -> bool {
         && matches!(decimal(pid),Some(1..=4194304)) && decimal(uid).is_some())
 }
 
-fn summarize(data: &[u8]) -> Option<String> {
+pub(crate) struct Summary {
+    pub candidates: usize,
+    pub verified: usize,
+    pub detail: Option<(String, String, String)>,
+}
+
+impl std::fmt::Display for Summary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.candidates, self.verified)?;
+        if let Some((time, cpu, rt)) = &self.detail {
+            write!(f, " {time} {cpu} {rt}")?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn summarize_boot(data: &[u8], boot: Option<&str>) -> Option<Summary> {
     if data.len() > BYTES || (!data.is_empty() && !data.ends_with(b"\n")) {
         return None;
     }
     let mut candidates = 0;
     let mut verified = 0;
-    let mut detail = String::new();
+    let mut detail = None;
     for line in std::str::from_utf8(data).ok()?.lines() {
         candidates += 1;
         if candidates > CAP || line.len() > 8192 || !line.starts_with('{') {
             return None;
         }
         let mut json = serde_json::Deserializer::from_str(line);
-        let Ok(row) = json.deserialize_map(crate::aborts::Row) else {
+        let Ok(row) = json.deserialize_map(crate::evidence::Row) else {
             // Binary or repeated fields cannot establish provenance.
             serde_json::from_str::<serde_core::de::IgnoredAny>(line).ok()?;
             continue;
         };
         json.end().ok()?;
         let get = |key: &str| row.get(key).and_then(Option::as_deref);
+        if boot.is_some() && get("_BOOT_ID") != boot {
+            return None;
+        }
         if !FILTERS.iter().all(|filter| {
             let (k, v) = filter.split_once('=').unwrap();
             get(k) == Some(v)
@@ -144,13 +156,24 @@ fn summarize(data: &[u8]) -> Option<String> {
         let time = get("__MONOTONIC_TIMESTAMP")
             .and_then(decimal)
             .map_or_else(|| "unknown".into(), |us| us.to_string());
-        detail = format!(" {time} {}", pairs(row.get("COREDUMP_PROC_LIMITS")));
+        let (cpu, rt) = pairs(row.get("COREDUMP_PROC_LIMITS"));
+        detail = Some((time, cpu, rt));
     }
     if candidates != 1 {
-        detail.clear();
+        detail = None;
     }
-    Some(format!("{candidates} {verified}{detail}"))
+    Some(Summary {
+        candidates,
+        verified,
+        detail,
+    })
 }
 
 #[cfg(test)]
+fn summarize(data: &[u8]) -> Option<String> {
+    summarize_boot(data, None).map(|summary| summary.to_string())
+}
+
+#[cfg(test)]
+#[path = "xcpu/tests.rs"]
 pub(super) mod tests;
