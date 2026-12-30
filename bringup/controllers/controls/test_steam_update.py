@@ -108,7 +108,7 @@ class SteamUpdate(unittest.TestCase):
     def test_failure_and_lost_reply(self) -> None:
         for response, title in (
             (OSError(), "UPDATE UNAVAILABLE"),
-            (subprocess.CompletedProcess([], 1), "UPDATE REQUEST FAILED"),
+            (subprocess.CompletedProcess([], 1), "UPDATE REQUEST UNCERTAIN"),
             (subprocess.CompletedProcess([], -9), "UPDATE REQUEST UNCERTAIN"),
             (subprocess.TimeoutExpired("fake", 120), "UPDATE REQUEST UNCERTAIN"),
         ):
@@ -118,6 +118,8 @@ class SteamUpdate(unittest.TestCase):
             self.ui.click("RESTART STEAM")
             self.finish()
             self.assertEqual(self.ui.title, title)
+            if title == "UPDATE REQUEST UNCERTAIN":
+                self.assertEqual(self.ui.lines, ["CHECK STEAM. DO NOT RETRY."])
             self.ui.click("BACK")
             self.manager.assert_called_once()
 

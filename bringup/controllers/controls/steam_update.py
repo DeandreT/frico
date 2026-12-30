@@ -10,7 +10,7 @@ UNIT = Path("/usr/lib/systemd/user/frico-steam-update.service")
 HELPER = Path("/usr/local/bin/frico-steam-update")
 SYSTEMCTL = Path("/usr/bin/systemctl")
 TIME_MARKER = Path("/run/systemd/timesync/synchronized")
-Result = Literal["requested", "unavailable", "failed", "unknown"]
+Result = Literal["requested", "unavailable", "unknown"]
 
 
 def available() -> bool:
@@ -46,6 +46,5 @@ def request() -> Result:
     except subprocess.TimeoutExpired:
         # Losing systemctl does not cancel the manager's job.
         return "unknown"
-    if job.returncode < 0:
-        return "unknown"
-    return "requested" if job.returncode == 0 else "failed"
+    # The helper can fail during cleanup after Steam accepted the restart.
+    return "requested" if job.returncode == 0 else "unknown"

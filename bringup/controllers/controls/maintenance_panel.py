@@ -128,7 +128,6 @@ class MaintenancePanel(Panel):
                     "UPDATE UNAVAILABLE",
                     "COULD NOT START THE UPDATE SERVICE.",
                 ),
-                "failed": ("UPDATE REQUEST FAILED", "CHECK THAT STEAM IS RUNNING."),
                 "unknown": ("UPDATE REQUEST UNCERTAIN", "CHECK STEAM. DO NOT RETRY."),
             }[status]
             self.show(title, [message], "BACK")

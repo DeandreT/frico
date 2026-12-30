@@ -87,7 +87,8 @@ with a provisioned persistent home.
 After confirmation the user service handles one request. Return to the
 same Controls session to see the result. **Steam restart requested** means
 to check Steam for progress. Only Steam can tell you whether an update was
-installed. If the result is uncertain, do not repeat the request.
+installed. Cleanup can fail after Steam accepts the restart. If the result
+is uncertain, check Steam and do not repeat the request.
 
 ## Assemble a new overlay
 
