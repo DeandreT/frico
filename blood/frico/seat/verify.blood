@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT
+namespace frico.seat
+
+@derive(Copy, Eq, Show)
+pub enum Side { Base, Guest }
+
+@derive(Copy)
+pub enum Error {
+    Differs(Side), Alignment, ExtraBytes,
+    Archive(Side, vesicle.Error), TrailerOffset, GuestPadding,
+    Utf8(Side), Path(Side), Duplicate(Side),
+    Init, GuestStart, Busybox, ReplacedInit
+}
+
+@derive(Eq, std.Json)
+pub struct Member { pub name: str, pub mode: u32 }
+
+@derive(Eq, std.Json)
+pub struct Inventory {
+    pub members: Vec<Member>
+    // Relative to this archive, including four-byte trailer alignment.
+    pub end: u64
+}
+
+@derive(Eq, std.Json)
+pub struct Report { pub base: Inventory, pub guest: Inventory }
+
+// Sort indices only: keep the writer's order and compare exact UTF-8 names.
+priv fn unique(members: [Member], side: Side) fails { Error } {
+    let order = [i for i in 0..members.len()]
+    order.sort_by { a, b => std.text.cmp(members[a].name, members[b].name) }
+    for i in 1..order.len() {
+        if members[order[i - 1]].name == members[order[i]].name { fail .Duplicate(side) }
+    }
+}
+
+priv fn inventory(bytes: [u8], side: Side) -> Inventory fails { Error } {
+    let reader = vesicle.Reader.new(bytes, vesicle.Limits {
+        entries: 65536, name: 4096, data: bytes.len(),
+        total_names: 16777216, total_data: bytes.len()
+    })
+    let members: Vec<Member> = []
+    loop {
+        let record = reader.next() catch { cause => fail .Archive(side, cause) }
+        match record {
+            .Trailer(end) => {
+                unique(members, side)?
+                return Inventory { members: move members, end }
+            },
+            .Entry(entry) => {
+                let name = std.text.from_utf8_slice(entry.name) catch {
+                    std.Malformed { .. } => fail .Utf8(side)
+                }
+                if name.starts_with("/") || name.split("/").contains("..") { fail .Path(side) }
+                members.push(Member { name: move name, mode: entry.mode })
+            }
+        }
+    }
+}
+
+priv fn mode(files: Inventory, name: str) -> Option<u32> {
+    for member in files.members {
+        if member.name == name { return .Some(member.mode) }
+    }
+    .None
+}
+
+/// Check the expanded base, complete guest and final uncompressed initrd.
+/// The 512-byte join belongs to the image, outside both newc archives.
+pub fn verify(base: [u8], guest: [u8], image: [u8]) -> Report fails { Error } {
+    if image.len() < base.len() || !std.bytes.eq(image[..base.len()], base) {
+        fail .Differs(.Base)
+    }
+    let rest = image[base.len()..]
+    let gap = (512 - base.len() % 512) % 512
+    if rest.len() < gap || std.bytes.count_byte(rest[..gap], 0) != gap { fail .Alignment }
+    let tail = rest[gap..]
+    if tail.len() < guest.len() || !std.bytes.eq(tail[..guest.len()], guest) {
+        fail .Differs(.Guest)
+    }
+    if tail.len() != guest.len() { fail .ExtraBytes }
+
+    let first = inventory(base, .Base)?
+    if first.end != base.len() { fail .TrailerOffset }
+    let second = inventory(guest, .Guest)?
+    for b in guest[second.end..] {
+        if b != 0 { fail .GuestPadding }
+    }
+    // Exact regular-file type and 0755 permissions, including special bits.
+    let executable = Option.Some(0x81edu32)
+    if mode(first, "init") != executable { fail .Init }
+    if mode(second, "guest-start") != executable { fail .GuestStart }
+    if mode(second, "busybox") != executable { fail .Busybox }
+    if mode(second, "init").is_some() { fail .ReplacedInit }
+    Report { base: move first, guest: move second }
+}

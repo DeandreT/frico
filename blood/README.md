@@ -1,4 +1,65 @@
-# PRESENT2 claims in Blood
+# Optional Blood consumers
+
+The workspace pins Blood 0.0.27. With its matching standard store, Git
+and Clang on x86-64 Linux, start in `blood/` with a writable, executable
+`TMPDIR` outside the checkout. A fresh package cache needs network access
+once for `blood pkg fetch`: frozen checks require the provenance receipt
+for the locked [Vesicle package](frico/seat/package.blood), even when
+working on PRESENT2. Keep the same cache for the offline commands.
+
+```bash
+set -eu
+work=$(mktemp -d "$TMPDIR/frico.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export BLOOD_DB="$work/store"
+blood pkg fetch
+export BLOOD_OFFLINE=1
+blood --frozen check
+blood --frozen lint
+blood --frozen test --engine vm
+blood --frozen test --engine native
+blood --frozen test --engine vm --seeds 128
+```
+
+## Seat archive inventory
+
+`seatcheck` takes the same three closed files as
+[`seat_archive.py`](../bringup/full/seat_archive.py). It writes one JSON
+object on success. `base` and `guest` each contain `members` in archive
+order (UTF-8 `name` and numeric `mode`) and `end`, the byte offset just
+after the four-byte-aligned trailer relative to that archive. On failure
+it exits nonzero without an inventory. It never extracts members.
+
+```bash
+blood --frozen build seatcheck.main -o "$work/seatcheck"
+# Generated comparison: Python 3.12+ and GNU cpio
+PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
+    python3 -B ../bringup/full/compare_seat.py "$work/seatcheck"
+# For existing inputs: "$work/seatcheck" base.gz guest.cpio ram
+```
+
+The adapter reads regular files at UTF-8 paths and expands the gzip base.
+It holds the inputs in memory and limits each file and the expansion to
+512 MiB. The pure `frico.seat.verify(base, guest, image)` takes byte slices.
+It checks the whole expanded base, the exact zero fill to the next 512-byte
+boundary (none if aligned), the whole guest and EOF. The base must end at
+its trailer. The guest may include zero padding after its trailer, as in
+the [GNU cpio recipe](../bringup/full/seat-xlib.md#prepare-the-seat).
+
+Vesicle reads both `070701` archives. Each permits 65,536 ordinary entries,
+16 MiB of names in total and 4,096 bytes per name including the single
+terminator. Frico rejects absolute names, `..` components and exact
+duplicates within each archive. It does no path or Unicode normalization.
+Base `init` and guest `guest-start` and `busybox` must have exactly mode
+`0100755`; the guest cannot contain `init`. Other names can occur in both.
+
+`frico.seat.Error.Archive` retains the side and Vesicle error. Vesicle
+checks every hex field, the zero checksum and internal zero padding,
+including bytes the Python reader skips. The comparison expects stricter
+refusals there. The size and count ceilings also limit this optional
+checker. The existing Python verification and boot workflow stay unchanged.
+
+## PRESENT2 claims in Blood
 
 `frico.present` is an optional, standard-library-only decoder (`caps: []`).
 Use `decode` on the two claims after the request ID in a
@@ -25,21 +86,11 @@ The slots record claim order only. Entry without return leaves the outcome
 unknown. Window milestones describe credited caller CPU thresholds; they do
 not establish elapsed time, presentation success or shared intervals.
 
-## Offline comparison
+### Offline comparison
 
-From `blood/` on x86-64 Linux, use Blood 0.0.27 with its matching standard
-store, Clang, Python 3.11+, nightly Rust via rustup and mold. Set `TMPDIR`
-to a writable, executable scratch directory outside the checkout.
+Continue in the same shell with Python 3.11+, nightly Rust via rustup and mold.
 
 ```bash
-set -eu
-work=$(mktemp -d "$TMPDIR/present.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
-export BLOOD_DB="$work/store" BLOOD_OFFLINE=1
-blood --frozen check
-blood --frozen lint
-blood --frozen test --engine vm
-blood --frozen test --engine vm --seeds 128
 blood --frozen build parity.main -o "$work/parity"
 python3 -B ../bringup/root-status/compare_present.py "$work/parity"
 ```

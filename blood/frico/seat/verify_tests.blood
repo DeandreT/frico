@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT
+namespace frico.seat
+
+// Empty regular files; only the name and its declared length vary.
+priv fn record(mut out: std.bytes.Bytes, name: str, length: str) {
+    out.push_str("07070100000001000081ed0000000000000000000000010000000000000000")
+    out.push_str("00000000000000000000000000000000${length}00000000")
+    out.push_str(name)
+    out.push_byte(0)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+}
+
+test "a guest block can extend past its trailer" {
+    let base = std.bytes.Bytes.new()
+    record(mut base, "init", "00000005")
+    record(mut base, "TRAILER!!!", "0000000b")
+    let guest = std.bytes.Bytes.new()
+    record(mut guest, "guest-start", "0000000c")
+    record(mut guest, "busybox", "00000008")
+    record(mut guest, "TRAILER!!!", "0000000b")
+    guest.resize(512, 0)
+    let image = base.clone()
+    image.resize(512, 0)
+    image.push_bytes(guest)
+    let report = verify(base, guest, image)?
+    assert report.base.end == 240 && report.guest.end == 368
+    assert report.guest.members[1].name == "busybox"
+    image.push_byte(0)
+    let assert .Err(.ExtraBytes) = try verify(base, guest, image)
+}
+
+test "preserve the side and reader failure" {
+    let assert .Err(.Archive(.Guest, .Truncated)) = try inventory("070701", .Guest)
+    let bytes = std.bytes.Bytes.new()
+    record(mut bytes, "init", "00000005")
+    record(mut bytes, "init", "00000005")
+    record(mut bytes, "TRAILER!!!", "0000000b")
+    let assert .Err(.Duplicate(.Base)) = try inventory(bytes, .Base)
+}
