@@ -8,8 +8,7 @@ priv fn matches_root(path: str, binding: frico.permanent.FrameBinding) -> bool
     defer std.sys.Fs.close(move fd)?
     let info = std.sys.Fs.stat_fd(fd)?
     if info.kind != .File || info.len != binding.root.length { return false }
-    let tree = frico.permanent.Verity.new(info.len)?
-    let hash = std.crypto.Sha256.new()
+    let digest = frico.permanent.FrameDigest.new(info.len)?
     let chunk = std.bytes.Bytes.new()
     let offset: u64 = 0
     while offset < info.len {
@@ -17,13 +16,10 @@ priv fn matches_root(path: str, binding: frico.permanent.FrameBinding) -> bool
         let size = if left < 1048576 { left } else { 1048576 }
         chunk.clear()
         if std.sys.Fs.read_at(fd, offset, size, mut chunk)? != size { return false }
-        hash.update(chunk)
-        tree.update(chunk)?
+        digest.update(chunk)?
         offset += size
     }
     chunk.clear()
     if std.sys.Fs.read_at(fd, offset, 1, mut chunk)? != 0 { return false }
-    let measurement = tree.finish()?
-    std.enc.hex_str(hash.finish()) == binding.root.sha256
-        && std.enc.hex_str(measurement) == binding.state.measurement
+    digest.matches(binding)?
 }

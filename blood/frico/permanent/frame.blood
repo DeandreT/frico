@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+namespace frico.permanent
+
+/// Measure one Frame source. Verity tracks the remaining declared bytes;
+/// callers must also establish EOF and successful completion of the source.
+pub struct FrameDigest {
+    priv hash: std.crypto.Sha256
+    priv tree: Verity
+}
+
+pub fn FrameDigest.new(length: u64) -> FrameDigest fails { VerityError } {
+    FrameDigest { hash: std.crypto.Sha256.new(), tree: Verity.new(length)? }
+}
+
+pub fn FrameDigest.update(mut digest: FrameDigest, blocks: [u8]) fails { VerityError } {
+    digest.tree.update(blocks)?
+    digest.hash.update(blocks)
+}
+
+pub fn FrameDigest.matches(move digest: FrameDigest, binding: FrameBinding) -> bool
+    fails { VerityError } {
+    let measurement = digest.tree.finish()?
+    std.enc.hex_str(digest.hash.finish()) == binding.root.sha256
+        && std.enc.hex_str(measurement) == binding.state.measurement
+}

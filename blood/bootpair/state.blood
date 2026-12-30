@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: MIT
 namespace bootpair
 
-priv fn matches_state(image: str, sidecar: str, state: frico.permanent.GuardedState) -> bool
-    needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn matches_state(image: str, sidecar: str, binding: frico.permanent.FrameBinding, stored: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, frico.permanent.VerityError } {
     let record = std.sys.Fs.read_regular_bounded_nofollow(sidecar, 256)?
-    if !state.matches_sidecar(record) { return false }
+    if !binding.state.matches_sidecar(record) { return false }
     let fd = std.sys.Fs.open(image, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close(move fd)?
     let info = std.sys.Fs.stat_fd(fd)?
-    if info.kind != .File || info.len != state.prefix { return false }
+    if info.kind != .File || info.len != binding.state.prefix { return false }
     let sb = std.bytes.Bytes.new()
     let guard = std.bytes.Bytes.new()
     if std.sys.Fs.read_at(fd, 1024, 1024, mut sb)? != 1024
         || std.sys.Fs.read_at(fd, info.len - 4096, 4096, mut guard)? != 4096 {
         return false
     }
-    (try state.check_image(info.len, sb, guard)) is .Ok(_)
+    if (try binding.state.check_image(info.len, sb, guard)) is .Err(_) { return false }
+    if !stored { return true }
+    // debugfs reopens the closed local image by name. Keep our descriptor
+    // open and verify that the path still names the checked file.
+    let .Some(id) = info.file_id() else { return false }
+    if std.sys.Fs.lstat(image)?.file_id() != .Some(id) { return false }
+    if !matches_stored(image, binding)? { return false }
+    let after = std.sys.Fs.lstat(image)?
+    after.file_id() == .Some(id) && after.changed == info.changed
 }

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+namespace bootpair
+
+// Bound a stalled read or a child that closes stdout but never exits.
+priv const IDLE_NS: u64 = 30_000_000_000
+
+// Pipe reads may split a 4 KiB leaf at any byte. Keep only the unfinished
+// leaf between reads, and reject excess bytes before hashing them.
+priv fn compare_output(mut child: std.sys.IoChild, binding: frico.permanent.FrameBinding) -> bool
+    fails { std.sys.IoError, frico.permanent.VerityError } {
+    let remaining = binding.root.length
+    let digest = frico.permanent.FrameDigest.new(remaining)?
+    let pending = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_within(mut pending, IDLE_NS)?
+        if n == 0 { break }
+        if n > remaining { return false }
+        remaining -= n
+        let full = pending.len() - pending.len() % 4096
+        if full != 0 {
+            digest.update(pending.view_range(0, full))?
+            pending.consume(full)
+        }
+    }
+    if remaining != 0 { return false }
+    digest.matches(binding)?
+}
+
+priv fn matches_stored(image: str, binding: frico.permanent.FrameBinding) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError, frico.permanent.VerityError } {
+    let cmd = std.sys.command("debugfs")
+    cmd.args = ["-R", "cat /frame.btrfs", "--", image.clone()]
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    defer child.abort()
+    if !compare_output(mut child, binding)? { return false }
+    child.wait_within(IDLE_NS)? is .Some(.Code { code: 0 })
+}

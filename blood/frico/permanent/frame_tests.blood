@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT
+namespace frico.permanent
+
+priv fn matches_zero_block(pin: str, verity: str) -> bool fails { RootError, StateError, VerityError } {
+    let block = std.bytes.Bytes.new()
+    block.resize(4096, 0)
+    let state = "FRICO_STATE_V2\n0123456789abcdef0123456789abcdef\n$verity\n8192 4096 4096\n$GUARD_DIGEST\n"
+    let binding = FrameBinding {
+        root: parse_root("btrfs\n4096\n$pin\n5\n")?,
+        state: parse_guarded(state)?
+    }
+    let digest = FrameDigest.new(binding.root.length)?
+    digest.update(block)?
+    digest.matches(binding)?
+}
+
+test "the same leaf has distinct whole-file and fs-verity digests" {
+    let whole = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7"
+    let measurement = "babc284ee4ffe7f449377fbf6692715b43aec7bc39c094a95878904d34bac97e"
+    assert matches_zero_block(whole, measurement)?
+    assert !matches_zero_block(measurement, measurement)?
+    assert !matches_zero_block(whole, whole)?
+}

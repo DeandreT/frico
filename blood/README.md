@@ -25,7 +25,7 @@ blood --frozen test --engine vm --seeds 128
 
 Use `bootpair` on closed local files from the same permanent repack.
 It prints only `permanent archive: N entries` on success. A refusal exits
-nonzero without a count. The command never extracts members.
+nonzero without a count. It never writes archive members to disk.
 
 ```bash
 blood --frozen build bootpair.main -o "$work/bootpair"
@@ -35,6 +35,9 @@ blood --frozen build bootpair.main -o "$work/bootpair"
 # Also compare the closed state image and its exact sidecar:
 "$work/bootpair" /path/to/boot.img /path/to/initramfs.gz /path/to/frame.btrfs \
     /path/to/state.ext4 /path/to/state.spec
+# Also stream the stored Frame file through debugfs on Linux:
+"$work/bootpair" --stored /path/to/boot.img /path/to/initramfs.gz \
+    /path/to/frame.btrfs /path/to/state.ext4 /path/to/state.spec
 ```
 
 `frico.permanent.boot_layout` reads the little-endian Android v2 layout
@@ -67,7 +70,7 @@ and rejects final-component symlinks on all five paths. Parent directories
 can still resolve through symlinks. The sidecar (at most 256 bytes) must
 match the canonical guarded record in the embedded archive byte for byte.
 The state file must have exactly the recorded prefix length. The reader
-checks just two regions on one descriptor:
+checks two regions on one descriptor before any optional stored read:
 
 - The primary 1,024-byte ext4 superblock at byte 1,024. It requires the
   magic, dynamic revision, group zero, a matching nonzero UUID, 4 KiB
@@ -77,11 +80,27 @@ checks just two regions on one descriptor:
   width check (a power of two from 64 through 1,024 bytes).
 - The last 4,096 bytes, all ASCII `G`.
 
-This checks consistency with selected fields in
-[`provision.inspect`](../bringup/full/provision.py). It skips superblock
-checksums, filesystem traversal, free space and partition capacity.
-It cannot establish that `/frame.btrfs` inside ext4 matches the supplied
-root, or even exists. Keep `e2fsck` and the production stored-file readback.
+Without `--stored`, the five-file check stops at metadata and the supplied
+root. It cannot establish whether `/frame.btrfs` exists inside ext4.
+
+With `--stored`, use a trusted `debugfs` from e2fsprogs on `PATH` and keep
+the files and directories stable. `bootpair` runs `debugfs -R 'cat /frame.btrfs'`
+once, read-only, on the supplied state image. It checks the image's file
+identity before and after the child reopens the path. This assumes closed
+files; it does not provide a snapshot against concurrent writers.
+
+The checker reads the child's stdout directly, ignores caller stdin and
+discards child diagnostics. It carries a partial 4 KiB block across pipe
+reads and uses the same `FrameDigest` as the supplied root. Each source
+must independently match the exact `root.spec` length and whole-file
+SHA-256 and the `state.spec` fs-verity measurement. Success requires EOF
+and a zero child exit status. A 30-second stall on a read or waiting for
+exit fails the check. No full-size copy is needed.
+
+This verifies the bytes returned by the trusted extractor. It does not
+validate the entire filesystem, check space or partition capacity, or
+replace `e2fsck` and the independent production
+[`provision.inspect`](../bringup/full/provision.py) checks.
 
 The Android ID is opaque. The check cannot verify signatures, validate
 kernel or DTB contents, inspect a device or establish bootability. Keep
