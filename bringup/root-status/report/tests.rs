@@ -58,6 +58,41 @@ fn denial_is_distinct_from_empty_or_partial() {
 }
 
 #[test]
+fn status_only_reports_boot_state_even_with_partial_configuration() {
+    for previous in [false, true] {
+        let boot = if previous { OLD } else { NOW };
+        let row = |message: &str| {
+            json!({"_BOOT_ID":boot,"_UID":"0","_SYSTEMD_UNIT":"rauc.service",
+            "_TRANSPORT":"stdout","MESSAGE":message})
+        };
+        let status = row("Failed to determine slot states: Did not find booted slot (matching '')");
+        let mut config = row("configuration\ncontinued");
+        config["_TRANSPORT"] = json!("journal");
+        let output = report(
+            &|args, _| {
+                if args.contains(&"--boot=0") {
+                    Some(visible(NOW))
+                } else if args.contains(&"--boot=-1") {
+                    Some(visible(OLD))
+                } else if args.contains(&"--lines=128") {
+                    Some(format!("{status}\n{config}\n").into_bytes())
+                } else {
+                    Some(vec![])
+                }
+            },
+            NOW,
+            previous,
+        );
+        assert!(
+            output
+                .lines()
+                .any(|line| line == "RAUC: boot-state-error (partial)")
+        );
+        assert!(output.contains("atomupd: no usable data (partial)"));
+    }
+}
+
+#[test]
 fn previous_pins_both_queries_and_preserves_retries() {
     let atom = |message| {
         json!({"_BOOT_ID":OLD,"_UID":"0","_SYSTEMD_UNIT":"atomupd.service",

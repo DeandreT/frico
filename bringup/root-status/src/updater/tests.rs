@@ -110,6 +110,57 @@ fn preserve_independent_reports_and_reject_wrong_provenance() {
 }
 
 #[test]
+fn status_slot_discovery_is_not_an_install_event() {
+    let boot = "a".repeat(32);
+    let message = "Failed to determine slot states: Did not find booted slot (matching '')";
+    let row = json!({"_BOOT_ID":boot, "_UID":"0", "_SYSTEMD_UNIT":"rauc.service",
+        "_TRANSPORT":"stdout", "MESSAGE":message});
+    let encode = |key: &str, value| {
+        let mut changed = row.clone();
+        changed[key] = value;
+        format!("{changed}\n")
+    };
+    let status = format!("{row}\n");
+    assert_eq!(
+        journal(status.as_bytes(), &boot),
+        "empty/0/00000000 tail/0/10000000"
+    );
+    for other in [
+        encode("_TRANSPORT", json!("journal")),
+        encode("MESSAGE_ID", json!(null)),
+        encode("MESSAGE_ID", json!("")),
+        encode("MESSAGE_ID", json!("a".repeat(32))),
+        encode("MESSAGE", json!(message.replace("''", "'A'"))),
+        encode("MESSAGE", json!(format!(" {message}"))),
+        encode("MESSAGE", json!(format!("{message}."))),
+    ] {
+        assert_eq!(
+            journal(other.as_bytes(), &boot),
+            "empty/0/00000000 tail/0/00000000"
+        );
+    }
+    for bad in [
+        encode("_BOOT_ID", json!("b".repeat(32))),
+        encode("_UID", json!("1000")),
+        encode("_SYSTEMD_UNIT", json!("other.service")),
+        encode("_TRANSPORT", json!("syslog")),
+        encode("_LINE_BREAK", json!("line-max")),
+        encode("MESSAGE", json!(format!("{message}\nmore"))),
+        status.trim_end().into(),
+    ] {
+        assert_eq!(
+            journal(bad.as_bytes(), &boot),
+            "empty/1/00000000 empty/1/00000000"
+        );
+    }
+    let failure = encode("MESSAGE_ID", json!("c48141f7fd49443aafff862b4809168f"));
+    assert_eq!(
+        journal(failure.as_bytes(), &boot),
+        "empty/0/00000000 tail/0/10000100"
+    );
+}
+
+#[test]
 fn no_inference_from_status_or_generic_errors() {
     assert_eq!(atom("status 2"), 0);
     assert_eq!(
