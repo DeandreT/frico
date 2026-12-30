@@ -22,8 +22,12 @@ unmeasured file. The exercise creates `/probe`, then reopens the volume.
 The host compares the file contents with `debugfs`, checks detached ext4
 with `e2fsck -fn` and compares the surrounding disk bytes and sibling LUNs.
 For the interruption it kills QEMU after the file and directory sync,
-requires the ext4 recovery flag and checks that a fresh refusal leaves
-the entire disk unchanged. This does not test physical power loss or replay.
+requires the ext4 recovery flag and compares `/frame.btrfs`, `/home/keep`,
+`/upper/keep` and `/probe` on a detached copy before journal replay.
+A fresh guest must refuse the dirty disk without changing any byte.
+Only a separate copy undergoes journal replay. The host checks that copy
+with `e2fsck -fn` and compares the same files plus the synchronized
+`/interrupted` witness. This does not test physical power loss.
 
 The initramfs execs a single PID 1 after loading modules. There are no
 other userspace tasks, device managers, hotplug actions or alternate

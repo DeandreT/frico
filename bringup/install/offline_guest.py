@@ -160,14 +160,33 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
     image.write_bytes(disk.read_bytes()[MIB:END])
     subprocess.run(["e2fsck", "-fn", image], check=True)
     files["probe"] = b"guest witness"
-    for name, data in files.items():
-        if subprocess.check_output(["debugfs", "-R", f"cat /{name}", image]) != data:
-            raise RuntimeError(f"{name}: detached mismatch")
+
+    def compare(snapshot: Path) -> None:
+        for name, data in files.items():
+            actual = subprocess.check_output(
+                ["debugfs", "-R", f"cat /{name}", snapshot]
+            )
+            if actual != data:
+                raise RuntimeError(f"{snapshot.name}: /{name} mismatch")
+        print(snapshot.name, "files match", flush=True)
+
+    compare(image)
     run("interrupt")
     interrupted = disk.read_bytes()[MIB:END]
     if not interrupted[1024 + 96] & 4:
         raise RuntimeError("missing ext4 recovery flag")
+    dirty = work / "before-replay.ext4"
+    dirty.write_bytes(interrupted)
+    compare(dirty)
     run("dirty", readonly=True)
+
+    # Only the replayed view must expose the new, synchronized directory entry.
+    recovered = work / "after-replay.ext4"
+    recovered.write_bytes(interrupted)
+    subprocess.run(["e2fsck", "-p", "-E", "journal_only", recovered], check=True)
+    subprocess.run(["e2fsck", "-fn", recovered], check=True)
+    files["interrupted"] = b"guest witness"
+    compare(recovered)
 
 
 if __name__ == "__main__":
