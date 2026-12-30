@@ -40,7 +40,7 @@ def load(repo: Path, root: Path, *, variant: bool = False) -> ModuleType:
         )
         if (
             hashlib.sha256((root / "pico4-fan").read_bytes()).hexdigest()
-            != "38ab4e6fbb0571f0266ab2a1f8101d558552ae1023506ad06d00401e6fadf11b"
+            != "b36d27770b167eacc8cb08b3edf3cf26ffd6e11b6ae8716a85a90f953ba1cf64"
         ):
             raise ValueError("unexpected variant")
     spec = importlib.util.spec_from_file_location("upstream", root / "test_fan.py")
@@ -51,10 +51,20 @@ def load(repo: Path, root: Path, *, variant: bool = False) -> ModuleType:
 
 
 class Rig:
-    def __init__(self, tests: ModuleType, root: Path, temperature: int | None) -> None:
+    def __init__(
+        self,
+        tests: ModuleType,
+        root: Path,
+        temperature: int | None,
+        *,
+        pair: tuple[int | str, int | str] | None = None,
+    ) -> None:
         self.root = Path(tempfile.mkdtemp(dir=root))
         if temperature is not None:
             self.fill(temperature)
+        if pair:
+            self.zone(0, pair[0])
+            self.zone(14, pair[1], "cpu-0-0-usr")
         f = tests.fan
         self.clock = tests.Clock()
         self.mcu = tests.FakeMcu()
@@ -246,6 +256,76 @@ def mixed(tests: ModuleType, root: Path) -> None:
     print("stock aliases, unreadable type, concurrent boost and release passed")
 
 
+def duplicates(original: ModuleType, tests: ModuleType, root: Path) -> None:
+    for fault in ("stalled", "silent"):
+        for pair in ((40000, 95100), (95100, 40000), ("bad", 95100), (95100, "bad")):
+            control, new = (Rig(t, root, 40000, pair=pair) for t in (original, tests))
+            for rig in (control, new):
+                rig.mcu.stalled = fault == "stalled"
+                if fault == "silent":
+                    rig.mcu.fail = 10000
+                state = rig.advance()
+                assert state["boost"] and state["hottest_now_c"] == 95.1
+                assert state["target"] == 100 and rig.daemon.hot_since == 0
+                if rig is new:
+                    assert (
+                        state["reason"] == "failsafe"
+                        and state["hottest_mean_c"] is None
+                    )
+                    assert state["sensors"][NAMES[0]]["now_c"] is None
+                rig.advance(49)
+                if pair[1] == 95100:
+                    # Lose the hot duplicate, first as a failed read then as a reused index.
+                    rig.zone(14, "lost", "cpu-0-0-usr")
+                    state = rig.advance(5)
+                    assert state["hottest_now_c"] == 40.0
+                    (rig.root / "thermal_zone14/type").write_text("battery")
+                state = rig.advance(600 - rig.clock.ticks)
+                assert not rig.shutdown and state["target"] == 100 and state["boost"]
+                if rig is new:
+                    assert (
+                        state["reason"] == "failsafe"
+                        and state["hottest_mean_c"] is None
+                    )
+                    if pair[1] == 95100:
+                        assert state["hottest_now_c"] == 40.0
+                rig.advance()
+                assert rig.shutdown == [120.0]
+                rig.advance(150)
+                assert rig.shutdown == [120.0, 150.0]
+                rig.close()
+            assert control.shutdown == new.shutdown
+    print(
+        "duplicate aliases: both orders, cool/unreadable peer and lost hot duplicate matched pinned callbacks"
+    )
+
+    # Below boost-on but still above boost-off, a cool peer cannot clear a lost boost.
+    rig = Rig(tests, root, 40000, pair=(40000, 95100))
+    rig.failsafe(5)
+    rig.zone(14, 92000, "cpu-0-0-usr")
+    rig.failsafe(50)
+    rig.zone(14, 40000, "unused")
+    rig.failsafe(60)
+    assert rig.daemon.last["boost"] and rig.daemon.last["hottest_now_c"] == 40.0
+    assert rig.daemon.hot_since is None
+
+    # A new hot alias must start its own history even after a full cool window.
+    rig = Rig(tests, root, 40000)
+    assert rig.advance(50)["duty"] == 30
+    rig.zone(14, 95100, "cpu-0-0-usr")
+    rig.failsafe(5)
+    assert rig.daemon.hot_since == 10.0
+    rig.zone(14, 40000, "unused")
+    rig.failsafe(60)
+    assert rig.daemon.hot_since == 10.0 and rig.daemon.last["hottest_now_c"] == 40.0
+    # The hot source itself returns cool. It must be unique and refill the window.
+    rig.zone(0, 40000, "unused")
+    rig.zone(14, 40000, "cpu-0-0-usr")
+    rig.failsafe(49)
+    assert rig.daemon.hot_since is None
+    assert rig.advance()["duty"] == 30 and not rig.daemon.last["boost"]
+
+
 def safety(tests: ModuleType, root: Path) -> None:
     for fault in ("stalled", "silent", "healthy", "below"):
         rig = Rig(tests, root, 40000)
@@ -283,3 +363,4 @@ if __name__ == "__main__":
         sleep_and_retry(variant, base)
         mixed(variant, base)
         safety(variant, base)
+        duplicates(upstream, variant, base)

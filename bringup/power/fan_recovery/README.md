@@ -14,7 +14,8 @@ startup command, UART transactions and thermal thresholds stay unchanged.
 
 - While awake, refresh the inventory once per second. Match each of the
   fourteen Phoenix channels by its stock or mainline name, as in the
-  [loader channel list](../ram/src/lib.rs). Reject ambiguous matches.
+  [loader channel list](../ram/src/lib.rs). Only a unique match can feed
+  the normal curve. Read every matching zone for boost and shutdown.
   Recheck the type and reopen the temperature on each sample so a removed
   or reassigned zone cannot keep supplying data through an old descriptor.
 - With complete readings from startup, use the original controller. On
@@ -23,10 +24,15 @@ startup command, UART transactions and thermal thresholds stay unchanged.
   request. Sleep retains its separate stop and wake behavior.
 - Withhold means from duty selection and reporting until **50 consecutive
   complete samples** replace every old value (nominally ten seconds).
-  A gap of at least one window between samples also requires a refill.
+  A changed source or a gap of at least one window also requires a refill.
   Repeated gaps can keep the target at full duty indefinitely. Preserve
   the previous table step separately from the forced target, and keep
   boost latched until the controller can evaluate complete data again.
+- Keep a separate protection history for each zone type and path. A cool
+  alias cannot dilute a hot peer’s mean. A missing source contributes no
+  current reading. If it was still boosted, full cooling continues until
+  that source returns with valid data and coverage recovers. Permanent
+  renumbering of a lost boosted source can therefore keep failsafe active.
 - Keep the original last-valid means for the shutdown check during loss.
   Discarding a hot mean could cancel a running overheat timer. A previously
   hot channel can therefore still trigger the original protection with a

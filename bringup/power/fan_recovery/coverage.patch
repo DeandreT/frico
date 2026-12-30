@@ -4,7 +4,7 @@ SPDX-License-Identifier: Unlicense
 @@ -272 +272 @@
 -            with contextlib.suppress(OSError):
 +            with contextlib.suppress(OSError, UnicodeError):
-@@ -518,0 +519,51 @@
+@@ -518,0 +519,82 @@
 +# Phoenix: one mainline and one stock name per physical TSENS channel.
 +CHANNELS = [(f"cpu{i}-thermal", f"cpu-0-{i}-usr") for i in range(4)] + [
 +    (f"cpu{i + 4}-{side}-thermal", f"cpu-1-{bank * 4 + i}-usr")
@@ -21,30 +21,61 @@ SPDX-License-Identifier: Unlicense
 +        self.scan_at = float("-inf")
 +        self.last = None
 +        self.needed = 0
++        self.sources = {}
++        self.boosted = set()
++        self.previous = {}
++        self.current = []
 +
-+    def sample(self, now: float) -> bool:
++    @staticmethod
++    def read(source: Sensor) -> int | None:
++        # A numeric zone can disappear or be reused. Recheck its identity on every read.
++        path = Path(source.path)
++        try:
++            if path.with_name("type").read_text().strip() == source.name:
++                raw = path.read_bytes()
++                if raw.endswith(b"\n") and raw[:-1].isdigit():
++                    return int(raw)
++        except (OSError, ValueError):
++            pass
++        return None
++
++    def sample(self, now: float, controller: Controller) -> bool:
 +        if now >= self.scan_at:
 +            self.scan_at = now + RETRY
 +            try:
 +                inventory = self.zones.kinds()
 +            except (OSError, ValueError):
 +                inventory = []
-+            for sensor, aliases in zip(self.sensors, CHANNELS):
-+                paths = [path for kind, path in inventory if kind in aliases]
-+                sensor.path = paths[0] if len(paths) == 1 else ""
++            self.current = []
++            for kind, path in inventory:
++                if SENSORS.fullmatch(kind):
++                    key = (kind, path)
++                    if key not in self.sources:
++                        self.sources[key] = Sensor(kind, path)
++                    self.current.append(self.sources[key])
 +        complete = True
++        # Never average a cool alias into a hot source's protection history.
++        # Only current observations contribute to instantaneous boost evidence.
++        for source in self.sources.values():
++            source.now = None
++        for source in self.current:
++            source.add(self.read(source))
++        for key, source in self.sources.items():
++            value = source.now
++            valid = value is not None and VALID[0] <= value <= VALID[1]
++            if value is not None and controller.boost_on <= value < ZONE_MAX:
++                self.boosted.add(key)
++            elif valid and source.mean() < controller.boost_off:
++                self.boosted.discard(key)
++            if not valid and key in self.boosted:
++                complete = False  # A missing boosted source needs its own cooling evidence.
 +        for sensor, aliases in zip(self.sensors, CHANNELS):
-+            value = None
-+            if sensor.path:
-+                # A numeric zone can disappear or be reused. Never follow an old open descriptor.
-+                path = Path(sensor.path)
-+                try:
-+                    if path.with_name("type").read_text().strip() in aliases:
-+                        raw = path.read_bytes()
-+                        if raw.endswith(b"\n") and raw[:-1].isdigit():
-+                            value = int(raw)
-+                except (OSError, ValueError):
-+                    pass
++            matches = [s for s in self.current if s.name in aliases]
++            unique = matches[0] if len(matches) == 1 else None
++            value = unique.now if unique else None
++            if self.previous.get(sensor.name, unique) is not unique:
++                self.needed = WINDOW
++            self.previous[sensor.name] = unique
 +            sensor.add(value)
 +            if value is None or not VALID[0] <= value <= VALID[1]:
 +                complete = False
@@ -56,13 +87,13 @@ SPDX-License-Identifier: Unlicense
 +        return self.needed == 0
 +
 +
-@@ -533,0 +585 @@
+@@ -533,0 +616 @@
 +        coverage: Coverage | None = None,
-@@ -535,0 +588,3 @@
+@@ -535,0 +619,3 @@
 +        self.coverage = coverage
 +        if coverage is not None:
 +            sensors = coverage.sensors
-@@ -568,2 +623,6 @@
+@@ -568,2 +654,6 @@
 -        for s in self.sensors:
 -            s.add(self.read(s.path))
 +        if self.coverage is None:
@@ -70,10 +101,16 @@ SPDX-License-Identifier: Unlicense
 +                s.add(self.read(s.path))
 +            complete = True
 +        else:
-+            complete = self.coverage.sample(now)
-@@ -574 +633,9 @@
++            complete = self.coverage.sample(now, self.controller)
+@@ -571 +661,2 @@
+-        nows = [s.now for s in self.sensors if s.now is not None and 0 < s.now < ZONE_MAX]
++        observed = self.coverage.current if self.coverage else self.sensors
++        nows = [s.now for s in observed if s.now is not None and 0 < s.now < ZONE_MAX]
+@@ -574 +665,11 @@
 -        duty, reason = self.controller.step(hottest_mean, hottest_now)
 +        watch_mean = hottest_mean
++        if self.coverage:
++            watch_mean = max((m for s in self.coverage.sources.values() if (m := s.mean()) is not None), default=None)
 +        if complete:
 +            duty, reason = self.controller.step(hottest_mean, hottest_now)
 +        else:
@@ -82,9 +119,9 @@ SPDX-License-Identifier: Unlicense
 +                self.controller.boosting = True
 +            hottest_mean, hottest = None, None
 +            duty, reason = self.controller.boost_duty, "failsafe"
-@@ -584 +651 @@
+@@ -584 +685 @@
 -        self.watch(now, hottest_mean)
 +        self.watch(now, watch_mean)
-@@ -599 +666 @@
+@@ -599 +700 @@
 -            "sensors": {s.name: {"now_c": c(s.now), "mean_c": c(s.mean())} for s in self.sensors},
 +            "sensors": {s.name: {"now_c": c(s.now), "mean_c": c(s.mean()) if complete else None} for s in self.sensors},
