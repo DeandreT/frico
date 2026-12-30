@@ -2,6 +2,6 @@ Workspace {
     toolchain: "0.0.27"
     members: [
         "frico/present", "parity", "frico/seat", "seatcheck",
-        "frico/permanent", "permanentcheck"
+        "frico/permanent", "permanentcheck", "bootpair"
     ]
 }

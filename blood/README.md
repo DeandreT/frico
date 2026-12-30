@@ -21,6 +21,46 @@ blood --frozen test --engine native
 blood --frozen test --engine vm --seeds 128
 ```
 
+## Phoenix v2 permanent boot pair
+
+Use `bootpair` on two closed, local files from the same permanent repack.
+It prints only `permanent archive: N entries` on success. A refusal exits
+nonzero without a count. The command reads each file once and never
+extracts members.
+
+```bash
+blood --frozen build bootpair.main -o "$work/bootpair"
+"$work/bootpair" /path/to/boot.img /path/to/initramfs.gz
+```
+
+`frico.permanent.boot_layout` reads the little-endian Android v2 layout
+written by [`pack.wrap_boot`](../bringup/full/pack.py). It checks Phoenix
+load addresses, the 1,660-byte header, no second stage or recovery DTBO,
+and nonempty kernel, ramdisk and DTB sections in that order. Each section
+starts on a 4,096-byte page; the padded DTB must end at EOF. The reader
+also requires the producer's exact command line, empty board and OS fields,
+and zero reserved bytes and page padding. These checks are stricter than
+[`provision.embedded`](../bringup/full/provision.py).
+
+`frico.permanent.check_pair` compares the embedded gzip bytes with the
+entire companion before expanding that same slice and running the
+[permanent inventory checks](#permanent-initramfs-inventory). Recompressing
+identical contents can break the pairing. The host command buffers both
+regular files (UTF-8 paths, 96 MiB each) and up to 512 MiB of expanded
+data. The file ceiling says nothing about a particular partition's size.
+
+The Android ID is opaque. The check cannot authenticate a pair replaced
+together, verify signatures, validate kernel or DTB contents, inspect a
+device or establish bootability. Keep all production checks in place.
+
+For an independent generated comparison, use Python 3.12+, `mkbootimg`,
+`unpack_bootimg` and GNU cpio. The runner uses disposable dummy sections.
+
+```bash
+PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
+    python3 -B ../bringup/full/compare_bootpair.py "$work/bootpair"
+```
+
 ## Permanent initramfs inventory
 
 `permanentcheck` reads gzip bytes on stdin and writes a JSON inventory
