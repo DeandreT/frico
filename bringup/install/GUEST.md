@@ -103,6 +103,55 @@ reuse a failed run. This exercises committed storage and service execution.
 It does not establish automatic login, graphics, uncommitted write survival
 or physical flash behavior.
 
+## Offline side-by-side Frame staging
+
+`frame_stage_guest.py` accepts only a work directory, the public
+[Debian ARM64 kernel and BusyBox tree](../full/virtual-seat.md#inputs)
+and the static fixture below. Use private sparse storage, QEMU, e2fsprogs
+and btrfs-progs. The host creates two synthetic Btrfs images and a fresh
+regular file with a 106 GiB guarded prefix and the full userdata tail.
+Only the guest mounts ext4. It uses a single virtio disk, without boot
+partitions, a network or installer transport.
+
+```sh
+umask 077
+export PYTHONPATH="$PWD/bringup/install:$PWD/bringup/full:$PWD/vm"
+RUSTFLAGS='-Zthreads=4 -Clinker=mold -Clinker-flavor=ld -Ctarget-feature=+crt-static -Crelocation-model=static' \
+  cargo +nightly build --manifest-path bringup/install/Cargo.toml \
+    --locked --offline --release --target aarch64-unknown-linux-musl \
+    --features guest-fixture --example frame_stage_guest --target-dir "$WORK/target"
+python3 -B bringup/install/frame_stage_guest.py --work "$WORK" --kernel "$KERNEL" \
+  --helper "$WORK/target/aarch64-unknown-linux-musl/release/examples/frame_stage_guest"
+```
+
+Only the example includes `src/frame_stage.rs`. Its `stage` caller must
+already hold the verified offline state directory exclusively, provide a
+finite stream and independently trust the aligned length (up to the
+10,737,418,240-byte ARM64 Frame 0.5.11 root),
+SHA-256 and Linux fs-verity measurement. The fixture computes these from
+generated inputs. This operation does not authenticate a release, inspect
+the partition, select a root or change `/frame.btrfs`.
+
+Staging needs space for a full second image and its verity tree. It writes
+an unnamed file, syncs it, reopens it through procfs and closes the writer.
+After enabling and measuring verity, it reads back the full file and checks
+the length and SHA-256. `linkat` publishes only
+`frame-<64 lowercase measurement hex digits>.btrfs` and refuses any existing
+entry. Success requires directory sync. Before linking, interruption leaves
+no name. After linking, a stop or sync error can leave a verified file with
+uncertain durability. Inspect it independently; never overwrite it on retry.
+
+The full copy uses a 128 MiB generated root. Short streams exercise the
+5 and 10 GiB length declarations and a length whose low 32 bits match the
+input. The guest rejects larger declarations before copying.
+The guest kills a writer mid-copy and exercises invalid inputs and name
+conflicts. A second cold guest gets only the original expectations and a
+read-only disk, with no candidate stream. It checks the published file without
+enabling verity again. After each unmount the host checks ext4, compares both roots
+and the upper, home and work witnesses, and compares every guard and tail
+byte. This covers process interruption and clean remount, not flash power
+loss, available space on a real installation or OS compatibility.
+
 ## PCI UFS with six logical units
 
 This opt-in check needs QEMU `virt` with `ufs` and `ufs-lu`, util-linux
