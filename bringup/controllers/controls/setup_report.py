@@ -160,7 +160,7 @@ CHECK = {
 }
 SCOPE = {
     "periodic": "PERIODIC CHECK",
-    "check": "STANDALONE CHECK",
+    "check": "CHECK - TRIGGER UNKNOWN",
     "unknown": "CHECK TYPE UNKNOWN",
 }
 COVERAGE = {"observed": "OBSERVED", "partial": "PARTIAL", "unknown": "UNKNOWN"}
@@ -181,23 +181,25 @@ def manager_history(lines: Sequence[str]) -> list[str]:
         # Coverage is last. Missing and malformed sections are independent.
         return ("unknown",) * (grammar.groups - 1) + ("partial" if rows else "unknown",)
 
-    # A later periodic check says nothing about a separate apply job.
+    # Check results cannot establish whether an apply was attempted.
     checks = r" os-check=(error|available|none|unknown) client-check=(error|available|none|unknown)"
     coverage = r" coverage=(observed|partial|unknown)"
     scope, os_check, client_check, seen = fields(
         manager, r" scope=(periodic|check|unknown)" + checks + coverage
     )
-    os_job, client_job, job_seen = fields(
+    os_job, client_job, apply_coverage = fields(
         apply, checks + r" os-apply=unknown client-apply=unknown" + coverage
     )
     return [
         "UNDATED - BOOT AND DIALOG UNKNOWN",
         SCOPE[scope] + " - COVERAGE: " + COVERAGE[seen],
         "OS: " + CHECK[os_check] + "   STEAM CLIENT: " + CHECK[client_check],
-        "LATEST APPLY EVIDENCE - COVERAGE: " + COVERAGE[job_seen],
+        "APPLY HISTORY - COVERAGE: " + COVERAGE[apply_coverage],
         "OS: CHECK " + CHECK[os_job] + ", APPLY UNKNOWN",
         "STEAM CLIENT: CHECK " + CHECK[client_job] + ", APPLY UNKNOWN",
-        "CHECKS DO NOT CONFIRM INSTALLATION.",
+        "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT."
+        if apply_coverage == "partial"
+        else "CHECKS DO NOT CONFIRM INSTALLATION.",
     ]
 
 

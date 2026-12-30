@@ -120,14 +120,15 @@ an update outcome or explain setup error (2). Compositor SIGXCPU
 candidates may lack verification.
 
 When the command supplies manager history, choose **Current → Manager**.
-The first check is periodic or standalone. **Offered** means an update
+**Trigger unknown** means the report cannot tell what started the check.
+**Offered** means an update
 was available; **No offer** means the check explicitly found none.
-The separate apply section shows checks and application evidence from
-the latest attributable apply job. A later periodic check cannot replace
-it. **Unknown** means there is no reliable result for that field.
-Coverage applies to each section separately. Even an observed check
-cannot confirm installation. Neither history belongs to a known boot or
-setup dialog. Switching pages reuses the same read.
+
+Check and apply history have separate coverage. **Partial** alone cannot
+establish an apply attempt: history may be truncated, exceed the read
+limit or change during the read. **Unknown** means there is no reliable
+result for that field. Checks cannot confirm installation. Neither history
+is tied to a known boot or setup dialog. Switching pages reuses the same read.
 
 From **Current**, choose **History + Audio** for undated Steam client
 history, the current default mixer level and mute flag, and Steam's volume

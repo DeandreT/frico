@@ -154,7 +154,7 @@ class SetupReport(unittest.TestCase):
                 "UNDATED - BOOT AND DIALOG UNKNOWN",
                 "PERIODIC CHECK - COVERAGE: OBSERVED",
                 "OS: ERROR   STEAM CLIENT: NO OFFER",
-                "LATEST APPLY EVIDENCE - COVERAGE: UNKNOWN",
+                "APPLY HISTORY - COVERAGE: UNKNOWN",
                 "OS: CHECK UNKNOWN, APPLY UNKNOWN",
                 "STEAM CLIENT: CHECK UNKNOWN, APPLY UNKNOWN",
                 "CHECKS DO NOT CONFIRM INSTALLATION.",
@@ -172,8 +172,10 @@ class SetupReport(unittest.TestCase):
             .replace("client-check=unknown", "client-check=available")
             .replace("coverage=unknown", "coverage=partial")
         )
-        standalone = PERIODIC.replace("periodic", "check").replace("error", "none")
-        for check in (standalone, PERIODIC, ""):
+        unattributed = PERIODIC.replace("periodic", "check").replace(
+            "client-check=none", "client-check=available"
+        )
+        for check in (unattributed, PERIODIC, ""):
             data = (MIXED + prior + check).encode()
             data += b"x" * (report.LIMIT - len(data) - 1) + b"\n"
             self.assertEqual(len(data), report.LIMIT)
@@ -184,14 +186,16 @@ class SetupReport(unittest.TestCase):
             self.assertEqual(
                 self.ui.lines[3:6],
                 [
-                    "LATEST APPLY EVIDENCE - COVERAGE: PARTIAL",
+                    "APPLY HISTORY - COVERAGE: PARTIAL",
                     "OS: CHECK NO OFFER, APPLY UNKNOWN",
                     "STEAM CLIENT: CHECK OFFERED, APPLY UNKNOWN",
                 ],
             )
-            if check == standalone:
-                self.assertIn("STANDALONE CHECK - COVERAGE: OBSERVED", self.ui.lines)
-                self.assertIn("OS: NO OFFER   STEAM CLIENT: NO OFFER", self.ui.lines)
+            if check == unattributed:
+                self.assertIn(
+                    "CHECK - TRIGGER UNKNOWN - COVERAGE: OBSERVED", self.ui.lines
+                )
+                self.assertIn("OS: ERROR   STEAM CLIENT: OFFERED", self.ui.lines)
             self.ui.hide()
             self.assertFalse(self.ui.pages)
         self.assertEqual(
@@ -233,16 +237,22 @@ class SetupReport(unittest.TestCase):
             rows = report.manager_history((PERIODIC + bad).splitlines())
             self.assertEqual(
                 rows[3],
-                "LATEST APPLY EVIDENCE - COVERAGE: "
-                + ("PARTIAL" if bad else "UNKNOWN"),
+                "APPLY HISTORY - COVERAGE: " + ("PARTIAL" if bad else "UNKNOWN"),
             )
             self.assertNotIn("PRIVATE", str(rows).upper())
             self.assertIn("OS: CHECK UNKNOWN, APPLY UNKNOWN", rows)
             self.assertIn("OS: ERROR   STEAM CLIENT: NO OFFER", rows)
         partial = APPLY.replace("coverage=unknown", "coverage=partial")
         rows = report.manager_history((PERIODIC + partial).splitlines())
-        self.assertIn("LATEST APPLY EVIDENCE - COVERAGE: PARTIAL", rows)
-        self.assertIn("OS: CHECK UNKNOWN, APPLY UNKNOWN", rows)
+        self.assertEqual(
+            rows[3:],
+            [
+                "APPLY HISTORY - COVERAGE: PARTIAL",
+                "OS: CHECK UNKNOWN, APPLY UNKNOWN",
+                "STEAM CLIENT: CHECK UNKNOWN, APPLY UNKNOWN",
+                "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT.",
+            ],
+        )
 
     def test_status_and_mixed_pages(self) -> None:
         status = "RAUC STATUS ERRORS: SLOT A, SLOT B, BOOT STATE - PARTIAL"
