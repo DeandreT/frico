@@ -159,6 +159,10 @@ frame follows from this background client.
 
 ### Optional synthetic VIT measurement input
 
+For a standalone comparison of the head filter's response to visual
+outliers after a gap, use the [head recovery control](tests/head_gap.md).
+Keep its experimental source patch separate from this guest's plugin.
+
 Use a separate moving guest for this discriminator. It exercises the
 driver's real fusion, pose adapter and native application path with known
 measurements. It cannot measure image estimation or Basalt performance.
