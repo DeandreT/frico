@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Serve one compressed filesystem to a selected Phoenix ACM endpoint."""
+"""Serve one compressed filesystem and ACM observation helpers for Phoenix."""
 
 import argparse
 from collections.abc import Callable
@@ -10,6 +10,7 @@ import select
 import termios
 import time
 import tty
+from typing import Any
 
 
 def send(fd: int, data: bytes) -> None:
@@ -129,6 +130,130 @@ def prepare_capture(
         return kind
 
     return capture
+
+
+def psi_window(
+    slot: int,
+    current: dict[str, int],
+    previous: tuple[int, dict[str, int]] | None,
+    totals: tuple[str, ...],
+) -> dict[str, object]:
+    result: dict[str, object] = {"sample_us": current, "delta_us": None}
+    if previous is None:
+        return {**result, "interval": "baseline"}
+    index, old = previous
+    if slot != index + 1 or current["end_us"] - old["start_us"] > 10_000_000:
+        return {**result, "interval": "gap"}
+    if current["start_us"] <= old["end_us"]:
+        return {**result, "interval": "clock"}
+    delta = {key: current[key] - old[key] for key in totals}
+    if min(delta.values()) < 0:
+        return {**result, "interval": "reset"}
+    return {
+        **result,
+        "interval": "adjacent",
+        "elapsed_min_us": current["start_us"] - old["end_us"],
+        "elapsed_max_us": current["end_us"] - old["start_us"],
+        "delta_us": delta,
+    }
+
+
+def rejections(report: dict[str, Any]) -> set[int]:
+    # Only SteamVR service stdout can also be in PLATFORM's selection.
+    return {
+        event["ms"]
+        for key in ("journal_first", "journal_last")
+        for event in report.get(key) or []
+        if event["source"] == "steamvr" and event["event"] == "platform_rejection"
+    }
+
+
+def early_window(markers: set[int], evidence: dict[str, Any]) -> dict[str, Any]:
+    """Compare window bounds only. A shared millisecond cannot identify a row."""
+    count = evidence["matches"]
+    first = evidence["first"]
+    last = evidence["last"]
+    if count is None:
+        timing = "unavailable"
+    elif not count:
+        timing = "missed"
+    else:
+        lo = first["monotonic_us"] // 1000
+        hi = last["monotonic_us"] // 1000
+        if (
+            not any(lo <= ms <= hi for ms in markers)
+            or count == 2
+            and lo not in markers
+            and hi not in markers
+        ):
+            timing = "unrelated"
+        elif len(markers) > 1 or count > 1:
+            timing = "ambiguous"
+        else:
+            timing = "same_ms"
+    return {
+        "marker_ms": sorted(markers),
+        "timing": timing,
+        "coverage": evidence["coverage"],
+        "rows": evidence["rows"],
+        "skipped": evidence["skipped"],
+        "matches": count,
+        "classes": evidence["classes"],
+        "first": first
+        and {"monotonic_us": first["monotonic_us"], "class": first["class"]},
+        "last": last and {"monotonic_us": last["monotonic_us"], "class": last["class"]},
+    }
+
+
+KMS = (
+    "unchecked",
+    "verified",
+    "unavailable",
+    "route",
+    "inactive",
+    "geometry",
+    "timing",
+    "no-primary",
+    "ambiguous",
+    "no-framebuffer",
+    "destination",
+    "no-mode",
+    "refresh",
+)
+
+
+def direct_report(payload: str) -> dict[str, object]:
+    state, *parts = payload.split(" ")
+    if state in ("pending", "timeout", "unavailable") and not parts:
+        return {"state": state}
+    stage, reason, vk, hz, ack, kms, release, legacy = parts
+    if (
+        state not in ("passed", "failed", "pending", "timeout")
+        or not re.fullmatch(
+            r"(?:[0-9]|10) (?:[0-9]|1[01]) (?:\?|0|-?[1-9][0-9]{0,9}) (?:0|90) [0-3] (?:[0-9]|1[0-2]) [0-3] [0-2]",
+            " ".join(parts),
+        )
+        or (vk != "?" and not -(2**31) <= int(vk) < 2**31)
+        or (kms == "0" and legacy != "0")
+        or (legacy == "0" and kms not in ("0", "2", "3"))
+        or (reason == "9" and (stage != "6" or int(kms) < 2 or ack not in ("1", "3")))
+        or (reason == "1" and " ".join(parts[:-1]) != "10 1 ? 90 3 1 2")
+        or (state == "passed" and reason != "1")
+        or (state == "failed" and int(reason) < 2)
+    ):
+        raise ValueError("invalid direct reply")
+    return {
+        "state": state,
+        "stage": int(stage),
+        "reason": int(reason),
+        "vk": None if vk == "?" else int(vk),
+        "hz": int(hz),
+        "ack": int(ack),
+        "kms": int(kms),
+        "kms_result": KMS[int(kms)],
+        "legacy_fb": (None, False, True)[int(legacy)],
+        "release": int(release),
+    }
 
 
 if __name__ == "__main__":

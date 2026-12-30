@@ -98,12 +98,16 @@ It creates no Vulkan device, acquires no display and performs no modeset.
 ### Optional packaged DXVK prerequisites
 
 With a matching responder and [graphics helper](../../graphics/README.md#packaged-dxvk-prerequisites),
-run `python3 bringup/root-status/client.py "$ACM" --dxvk` or call
-`client.dxvk(fd)`. The CLI drains delayed STATUS replies before the
+run `python3 bringup/root-status/client.py "$ACM" --dxvk`, call
+`client.dxvk(fd)`, or pass `--dxvk` to [transfer.py](../full/README.md) for an
+opt-in terminal check after `--vkd3d` and before return. The CLI drains
+delayed STATUS replies before the
 single query. Only add `--login` if you also want the login observation.
 The responder clears any pending return challenge and runs only
 `gfx-check --dxvk-status` in default hardware mode with Turnip's
-unprivileged account, environment and eight-second deadline.
+unprivileged account, environment and eight-second deadline. An older packaged
+`gfx-check` without `--dxvk-status` fails the helper step and yields `unknown`,
+while an older responder without `FRICO_OS_DXVK` times out.
 
 `FRICO_OS_DXVK <id>` takes no other arguments. The reply is
 `FRICO_DXVK_V1 <id> <stage> <revision> <53 flags> <push bytes> <heap> <storage>`.

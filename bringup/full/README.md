@@ -315,18 +315,26 @@ window. Even a shared millisecond cannot identify a row, writer, launch or
 crash. The independent final `--steamvr --platform` query still runs when
 selected.
 
-Append any of `--power --services --steamvr --turnip --vkd3d --audio --hands` to
+Append any of `--power --services --steamvr --turnip --vkd3d --dxvk --audio --hands` to
 the same command on a [compatible image](../root-status/README.md).
 Each implies login sampling. By default, selected queries run in the order shown after
 the last sample, before any separately requested return.
 `--power` reads one battery and fan snapshot. Missing readings are null
 and do not prevent later queries or an explicit return.
 Journal markers, Vulkan prerequisites and audio routes do not prove a
-working session. A null field means evidence is missing; an `unknown`
+working session, DXVK initialization or game compatibility. A null field means evidence is missing; an `unknown`
 hand does not establish that it needs pairing. `--hands` only reads status.
-VKD3D `unavailable` can still report the loader check. VKD3D `unknown`,
-an unavailable station or a failed journal query stops the command with a
-nonzero exit before return. Earlier results remain printed.
+VKD3D `unavailable` can still report the loader check. `--dxvk` is separate
+from `--vkd3d`, runs after it and before `--audio`, `--hands` or return, and
+queries the 53 packaged DXVK prerequisites through `client.dxvk` (11 s host
+timeout, 8 s guest helper limit, with endpoint continuity checks). It requires
+a matching `client.py`, a responder with `FRICO_OS_DXVK` and a packaged
+`gfx-check` supporting `--dxvk-status`; an older helper without
+`--dxvk-status` returns `unknown`, and an older responder times out before
+return. An `a650` reply with `required.status` equal to `missing` is valid
+negative evidence; DXVK `unavailable` can retain the loader check. VKD3D or
+DXVK `unknown`, an unavailable station or a failed journal query stops the
+command with a nonzero exit before return. Earlier results remain printed.
 
 On a matching normal image, append `--sharp-panel` for one strict
 [Sharp history and DSI sample](../root-status/README.md#optional-sharp-panel-history)
@@ -380,13 +388,16 @@ transfer or status query stops the command; there is no automatic reboot.
 
 For a trial with optional hardware, use the matching host scripts and add
 `--return-on-unavailable` **alongside** `--reboot-bootloader` and one or
-more of `--display --steamvr --sharp-panel --aborts --xcpu --turnip --vkd3d --hands`. A display journal
+more of `--display --steamvr --sharp-panel --aborts --xcpu --turnip --vkd3d --dxvk --hands`. A display journal
 `unavailable` or unavailable startup helper then permits later samples.
 An explicit early PLATFORM or terminal ABORTS `unavailable` also permits
 continuation under this policy. After all login samples,
-explicit journal or station `unavailable`, Turnip `unknown`, and VKD3D
-`unknown` or `unavailable` replies let later observations and the challenged
-return proceed. The command lists incomplete observations and exits 1 even
+explicit journal or station `unavailable`, Turnip `unknown`, VKD3D
+`unknown` or `unavailable`, and DXVK `unknown`, `unavailable` or an `a650`
+reply with `required.status` equal to `unavailable` let later observations and
+the challenged return proceed. An `a650` DXVK reply with `missing`
+prerequisites remains valid negative evidence rather than an incomplete probe.
+The command lists incomplete observations and exits 1 even
 after detach. Malformed or unexpected replies, timeouts, a changed connection
 or a failed challenge still stop the return. No return command is retried.
 

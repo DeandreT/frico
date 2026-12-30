@@ -108,7 +108,14 @@ class TransferCliTests(unittest.TestCase):
         self.assertIn("--login-samples COUNT", result.stdout)
         self.assertIn("--return-on-unavailable", result.stdout)
         self.assertIn("--sharp-panel", result.stdout)
-        for name in ("--steamvr", "--platform", "--vkd3d", "--audio", "--hands"):
+        for name in (
+            "--steamvr",
+            "--platform",
+            "--vkd3d",
+            "--dxvk",
+            "--audio",
+            "--hands",
+        ):
             self.assertIn(name, result.stdout)
         self.assertNotIn("--pair", result.stdout)
 
