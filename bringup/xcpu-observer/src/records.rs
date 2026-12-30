@@ -204,10 +204,17 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
                 .filter(|e| matches!(e.kind, Kind::Exit))
                 .map(|e| e.at),
         )?;
+        // A queued group signal survives its sender. Only a distinct
+        // nonleader sender may exit between generation and delivery.
+        let required_through = if tid == g.pid || tid == d.tid {
+            d.at
+        } else {
+            g.at
+        };
         if !window.contains(&born)
             || !window.contains(&exit)
             || born >= g.at
-            || d.at >= exit
+            || required_through >= exit
             || (tid == g.pid && born >= exec)
             || (tid != g.pid && born <= exec)
         {

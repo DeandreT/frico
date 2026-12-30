@@ -7,11 +7,34 @@ the main command tracks the server and can appear after the fault.
 
 ## Caller contract
 
-Use one `Series` per boot. Watch only the existing SteamVR unit in the
-intended user manager. Call `observe` when its service cgroup appears. The
-default interval is two seconds; `observe_for` accepts one to 25 seconds.
-Choose a window that covers fork through exit and ends while the same unit
-invocation is still observable. Never delay a launcher for coverage.
+For early discovery, start one `Startup` independently of the launcher.
+Call `observe_next` before the service starts and again after it returns to
+cover a possible restart. Each call checks the exact leaf immediately and
+then at roughly 3 ms intervals for up to `wait` (positive, at most 25 seconds).
+It consumes one of two attempts even on timeout or failure. The first call
+can find an already running unit. The second skips the previously attempted
+inode. Directory identity selects a candidate; the manager must still
+confirm the invocation. A short absence, a retained inode across restart,
+or a very early fork can leave a gap. Never reset the caller to count an
+existing leaf again.
+
+```rust,ignore
+let mut startup = Startup::default();
+let wait = Duration::from_secs(10);
+let window = Duration::from_secs(1);
+let result = startup.observe_next(&site, wait, window, &mut read_manager);
+let local = Summary::local(result);
+```
+
+For external discovery, use one `Series` per boot. Watch only the existing
+SteamVR unit in the intended user manager. Call `observe` when its service
+cgroup appears. The default interval is two seconds; `observe_for` and
+`observe_next` accept capture windows of one to 25 seconds.
+Both APIs need a window that covers fork through exit and ends while the
+same unit invocation is still observable. Include time for the final
+manager query. Discovering the leaf does not arm perf: the initial manager
+query and setup on every CPU must finish before the fork. Waiting for the
+main process can miss a pre-start failure. Never delay a launcher for coverage.
 
 ```rust,ignore
 let mut series = Series::default();
@@ -69,7 +92,10 @@ loss, throttling, ambiguous events, incomplete lifetimes, a changed leaf or
 manager identity and empty captures. It cannot exclude a failure.
 
 For a single ordered, compatible generation/delivery pair, `threads` compares
-the sample TIDs in one process lifetime. `signal` describes the signal code.
+the sample TIDs in one process lifetime. A distinct nonleader sender can
+exit after queuing a group signal and before delivery. The leader and
+recipient must live through delivery, and all relevant births and exits
+must be observed. `signal` describes the signal code.
 `site=pc` matches the saved user PC; `caller` matches a return frame adjusted
 to the ARM64 call instruction. The reader uses the observed executable
 mapping, path, device, inode and file offset. It assumes ordinary immutable
@@ -98,3 +124,13 @@ second invocation. Exercise an outside-leaf signal, ring pressure from
 synthetic thread renames, and unit removal mid-window. Check descriptor
 counts, leaf removal and guest shutdown. Keep all references and raw
 evidence private and disposable.
+
+To test startup timing separately, use ordinary scheduling and a
+process-directed SIGXCPU sent by a worker with the signal blocked. Mirror
+the pre-start commands with independent synthetic setup work, then let a
+launcher spawn a server that forks, execs and reaps the synthetic worker
+process. Do not synchronize with the observer. Compare the exact leaf,
+manager query completion, full arming, fork, generation, delivery, exits
+and teardown on one monotonic clock. Include automatic restart, discovery
+only after the main process starts, immediate tracker exit and a failing
+pre-start command. A user-generated signal cannot qualify RT attribution.
