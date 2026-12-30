@@ -31,14 +31,16 @@ The guest reopens the published home, writes a user record as effective
 UID 1000, refuses to replace the generation and reads both trees again.
 The original user record must retain its old contents.
 
-The host compares the GPTs, guard,
-partition tail and sibling LUNs after each exit. Rejected admission,
+The host compares the GPTs, guard, partition tail and sibling LUNs after
+each exit. Rejected admission,
 destination conflict and cold readback must leave the entire disk unchanged.
 Detached checks compare original files and the changed user record and
 run `e2fsck -fn` on just the filesystem.
 
 The check inspects both state trees on ext4. It does not stage a file,
 authenticate a transport, select a boot root or start Steam. The synthetic
-home includes supported Steam aliases and a FIFO. Absolute links outside
-`/home/steamos` remain unsupported. No compatibility claim extends to
-arbitrary user homes or to a running installation.
+home includes supported Steam aliases and a FIFO. Cold readback checks
+the original Chromium coordination links, their absence from the copy
+and the exact OpenXR selection in both homes, without resolving the
+runtime. See the [link policy](STATE-GENERATION.md). No compatibility
+claim extends to arbitrary user homes or to a running installation.

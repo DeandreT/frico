@@ -115,6 +115,14 @@ def candidate(content: Path, files: dict[str, bytes]) -> tuple[bytes, str]:
         files[f"{steam}/{target}/marker"] = target.encode()
     os.mkfifo(links / "steam.pipe")
     (links / "steam.pipe").chmod(0o640)
+    cache = content / steam / "config/htmlcache"
+    cache.mkdir(parents=True)
+    (cache / "SingletonSocket").symlink_to("/tmp/generated/SingletonSocket")
+    (cache / "SingletonLock").symlink_to("generated-123")
+    (cache / "SingletonCookie").symlink_to("12345")
+    runtime = content / "home/steamos/.config/openxr/1/active_runtime.json"
+    runtime.parent.mkdir(parents=True)
+    runtime.symlink_to("/opt/steamvr/steamxr_linuxarm64.json")
     return struct.pack("<Q32s", len(payload), bytes.fromhex(digest)), digest
 
 

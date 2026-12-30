@@ -140,19 +140,53 @@ fn home_link(target: PathBuf, parents: usize) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-fn copy(src: &Path, dst: &Path, dev: u64, depth: usize) -> io::Result<()> {
+// Classify only actual symlinks at exact paths relative to the copied home.
+// Compare raw target bytes: Path equality would normalize e.g. repeated '/'.
+fn copied_link(relative: &Path, target: PathBuf, parents: usize) -> io::Result<Option<PathBuf>> {
+    const CACHE: &str = "steamos/.local/share/Steam/config/htmlcache";
+    if relative.parent() == Some(Path::new(CACHE)) {
+        match relative.file_name().and_then(|s| s.to_str()) {
+            Some("SingletonLock" | "SingletonCookie") => return Ok(None),
+            Some("SingletonSocket") => {
+                let dir = target
+                    .as_os_str()
+                    .as_bytes()
+                    .strip_prefix(b"/tmp/")
+                    .and_then(|s| s.strip_suffix(b"/SingletonSocket"));
+                require(dir.is_some_and(|s| {
+                    !s.is_empty() && s != b"." && s != b".." && !s.contains(&b'/')
+                }))?;
+                return Ok(None);
+            }
+            _ => (),
+        }
+    }
+    if relative == Path::new("steamos/.config/openxr/1/active_runtime.json")
+        && target.as_os_str() == "/opt/steamvr/steamxr_linuxarm64.json"
+    {
+        return Ok(Some(target));
+    }
+    home_link(target, parents).map(Some)
+}
+
+fn copy(src: &Path, dst: &Path, dev: u64, relative: &Path) -> io::Result<()> {
+    let depth = relative.components().count();
     let m = src.symlink_metadata()?;
     require(m.dev() == dev && m.mode() & 0o6000 == 0 && depth <= 128)?;
     let sync = if m.is_dir() {
         fs::DirBuilder::new().mode(0o700).create(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
-            copy(&entry.path(), &dst.join(entry.file_name()), dev, depth + 1)?;
+            let name = entry.file_name();
+            copy(&entry.path(), &dst.join(&name), dev, &relative.join(name))?;
         }
         Some(File::open(dst)?)
     } else if m.is_symlink() {
         require(depth > 0)?;
-        symlink(home_link(fs::read_link(src)?, depth - 1)?, dst)?;
+        let Some(target) = copied_link(relative, fs::read_link(src)?, depth - 1)? else {
+            return Ok(());
+        };
+        symlink(target, dst)?;
         None
     } else if m.file_type().is_fifo() {
         // Only home is recursive. Recreate the node without opening either
@@ -219,7 +253,12 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> 
             }
             let m = entry.path().symlink_metadata()?;
             require(m.is_file() && m.uid() == 0 && m.gid() == 0 && m.mode() & 0o7777 == 0o600)?;
-            copy(&entry.path(), &dst.join(entry.file_name()), dev, 0)?;
+            copy(
+                &entry.path(),
+                &dst.join(entry.file_name()),
+                dev,
+                Path::new(""),
+            )?;
         }
     } else {
         let witness = old.join(WITNESS);
@@ -228,7 +267,7 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> 
             result => {
                 let m = result?;
                 require(m.is_file() && m.uid() == 0 && m.gid() == 0 && m.mode() & 0o111 == 0)?;
-                copy(&witness, &new.join(WITNESS), dev, 0)?;
+                copy(&witness, &new.join(WITNESS), dev, Path::new(""))?;
             }
         }
     }
@@ -270,7 +309,7 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
         fs::create_dir(&fresh)?;
         fs::set_permissions(&fresh, fs::Permissions::from_mode(0o755))?;
         fs::create_dir(stage.join("work"))?;
-        copy(&home, &stage.join("home"), dev, 0)?;
+        copy(&home, &stage.join("home"), dev, Path::new(""))?;
         settings(&upper, &fresh, WIFI, dev)?;
         settings(&upper, &fresh, "var/lib", dev)?;
         for dir in [&fresh, &stage.join("work"), &stage] {

@@ -34,6 +34,7 @@ const PROFILE: &str = "upper/etc/NetworkManager/system-connections/test.nmconnec
 const FIFO: &str = "home/steamos/.steam/steam.pipe";
 const USER: &str = "home/steamos/.local/share/Steam/user";
 const PAIR: &str = "home/steamos/.local/share/pico4/paired-controllers";
+const RUNTIME: &str = "home/steamos/.config/openxr/1/active_runtime.json";
 const WRONG: Measurement = Measurement([0x11; 32]);
 
 // Enter the copied home as its boot-time bind would, without making the
@@ -88,6 +89,32 @@ fn check(base: &Path, legacy: bool, changed: bool) -> io::Result<()> {
             && fifo.mode() & 0o7777 == 0o640,
         "home FIFO",
     )?;
+    let runtime = base.join(RUNTIME);
+    require(
+        runtime.read_link()?.as_os_str() == "/opt/steamvr/steamxr_linuxarm64.json"
+            && runtime.symlink_metadata()?.uid() == 1000,
+        "OpenXR selection",
+    )?;
+    let cache = base.join("home/steamos/.local/share/Steam/config/htmlcache");
+    for (name, target) in [
+        ("SingletonSocket", "/tmp/generated/SingletonSocket"),
+        ("SingletonLock", "generated-123"),
+        ("SingletonCookie", "12345"),
+    ] {
+        let path = cache.join(name);
+        if legacy {
+            require(
+                path.read_link()?.as_os_str() == target,
+                "original browser link",
+            )?;
+        } else {
+            require(
+                path.symlink_metadata()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+                "copied browser link",
+            )?;
+        }
+    }
     for (alias, dir) in [("sdkarm64", "linuxarm64"), ("binarm64", "steamrtarm64")] {
         let link = base.join("home/steamos/.steam").join(alias);
         let prefix = if legacy { "/home" } else { "../.." };
@@ -146,7 +173,7 @@ pub fn exercise(v: &Volume<'_>, case: &str) -> io::Result<()> {
         "generation-seed" => v.mounted(true, || {
             seed(&root().join("frame.btrfs"))?;
             seed(&WRONG.frame(root()))?;
-            for path in ["home/frico-recovery", USER, PAIR, FIFO] {
+            for path in ["home/frico-recovery", USER, PAIR, FIFO, RUNTIME] {
                 lchown(root().join(path), Some(1000), Some(1000))?;
             }
             v.original()?;
