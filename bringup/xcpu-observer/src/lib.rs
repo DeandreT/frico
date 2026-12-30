@@ -142,7 +142,7 @@ impl Series {
         &mut self,
         site: &Site,
         duration: Duration,
-        mut manager: impl FnMut() -> Option<Invocation>,
+        manager: impl FnMut() -> Option<Invocation>,
     ) -> Option<Summary> {
         if self.done
             || !cfg!(target_arch = "aarch64")
@@ -151,6 +151,16 @@ impl Series {
             return None;
         }
         let leaf = leaf::Leaf::open()?;
+        self.observe_leaf(leaf, site, duration, manager)
+    }
+
+    fn observe_leaf(
+        &mut self,
+        leaf: leaf::Leaf,
+        site: &Site,
+        duration: Duration,
+        mut manager: impl FnMut() -> Option<Invocation>,
+    ) -> Option<Summary> {
         let before = manager()?;
         if self.first.as_ref() == Some(&before) {
             return None;
@@ -174,6 +184,49 @@ impl Series {
         self.done = summary.restart;
         self.first = Some(before);
         Some(summary)
+    }
+}
+
+/// Opt-in early caller for at most two distinct leaf appearances. Start
+/// independently of the launcher. Never starts or waits on a service job.
+#[derive(Default)]
+pub struct Startup {
+    series: Series,
+    previous: Option<u64>,
+    attempts: u8,
+}
+
+impl Startup {
+    /// Poll only the fixed leaf, then run one manager-bracketed capture.
+    /// `wait` and `window` are independently bounded; the caller must also
+    /// bound each manager query. A failed capture consumes the appearance.
+    pub fn observe_next(
+        &mut self,
+        site: &Site,
+        wait: Duration,
+        window: Duration,
+        manager: impl FnMut() -> Option<Invocation>,
+    ) -> Option<Summary> {
+        if !cfg!(target_arch = "aarch64")
+            || self.attempts >= 2
+            || wait.is_zero()
+            || wait > Duration::from_secs(25)
+            || !(Duration::from_secs(1)..=Duration::from_secs(25)).contains(&window)
+        {
+            return None;
+        }
+        self.attempts += 1;
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if let Some(leaf) = leaf::Leaf::open()
+                && self.previous != Some(leaf.id)
+            {
+                self.previous = Some(leaf.id);
+                return self.series.observe_leaf(leaf, site, window, manager);
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        None
     }
 }
 
