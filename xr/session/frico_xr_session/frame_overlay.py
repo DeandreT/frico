@@ -43,7 +43,10 @@ def build(
     *,
     frame_recovery_steam_client_env: bool = False,
     steam_volume_only: bool = False,
+    steam_volume_profile: str = "0.3.0",
 ) -> None:
+    if not steam_volume_only and steam_volume_profile != "0.3.0":
+        raise SessionAuditError("Volume profile requires volume-only selection")
     if steam_volume_only and frame_recovery_steam_client_env:
         raise SessionAuditError("Select only one Steam client option")
     root = TwoLayerRoot(base, pico, strict=True)
@@ -112,7 +115,7 @@ def build(
 
     client: list[tuple[str, bytes]] = []
     if steam_volume_only:
-        client = [volume_fragment(root)]
+        client = [volume_fragment(root, steam_volume_profile)]
     elif frame_recovery_steam_client_env:
         # Use the image's user-unit directory even before SteamOS creates home.
         directory = "etc/systemd/user/steam.service.d"
@@ -157,8 +160,10 @@ def main() -> None:
     client = parser.add_mutually_exclusive_group()
     client.add_argument(
         "--steam-volume-only",
-        action="store_true",
-        help="Request only the Steam volume handler on the reviewed Frame image",
+        nargs="?",
+        const="0.3.0",
+        choices=("0.3.0", "0.5.11"),
+        help="Request only the Steam volume handler (default profile: 0.3.0)",
     )
     client.add_argument(
         "--frame-recovery-steam-client-env",
@@ -172,7 +177,8 @@ def main() -> None:
             args.pico_overlay,
             args.output,
             frame_recovery_steam_client_env=args.frame_recovery_steam_client_env,
-            steam_volume_only=args.steam_volume_only,
+            steam_volume_only=args.steam_volume_only is not None,
+            steam_volume_profile=args.steam_volume_only or "0.3.0",
         )
     except (OSError, SessionAuditError) as exc:
         parser.error(str(exc))

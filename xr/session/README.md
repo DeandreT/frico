@@ -37,10 +37,21 @@ exclusive with the full client bundle. It adds only
 Environment=STEAM_ENABLE_VOLUME_HANDLER=1
 ```
 
-Use the stock Frame launch lineage for both images. Keep the pinned Steam
-unit, bootstrap fragment, Mesa file, selector and launcher intact. The
-control leaves the variable unassigned. Both retain `-skipinitialbootstrap`,
-stock `0xf8` masks and the same graphics settings. The generic
+With no profile argument, `--steam-volume-only` selects **0.3.0**. Keep its
+pinned Steam unit, bootstrap fragment, Mesa file, selector and launcher
+intact. Both control and selected layers retain `-skipinitialbootstrap`.
+
+For **0.5.11** (`vr/aarch64` build `20261201.6121205`), pass
+`--steam-volume-only 0.5.11`. The stock unit leaves `STEAM_EXTRA_ARGS`
+empty. The recovery bootstrap fragment must be absent. The unit updates
+`RUNSTEAM.sh` with `cp -u`, so the profile checks the packaged launcher
+and the client archive containing the matching copy. The selector, Mesa
+file and unit match the recovery inputs. An existing home can still supply
+a newer launcher or client.
+
+Both profiles require an unassigned volume variable in the effective
+control. They preserve the stock `0xf8` masks and graphics settings.
+The generic
 [assembly recipe](../../bringup/full/ASSEMBLY.md#shared-pack-arguments)
 includes a repair overlay that rewrites the Steam unit. Keep that overlay
 out of this comparison and check the final merged inventories.
