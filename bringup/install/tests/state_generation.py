@@ -25,6 +25,9 @@ STEAM = USER / ".local/share/Steam/marker"
 PAIR = USER / ".local/share/pico4/paired-controllers"
 LINK = USER / ".steam/root"
 FIFO = USER / ".steam/steam.pipe"
+CACHE = STEAM.parent / "config/htmlcache"
+RUNTIME = USER / ".config/openxr/1/active_runtime.json"
+SELECTION = "/opt/steamvr/steamxr_linuxarm64.json"
 SDK_LINKS = {"sdkarm64": "linuxarm64", "binarm64": "steamrtarm64"}
 UNIT = Path("etc/systemd/system/home.mount")
 
@@ -171,9 +174,30 @@ def exercise(exe: Path, base: Path) -> None:
     network.unlink()
     (volume / "saved").rename(network)
     bad = volume / "home/unsafe"
-    bad.symlink_to("../upper")
-    refused()
-    bad.unlink()
+    for target in ("../upper", "/tmp/generated-client-socket"):
+        bad.symlink_to(target)
+        refused()
+        bad.unlink()
+    # The guest covers the exact exceptions. Similar names and normalized
+    # spellings must not admit other external links.
+    (volume / RUNTIME.parent).mkdir(parents=True)
+    (volume / CACHE).mkdir(parents=True)
+    for name, target in (
+        (RUNTIME.with_suffix(".bak"), SELECTION),
+        (RUNTIME, "/opt/steamvr/steamxr_linux64.json"),
+        (RUNTIME, "/opt//steamvr/steamxr_linuxarm64.json"),
+        (CACHE / "SingletonSocket.old", "/tmp/generated/SingletonSocket"),
+        (CACHE.parent / "SingletonSocket", "/tmp/generated/SingletonSocket"),
+        (CACHE / "SingletonSocket", "/tmp/../SingletonSocket"),
+        (CACHE / "SingletonSocket", "/tmp/generated/other/SingletonSocket"),
+    ):
+        link = volume / name
+        link.symlink_to(target)
+        refused()
+        assert os.readlink(link) == target
+        link.unlink()
+    write(volume / CACHE / "SingletonLock", b"regular", 1000)
+    (volume / CACHE.parent / "SingletonCookie").symlink_to("relative")
     bad.hardlink_to(old)
     refused()
     bad.unlink()
@@ -219,6 +243,8 @@ def exercise(exe: Path, base: Path) -> None:
     assert (volume / "work/unused").read_bytes() == b"old work"
     assert run().returncode == 1 and not partial.exists()
     assert originals() == before
+    assert (fresh / CACHE / "SingletonLock").read_bytes() == b"regular"
+    assert os.readlink(fresh / CACHE.parent / "SingletonCookie") == "relative"
     for path in [HOME, STEAM, PAIR, LINK, FIFO, USER, "upper" / PROFILE, "upper" / VAR]:
         a, b = (volume / path).lstat(), (fresh / path).lstat()
         assert a.st_ino != b.st_ino

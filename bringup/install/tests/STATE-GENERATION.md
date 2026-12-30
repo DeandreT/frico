@@ -26,7 +26,15 @@ verification belong to the caller.
   dereferencing. Leading `..` components must stay within home. Absolute
   `/home/steamos/…` targets such as Steam's `sdkarm64` and `binarm64` links
   become relative to the copied home without looking up their targets.
-  Other absolute paths and `..` after a normal component are refused.
+  The only external target retained is the exact link
+  `steamos/.config/openxr/1/active_runtime.json` →
+  `/opt/steamvr/steamxr_linuxarm64.json`. Copy the link text only. The
+  runtime must be validated later in the guest. Other external targets
+  and `..` after a normal component are refused.
+- Omit Chromium's `SingletonLock`, `SingletonCookie` and `SingletonSocket`
+  symlinks only in `steamos/.local/share/Steam/config/htmlcache`. The socket
+  must name `/tmp/<one directory>/SingletonSocket`. Keep the originals,
+  regular files with those names and unrelated cache entries.
 - Single-link named pipes in `home/` get independent FIFO inodes and the
   same metadata handling. Migration never opens either pipe. Queued data
   and live endpoints cannot transfer. Settings still require regular files.

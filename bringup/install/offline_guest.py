@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import select
 import stat
+import struct
 import subprocess
 import tempfile
 import time
@@ -86,7 +87,48 @@ def boot(work: Path, command: list[str], base: bytes, case: str) -> None:
                 vm.kill()
 
 
-def exercise(work: Path, kernel: Path, helper: Path) -> None:
+def candidate(content: Path, files: dict[str, bytes]) -> tuple[bytes, str]:
+    # Populate the filesystem before the guest sees it. No transfer or staging.
+    payload = b"test" * 2048
+    sample = content.parent / "sample"
+    sample.write_bytes(payload)
+    digest = verity_digest(sample)
+    files[f"frame-{digest}.btrfs"] = payload
+    files[f"frame-{'11' * 32}.btrfs"] = b"x" * len(payload)
+    (content / f"frame-{'33' * 32}.btrfs").symlink_to(f"frame-{digest}.btrfs")
+    alias = content / f"frame-{'44' * 32}.btrfs"
+    alias.write_bytes(payload)
+    (content / "linked").hardlink_to(alias)
+    files["work/keep"] = b"work"
+    files["home/frico-recovery"] = b"home:generated"
+    files["upper/var/lib/frico-recovery"] = b"var:generated"
+    files["upper/etc/NetworkManager/system-connections/test.nmconnection"] = (
+        b"[connection]\nid=test\n"
+    )
+    files["home/steamos/.local/share/pico4/paired-controllers"] = b"paired"
+    steam = "home/steamos/.local/share/Steam"
+    files[f"{steam}/user"] = b"initial"
+    links = content / "home/steamos/.steam"
+    links.mkdir(parents=True)
+    for name, target in (("sdkarm64", "linuxarm64"), ("binarm64", "steamrtarm64")):
+        (links / name).symlink_to(f"/{steam}/{target}")
+        files[f"{steam}/{target}/marker"] = target.encode()
+    os.mkfifo(links / "steam.pipe")
+    (links / "steam.pipe").chmod(0o640)
+    cache = content / steam / "config/htmlcache"
+    cache.mkdir(parents=True)
+    (cache / "SingletonSocket").symlink_to("/tmp/generated/SingletonSocket")
+    (cache / "SingletonLock").symlink_to("generated-123")
+    (cache / "SingletonCookie").symlink_to("12345")
+    runtime = content / "home/steamos/.config/openxr/1/active_runtime.json"
+    runtime.parent.mkdir(parents=True)
+    runtime.symlink_to("/opt/steamvr/steamxr_linuxarm64.json")
+    return struct.pack("<Q32s", len(payload), bytes.fromhex(digest)), digest
+
+
+def exercise(
+    work: Path, kernel: Path, helper: Path, *, generation: bool = False
+) -> None:
     content = work / "content"
     content.mkdir()
     files = {"frame.btrfs": bytes(range(256)) * 256}
@@ -94,14 +136,27 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
         (content / name).mkdir()
         if name != "work":
             files[name + "/keep"] = name.encode()
+    plan, digest = candidate(content, files) if generation else (b"", "")
     for name, data in files.items():
-        (content / name).write_bytes(data)
+        path = content / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        if generation:
+            path.chmod(0o600)
     identity = uuid.uuid4()
     spec = StateSpec(identity.hex, verity_digest(content / "frame.btrfs"), PREFIX)
     base = initramfs(kernel, helper, spec)
+    if generation:
+        # Keep the generated home traversable regardless of the host umask.
+        for path in [content / "home", *(content / "home").rglob("*")]:
+            if not path.is_symlink() and path.is_dir():
+                path.chmod(0o755)
+        entry = CpioEntry("candidate.plan", stat.S_IFREG | 0o400, plan)
+        base += gzip.compress(encode_cpio_newc([entry]))
     image = work / "state.ext4"
     subprocess.run(
         [
+            *(["unshare", "-Ur", "--"] if generation else []),
             "mkfs.ext4",
             "-q",
             "-b",
@@ -141,6 +196,35 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
                 raise RuntimeError(f"{case}: changed sibling LUN")
         print(case, "passed", flush=True)
 
+    def compare(snapshot: Path) -> None:
+        for name, data in files.items():
+            actual = subprocess.check_output(
+                ["debugfs", "-R", f"cat /{name}", snapshot]
+            )
+            if actual != data:
+                raise RuntimeError(f"{snapshot.name}: /{name} mismatch")
+        print(snapshot.name, "files match", flush=True)
+
+    if generation:
+        for phase in (
+            "seed",
+            "refuse",
+            "enable",
+            "migrate",
+            "change",
+            "conflict",
+            "readback",
+        ):
+            run(
+                "generation-" + phase,
+                readonly=phase in ("refuse", "conflict", "readback"),
+            )
+        image.write_bytes(disk.read_bytes()[MIB:END])
+        subprocess.run(["e2fsck", "-fn", image], check=True)
+        files[f"state-{digest}/home/steamos/.local/share/Steam/user"] = b"changed"
+        compare(image)
+        return
+
     run("seed")
     with disk.open("r+b") as f:
         f.seek(END + 4095)
@@ -160,15 +244,6 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
     image.write_bytes(disk.read_bytes()[MIB:END])
     subprocess.run(["e2fsck", "-fn", image], check=True)
     files["probe"] = b"guest witness"
-
-    def compare(snapshot: Path) -> None:
-        for name, data in files.items():
-            actual = subprocess.check_output(
-                ["debugfs", "-R", f"cat /{name}", snapshot]
-            )
-            if actual != data:
-                raise RuntimeError(f"{snapshot.name}: /{name} mismatch")
-        print(snapshot.name, "files match", flush=True)
 
     compare(image)
     run("interrupt")
@@ -191,8 +266,14 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--generation", action="store_true")
     for arg in ("kernel", "helper", "work"):
         parser.add_argument("--" + arg, type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.work.resolve()) as tmp:
-        exercise(Path(tmp), args.kernel.resolve(), args.helper.resolve())
+        exercise(
+            Path(tmp),
+            args.kernel.resolve(),
+            args.helper.resolve(),
+            generation=args.generation,
+        )

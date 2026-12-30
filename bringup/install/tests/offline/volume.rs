@@ -60,13 +60,21 @@ impl Volume<'_> {
     }
 
     pub fn original(&self) -> io::Result<()> {
+        Self::measured(
+            Path::new("/state/frame.btrfs"),
+            self.size,
+            self.spec.measurement,
+        )
+    }
+
+    pub fn measured(path: &Path, length: u64, expected: &str) -> io::Result<()> {
         let file = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOATIME)
-            .open("/state/frame.btrfs")?;
+            .open(path)?;
         let meta = file.metadata()?;
         require(
-            meta.is_file() && meta.len() == self.size && meta.nlink() == 1,
+            meta.is_file() && meta.len() == length && meta.nlink() == 1,
             "root attributes",
         )?;
         // FS_IOC_MEASURE_VERITY: two native u16s followed by 32 digest bytes.
@@ -81,7 +89,7 @@ impl Volume<'_> {
             .flat_map(|v| v.to_ne_bytes())
             .collect::<Vec<_>>();
         require(
-            digest[..2] == [1, 32] && hex(&bytes) == self.spec.measurement,
+            digest[..2] == [1, 32] && hex(&bytes) == expected,
             "root measurement",
         )
     }
@@ -136,9 +144,21 @@ impl Volume<'_> {
     }
 
     pub fn update(&self, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        self.mounted(false, || self.original())?;
+        self.checked_update(|| Ok(()), action)
+    }
+
+    pub fn checked_update(
+        &self,
+        admit: impl Fn() -> io::Result<()>,
+        action: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.mounted(false, || {
+            self.original()?;
+            admit()
+        })?;
         self.mounted(true, || {
             self.original()?;
+            admit()?;
             action()?;
             self.original()
         })
