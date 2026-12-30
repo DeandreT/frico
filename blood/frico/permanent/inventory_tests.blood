@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+namespace frico.permanent
+
+test "init carries both markers but only the spec is an exact match" {
+    let init = "prefix${MARKER}FRICO_STATE_V2 guard verified"
+    check(.Init, 0x81ed, init)?
+    check(.Permanent, 0x8100, MARKER)?
+    let assert .Err(.SpecMarker) = try check(.Permanent, 0x8100, init)
+    let assert .Err(.Mode(.Init)) = try check(.Init, 0x89ed, init)
+    let assert .Err(.GuardMarker) = try check(.Init, 0x81ed, MARKER)
+    let assert .Err(.InitMarker) = try check(.Init, 0x81ed, "FRICO_STATE_V2 guard verified")
+    let mixed = "${init}FRICO_INSTALLED_TRIAL_V1\n"
+    let assert .Err(.ConflictingProfile) = try check(.Init, 0x81ed, mixed)
+}
+
+test "archive errors preserve the reader cause" {
+    let assert .Err(.Archive(.Truncated)) = try inventory("070701")
+    let assert .Err(.Archive(.Magic)) = try inventory("070702")
+    let assert .Err(.Archive(.MissingTrailer)) = try inventory("")
+}

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT
+namespace permanentcheck
+
+priv fn reason(error: frico.permanent.Error) -> str {
+    match error {
+        .TooLarge => "archive too large",
+        .Archive(_) => "invalid or over-limit newc",
+        .Tail => "bytes after trailer",
+        .Utf8 => "invalid UTF-8",
+        .Path => "invalid member path",
+        .Duplicate => "duplicate member",
+        .Missing(file) => "missing $file",
+        .Mode(file) => "wrong mode: $file",
+        .Length(file) => "wrong length: $file",
+        .InitMarker => "missing permanent init marker",
+        .GuardMarker => "missing guarded init marker",
+        .SpecMarker => "wrong permanent specification",
+        .ConflictingProfile => "conflicting profile",
+        .UpdateHelper => "missing update helper"
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.compress.gzip.Error } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(frico.permanent.MAX_BYTES)?
+        let raw = std.compress.gzip.decompress(input, frico.permanent.MAX_BYTES)?
+        let report = frico.permanent.inventory(raw) catch {
+            error => {
+                std.sys.Stdio.eprintln(reason(error))
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        0
+    }
+}
