@@ -11,7 +11,7 @@ pub enum Required { Init, Permanent, Board, Root, State }
 pub enum Error {
     TooLarge, Archive(vesicle.Error), Tail, Utf8, Path, Duplicate,
     Missing(Required), Mode(Required), Length(Required),
-    InitMarker, GuardMarker, SpecMarker, ConflictingProfile, UpdateHelper
+    InitMarker, GuardMarker, SpecMarker, StateSpec(StateError), ConflictingProfile, UpdateHelper
 }
 
 @derive(std.Json)
@@ -49,14 +49,14 @@ priv fn check(file: Required, mode: u32, data: [u8]) fails { Error } {
             if !std.bytes.eq(data, MARKER) { fail .SpecMarker }
         },
         .State => {
-            if data.len() > 256 { fail .Length(file) }
+            let _ = parse_guarded(data) catch { cause => fail .StateSpec(cause) }
         },
         .Board | .Root => {}
     }
 }
 
-/// One expanded pack.py archive. Inspect marker bytes only in their named
-/// records; no payload escapes the reader or becomes part of the report.
+/// One expanded pack.py archive. Validate markers and state in their named
+/// records; no payload becomes part of the report.
 pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
     if bytes.len() > MAX_BYTES { fail .TooLarge }
     let reader = vesicle.Reader.new(bytes, vesicle.Limits {

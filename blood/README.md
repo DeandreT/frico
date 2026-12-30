@@ -32,6 +32,9 @@ blood --frozen build permanentcheck.main -o "$work/permanentcheck"
 # Generated comparison with the Python producer and reader (Python 3.12+)
 PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
     python3 -B ../bringup/full/compare_permanent.py "$work/permanentcheck"
+# Guarded state comparison also needs nightly Rust via rustup and mold.
+PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
+    python3 -B ../bringup/full/compare_state.py "$work/permanentcheck"
 # For an existing input: "$work/permanentcheck" <initramfs.gz
 ```
 
@@ -56,10 +59,24 @@ the exact `permanent-return.spec` bytes and requires that file, `board.ext4`,
 state specification is limited to 256 bytes. Trial and display specs,
 trial status paths and the update service without its helper are refused.
 
-These checks cover inventory and marker agreement only. A same-length
-payload substitution may leave the report unchanged. Keep the existing
-ELF, state, board, payload integrity and boot checks; this tool verifies
-neither signatures nor bootability.
+`frico.permanent.parse_guarded` accepts only the canonical `FRICO_STATE_V2`
+record required by permanent PID 1. It checks the 32-digit identity and
+64-digit measurement as lowercase hex, exact LF framing, the fixed guard
+digest field and canonical decimal geometry. The prefix spans 8 KiB to
+1 TiB inclusive in 4 KiB steps. The guard occupies its final 4 KiB.
+The inventory omits all parsed fields.
+
+The [Python producer](../bringup/full/state_spec.py) and
+[Rust reader](../bringup/full/src/state_spec.rs) also handle legacy
+two-line records. Rust allows uppercase legacy hex; Python accepts more
+line separators, including bare CR. Neither legacy form carries a prefix.
+
+The state measurement records fs-verity, while `root.spec` records a
+whole-file SHA-256. The checker cannot compare them for equality or
+verify either against media. A same-length payload substitution may
+leave the report unchanged. Keep the existing ELF, partition, guard,
+integrity and boot checks; this tool verifies neither signatures nor
+bootability.
 
 ## Seat archive inventory
 
