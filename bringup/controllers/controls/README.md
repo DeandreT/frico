@@ -63,7 +63,14 @@ The panel takes one fresh reading before sending `set`. It allows up to
 [0.02 mm of measurement jitter](https://github.com/overpressure/packages/blob/a78867170d00cbc4cfc6854eb6968813da10eaf3/phoenix/pico4-monado/pico4_hmd.c#L1040-L1044)
 only if the reading stays on the same side of the 62 mm warning boundary
 and the target still requires movement in the confirmed direction. A larger
-change, unavailable or expired reading, or shutdown blocks the move.
+change or an unavailable or expired reading blocks the move.
+
+Shutdown blocks `set` only if the panel detects it during the preflight
+check. Once the panel dispatches `set`, shutdown cannot guarantee
+cancellation, even while the tool waits for the shared UART lock.
+The dashboard stops rendering during shutdown, so you may never see
+the stopping message.
+
 The panel never retries automatically. After dispatch it asks for another
 measurement, including on tool failure. A near stop
 can differ from the target. A missing readback or tool error leaves the
