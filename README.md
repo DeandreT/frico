@@ -16,7 +16,9 @@ What works on a Linux host today vs. what remains unverified:
 - **Offline staging & device tree:** Reproduces the community kernel device tree offline, builds a clean SteamOS XR filesystem and optional Gamescope/Xwayland layer, and assembles non-flashable native board bundles.
 - **Simulated XR checks:** Renders stereo projection frames on a simulated headset via Monado and Mesa Lavapipe (emulation only), and checks PICO 4 OpenXR controller bindings in isolated ARM64 Monado simulation (real PICO 4 bindings are accepted but remain inactive in simulation; opt-in Windows Mixed Reality control is simulated only).
 - **[Frame and Steam compatibility](bringup/README.md#frame-and-steam):** Guest tests exercise Linux and Windows software outside the Steam client. Steam-managed gameplay remains unverified.
-- **Hardware limits:** Tracking felt laggy during the earlier RAM setup but [not during a later internal-storage trial](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642). [Controller connections observed while unworn](https://github.com/DeandreT/frico/issues/688#issuecomment-8190455175) do not establish controller tracking or rendering. Stable tracking and hand tracking remain unverified.
+- **Tracking:** Tracking felt laggy during the earlier RAM setup but [not during a later internal-storage trial](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642). In a [temporary trial with the headset worn](https://github.com/DeandreT/frico/issues/688#issuecomment-8209722246), most optical reports marked both controllers tracked; the last marked one. Both were connected at the late check. The reports were about nine seconds old. Individual controller rendering, accuracy, stable tracking and hand tracking remain unverified.
+
+During the worn trial, setup failed to download a required update after connecting. The cause is unknown. The volume indicator appeared without a level change. Neither a successful update nor audible sound was established. See [PICO Controls for pointing, the guided tour and Steam Update](bringup/controllers/controls/README.md#first-use).
 
 ## Quickstart
 
