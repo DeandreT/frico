@@ -7,7 +7,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-mod logs;
+pub(super) mod logs;
 #[cfg(all(feature = "startup2", not(feature = "display-test")))]
 pub(crate) mod named;
 mod system;

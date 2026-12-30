@@ -31,6 +31,8 @@ mod steamvr;
 #[cfg(all(feature = "stock-tracking", not(feature = "display-test")))]
 mod stock;
 mod turnip;
+#[cfg(all(feature = "updater", not(feature = "display-test")))]
+mod updater;
 #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
 mod volume;
 mod xcpu;
@@ -224,6 +226,10 @@ fn serve(
     #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))] bluetooth: fn()
         -> String,
     #[cfg(all(feature = "pico-init", not(feature = "display-test")))] pico_init: fn() -> String,
+    #[cfg(all(feature = "updater", not(feature = "display-test")))] mut update: impl FnMut(
+        bool,
+    )
+        -> String,
     #[cfg(all(feature = "present-summary", not(feature = "display-test")))] present: fn() -> String,
     #[cfg(all(feature = "present-poll", not(feature = "display-test")))] present_poll: fn()
         -> String,
@@ -260,6 +266,12 @@ fn serve(
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 match op {
+                    #[cfg(all(feature = "updater", not(feature = "display-test")))]
+                    "FRICO_OS_UPDATEBASE" | "FRICO_OS_UPDATER" if allow_bootloader => {
+                        pending = None;
+                        let kind = &op[9..];
+                        writeln!(tty, "FRICO_{kind}_V1 {id} {}", update(kind == "UPDATEBASE"))?;
+                    }
                     #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))]
                     "FRICO_OS_BTREADY" if allow_bootloader => {
                         pending = None;
@@ -540,6 +552,8 @@ fn main() -> io::Result<()> {
         bluetooth::snapshot,
         #[cfg(all(feature = "pico-init", not(feature = "display-test")))]
         pico_init::snapshot,
+        #[cfg(all(feature = "updater", not(feature = "display-test")))]
+        updater::sampler(),
         #[cfg(all(feature = "present-summary", not(feature = "display-test")))]
         present::snapshot,
         #[cfg(all(feature = "present-poll", not(feature = "display-test")))]

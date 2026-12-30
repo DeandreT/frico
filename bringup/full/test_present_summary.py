@@ -11,6 +11,7 @@ import transfer
 
 POLL = b"observed/time/wait-zero/?/?/?/?/?/? overlap"
 INIT = b"partial ready valid/8/1 ok ? ? ? ? ?"
+UPDATE = b"appended/0/00100100 tail/0/00000100 tail/0/01100000"
 
 
 class PresentTests(unittest.TestCase):
@@ -60,6 +61,31 @@ class InstalledPresent(installed.InstalledTrialFixture):
     def test_default(self) -> None:
         self.schedule()
 
+    def test_updater(self) -> None:
+        self.schedule(poll=POLL, init=INIT, update=UPDATE)
+
+    def test_updater_missing(self) -> None:
+        self.schedule(update=b"changed unavailable unavailable")
+
+    def test_updater_malformed(self) -> None:
+        self.schedule(update=b"private", failure=b"UPDATER")
+
+    def test_updater_replaced(self) -> None:
+        self.schedule(update=UPDATE, failure=b"UPDATER", replace=True)
+
+    def test_updater_preflight(self) -> None:
+        with patch.object(transfer, "_installed") as attach:
+            with self.assertRaises(SystemExit):
+                transfer.main([*self.args, "--updater"])
+            for module in (transfer.client, transfer.client.observations):
+                for name in ("update_base", "updater"):
+                    with (
+                        patch.object(module, name, None),
+                        self.assertRaises(SystemExit),
+                    ):
+                        transfer.main([*self.args, "--display", "--updater"])
+            attach.assert_not_called()
+
     def test_poll(self) -> None:
         self.schedule(poll=POLL)
 
@@ -105,6 +131,7 @@ class InstalledPresent(installed.InstalledTrialFixture):
         *,
         poll: bytes | None = None,
         init: bytes | None = None,
+        update: bytes | None = None,
         failure: bytes | None = None,
         replace: bool = False,
         timeout: bool = False,
@@ -116,6 +143,7 @@ class InstalledPresent(installed.InstalledTrialFixture):
             (b"PRESENT", "present-summary", slots, 1.0),
             (b"PRESENT2", "present-poll", poll, 1.0),
             (b"PICOINIT", "pico-init", init, 8.0),
+            (b"UPDATER", "updater", update, 4.0),
         ]
         requested = [
             "--" + label for _, label, body, _ in reversed(probes) if body is not None
@@ -140,6 +168,8 @@ class InstalledPresent(installed.InstalledTrialFixture):
                 self.reply(b"FRICO_" + kind + b"_V1 " + token + b" " + body)
                 return token
 
+            if update is not None:
+                tokens.append(answer(b"UPDATEBASE", b"existing/1/10000000"))
             for i in range(2):
                 self.login_samples([], 1)
                 self.assertEqual(now, 30 * i)
@@ -227,6 +257,7 @@ class InstalledPresent(installed.InstalledTrialFixture):
                 result, int(incomplete or failure is not None), self.errors.getvalue()
             )
             for kind, budget, count in (
+                (b"UPDATEBASE", 1, int(update is not None)),
                 (b"TRACKING3", 4.5, 2),
                 (b"PSI2", 0.5, 7),
                 *((k, budget, int(k in received)) for k, _, _, budget in probes),
@@ -238,6 +269,7 @@ class InstalledPresent(installed.InstalledTrialFixture):
                     all(c.args[1] == budget and c.kwargs["strict"] for c in calls)
                 )
         out = self.output.getvalue()
+        self.assertEqual("update-base " in out, update is not None)
         rows = [
             json.loads(l.split(" ", 2)[2])
             for l in out.splitlines()

@@ -10,6 +10,8 @@ diagnostic uses a different product and protocol.
 
 For a guarded installed trial, the optional [two-start persistence
 check](persistence.md) uses a separate service and a read-only status query.
+The [setup updater observation](updater.md) compares Steam bootstrap log
+growth with current-boot SteamOS updater reports.
 
 ## Add the overlay
 

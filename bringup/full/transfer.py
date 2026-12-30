@@ -356,18 +356,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="sample crash, panel and memory evidence after each login (requires matching responder)",
     )
-    parser.add_argument(
-        "--services", action="store_true", help="query units after login samples"
-    )
-    parser.add_argument(
-        "--steamvr", action="store_true", help="read SteamVR boot journal markers"
-    )
-    parser.add_argument(
-        "--turnip", action="store_true", help="query graphics after login samples"
-    )
-    parser.add_argument(
-        "--vkd3d", action="store_true", help="query VKD3D-Proton prerequisites"
-    )
+    for flag, help_text in (
+        ("--services", "query units after login samples"),
+        ("--steamvr", "read SteamVR boot journal markers"),
+        ("--turnip", "query graphics after login samples"),
+        ("--vkd3d", "query VKD3D-Proton prerequisites"),
+        ("--updater", "observe client and OS update markers during installed setup"),
+        ("--pico-init", "dashboard init history"),
+        ("--platform", "classify platform evidence after --steamvr"),
+        ("--aborts", "request terminal compositor abort counts"),
+        ("--sharp-panel", "read Sharp panel history once after other normal probes"),
+        (
+            "--sharp-order",
+            "with --sharp-panel, distinguish timestamp failures on matched peers",
+        ),
+    ):
+        parser.add_argument(flag, action="store_true", help=help_text)
     parser.add_argument(
         "--psi",
         action="store_true",
@@ -396,32 +400,14 @@ def main(argv: list[str] | None = None) -> int:
         help="replace --startup requests with paired named allocation observations",
     )
     parser.add_argument(
-        "--platform",
-        action="store_true",
-        help="classify platform evidence after --steamvr",
-    )
-    parser.add_argument(
         "--early-platform",
         action="store_true",
         help="sample PLATFORM on new SteamVR journal rejection markers during --startup",
     )
     parser.add_argument(
-        "--aborts", action="store_true", help="request terminal compositor abort counts"
-    )
-    parser.add_argument(
         "--volume-metadata",
         action="store_true",
         help="request final passive split-key metadata on a matched engineering build",
-    )
-    parser.add_argument(
-        "--sharp-panel",
-        action="store_true",
-        help="read Sharp panel history once after other normal probes",
-    )
-    parser.add_argument(
-        "--sharp-order",
-        action="store_true",
-        help="with --sharp-panel, distinguish timestamp failures on matched peers",
     )
     parser.add_argument(
         "--tracking",
@@ -466,9 +452,6 @@ def main(argv: list[str] | None = None) -> int:
     present.add_argument(
         "--present-poll", action="store_true", help="v2 polling claims"
     )
-    parser.add_argument(
-        "--pico-init", action="store_true", help="dashboard init history"
-    )
     args = parser.parse_args(argv)
     if args.extra_minutes is not None and (
         not args.installed_trial
@@ -481,11 +464,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     terminal = {}
     decoder = getattr(client, "observations", None)
-    for name in ("present_summary", "present_poll", "pico_init"):
+    for name in ("present_summary", "present_poll", "pico_init", "updater"):
         if getattr(args, name):
             label = name.replace("_", "-")
             query = getattr(client, name, None)
-            paired = callable(query) and callable(getattr(decoder, name, None))
+            names = (name, "update_base") if name == "updater" else (name,)
+            paired = all(
+                callable(getattr(m, n, None)) for m in (client, decoder) for n in names
+            )
             if not (args.installed_trial and args.display and paired):
                 parser.error(
                     f"--{label} requires --installed-trial --display and the matching kit"
@@ -791,6 +777,13 @@ def main(argv: list[str] | None = None) -> int:
                 stage = "systemd status"
                 print("Waiting for systemd status", flush=True)
                 print(f"systemd state={client.status(fd, **options)}", flush=True)
+                if args.updater:
+                    stage = "update-base"
+                    assert check is not None
+                    check()
+                    history = client.update_base(fd)
+                    check()
+                    print(stage, json.dumps(history), flush=True)
                 if args.direct:
                     stage = "direct"
                     if not observe_direct(fd):

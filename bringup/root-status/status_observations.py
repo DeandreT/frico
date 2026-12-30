@@ -9,6 +9,76 @@ if TYPE_CHECKING:
     from client import Tracking
 
 
+class UpdateFeed(TypedDict):
+    scope: str
+    partial: bool
+    markers: list[str]
+
+
+class Updater(TypedDict):
+    bootstrap: UpdateFeed
+    atomupd: UpdateFeed
+    rauc: UpdateFeed
+
+
+_BOOTSTRAP = (
+    "check manifest-download package-download downloaded install updated "
+    "manifest-failure download-failure"
+)
+_ATOM = (
+    "metadata-request metadata-response metadata-fetch-failure "
+    "metadata-rejected install install-failure"
+)
+_RAUC = (
+    "install installed install-failure rejected bundle-transfer "
+    "slot-a-lookup-error slot-b-lookup-error boot-state-error"
+)
+
+
+def _update_feed(data: str, scopes: str, labels: str) -> UpdateFeed:
+    allowed = scopes.split()
+    if data == "unavailable" or (data in allowed and data in ("absent", "changed")):
+        return UpdateFeed(scope=data, partial=True, markers=[])
+    match = re.fullmatch(r"([a-z]+)/([01])/([01]{8})", data)
+    if match:
+        scope, partial, bits = match.groups()
+        names = labels.split()
+        if (
+            scope in allowed
+            and scope not in ("absent", "changed")
+            and int(bits, 2) < 1 << len(names)
+            and (scope != "empty" or "1" not in bits)
+        ):
+            return UpdateFeed(
+                scope=scope,
+                partial=partial == "1",
+                markers=[v for i, v in enumerate(names) if bits[-1 - i] == "1"],
+            )
+    raise ValueError("invalid updater feed")
+
+
+def update_base(text: str) -> UpdateFeed:
+    return _update_feed(text, "existing absent", _BOOTSTRAP)
+
+
+def updater(text: str) -> Updater:
+    parts = text.split(" ")
+    if len(parts) != 3:
+        raise ValueError("invalid updater report")
+    client, atom, rauc = parts
+    a = _update_feed(atom, "tail empty", _ATOM)
+    r = _update_feed(rauc, "tail empty", _RAUC)
+    if (atom == "unavailable") != (rauc == "unavailable") or a["partial"] != r[
+        "partial"
+    ]:
+        raise ValueError("inconsistent updater journal")
+    return Updater(
+        bootstrap=_update_feed(client, "appended appeared absent changed", _BOOTSTRAP),
+        atomupd=a,
+        rauc=r,
+    )
+
+
 class Bluetooth(TypedDict):
     registered: bool | None
     bluez_owned: bool | None

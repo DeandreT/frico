@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import client
+from test_client_updater import exercise
 
 
 def exercise_pty(trial: bool) -> None:
@@ -29,9 +30,8 @@ def exercise_pty(trial: bool) -> None:
     assert termios.tcgetattr(0) == original
     assert client.status(0, 4) == "degraded"
     if not trial:
-        os.write(0, b"FRICO_OS_BTREADY aaaaaaaaaaaaaaaa\n")
-        os.write(0, b"FRICO_OS_PRESENT2 aaaaaaaaaaaaaaaa\n")
-        os.write(0, b"FRICO_OS_PICOINIT aaaaaaaaaaaaaaaa\n")
+        for kind in ("UPDATEBASE", "UPDATER", "BTREADY", "PRESENT2", "PICOINIT"):
+            os.write(0, f"FRICO_OS_{kind} aaaaaaaaaaaaaaaa\n".encode())
         assert client.status_once(0) == "degraded"
     if os.environ.get("FRICO_TEST_PERSISTENCE") == "true":
         assert client.persistence(0) == "unavailable"
@@ -271,6 +271,7 @@ def exercise_trial(fd: int) -> None:
 
     a, b = "a" * 16, "b" * 16
     request = b"FRICO_OS_REBOOT_BOOTLOADER aaaaaaaaaaaaaaaa\n"
+    exercise(fd, arm, a, request)
     if os.environ.get("FRICO_TEST_BTREADY") == "true":
         arm(a)
         assert client.bluetooth(fd) == {
