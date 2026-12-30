@@ -4,6 +4,18 @@ use crate::plan::Plan;
 use std::io::Cursor;
 
 #[test]
+fn final_hole_extends_the_sink() {
+    let mut file = tempfile::tempfile().unwrap();
+    let mut input = vec![0; BLOCK + 4096];
+    input[0] = 1;
+    copy_file(&input[..], &mut file, input.len() as u64).unwrap();
+    file.rewind().unwrap();
+    let mut actual = Vec::new();
+    file.read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, input);
+}
+
+#[test]
 fn disjoint_roles_and_exact_local_binding() {
     let raw = operation(SMALL);
     assert!(Plan::parse(&raw).is_err());

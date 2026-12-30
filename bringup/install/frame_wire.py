@@ -5,6 +5,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+from pathlib import Path
 import socket
 import struct
 import tempfile
@@ -73,33 +74,42 @@ def plan(expected: Expected, chunks: list[bytes]) -> bytes:
 
 
 @contextmanager
-def generated(size: int) -> Generator[tuple[BinaryIO, bytes], None, None]:
-    """Construct a sparse test source and Linux SHA-256/4K verity descriptor."""
+def generated(
+    size: int, *, dense: bool = False, directory: Path | None = None
+) -> Generator[tuple[BinaryIO, bytes], None, None]:
+    """Construct a generated source and Linux SHA-256/4K verity descriptor."""
     if size not in (SMALL, LARGE):
         raise ValueError("unknown fixture")
-    with tempfile.TemporaryFile() as source:
-        yield source, _fill(source, size)
+    with tempfile.TemporaryFile(dir=directory) as source:
+        yield source, _fill(source, size, dense)
 
 
-def _fill(source: BinaryIO, size: int) -> bytes:
+def _fill(source: BinaryIO, size: int, dense: bool) -> bytes:
     whole = hashlib.sha256()
     chunks: list[bytes] = []
     level = bytearray()
     # Each generated chunk consists of repetitions of one 4K page.
     for offset in range(0, size, BLOCK):
         n = min(BLOCK, size - offset)
-        byte = {0: b"A", 2 * BLOCK: b"B", (4 << 30) + BLOCK: b"C"}.get(offset, b"\0")
-        if offset + n == size:
-            byte = b"D"
-        data = byte * n
+        if dense:
+            # Every byte is nonzero, and every chunk identifies its position.
+            data = f"{offset // BLOCK:04x}".encode("ascii") * (n // 4)
+        else:
+            byte = {0: b"A", 2 * BLOCK: b"B", (4 << 30) + BLOCK: b"C"}.get(
+                offset, b"\0"
+            )
+            if offset + n == size:
+                byte = b"D"
+            data = byte * n
         whole.update(data)
         level.extend(sha(data[:4096]) * (n // 4096))
-        if byte == b"\0":
+        if data[0] == 0:
             chunks.append(bytes(32))
         else:
             source.seek(offset)
             source.write(data)
             chunks.append(sha(data))
+    source.truncate(size)
     source.flush()
     while len(level) > 32:
         level.extend(bytes(-len(level) % 4096))

@@ -137,19 +137,9 @@ class Waits:
         return ready
 
 
-def exchange(
-    work: Path,
-    kernel: Path,
-    image: Path,
-    pin: str | None,
-    *,
-    boot: bool = False,
-    restore_plan: bytes | None = None,
-) -> str:
-    raw = (work / "install.plan").read_bytes()
-    console = work / "console.log"
-    console.unlink(missing_ok=True)
-    command = [
+def bulk_command(kernel: Path) -> list[str]:
+    """Common offline ARM64 virtconsole guest, before attaching a generated disk."""
+    return [
         "qemu-system-aarch64",
         "-no-user-config",
         "-nodefaults",
@@ -182,6 +172,22 @@ def exchange(
         "init.gz",
         "-append",
         "console=ttyAMA0 rdinit=/init panic=-1",
+    ]
+
+
+def exchange(
+    work: Path,
+    kernel: Path,
+    image: Path,
+    pin: str | None,
+    *,
+    boot: bool = False,
+    restore_plan: bytes | None = None,
+) -> str:
+    raw = (work / "install.plan").read_bytes()
+    console = work / "console.log"
+    console.unlink(missing_ok=True)
+    command = bulk_command(kernel) + [
         "-drive",
         "if=none,id=state,file=disk.raw,format=raw,discard=unmap,detect-zeroes=unmap",
         "-device",
