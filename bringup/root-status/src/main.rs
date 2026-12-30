@@ -6,6 +6,7 @@ mod bluetooth;
 #[cfg(feature = "display-test")]
 mod direct;
 mod display;
+mod evidence;
 mod login;
 mod panel;
 #[cfg(all(feature = "persistence-probe", not(feature = "display-test")))]
@@ -32,6 +33,7 @@ mod steamvr;
 mod stock;
 mod turnip;
 #[cfg(all(feature = "updater", not(feature = "display-test")))]
+#[path = "updater/trial.rs"]
 mod updater;
 #[cfg(all(feature = "volume-probe", not(feature = "display-test")))]
 mod volume;
@@ -547,7 +549,12 @@ fn main() -> io::Result<()> {
         panel::snapshot,
         platform::snapshot,
         aborts::snapshot,
-        xcpu::snapshot,
+        || {
+            startup::run(&xcpu::query(), xcpu::BYTES as u64)
+                .and_then(|data| xcpu::summarize_boot(&data, None))
+                .map(|summary| summary.to_string())
+                .unwrap_or_else(|| "unavailable".into())
+        },
         #[cfg(all(feature = "bluetooth-probe", not(feature = "display-test")))]
         bluetooth::snapshot,
         #[cfg(all(feature = "pico-init", not(feature = "display-test")))]

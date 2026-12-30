@@ -1,34 +1,32 @@
 // SPDX-License-Identifier: MIT
-//! Observe existing reports only. Never invoke an update helper.
-use crate::startup::{logs::open_log, run};
+//! Shared Steam history and OS journal parsing. Never invoke an update helper.
+use crate::evidence::open_log;
 use serde_core::de::Deserializer;
 use std::{
     fs::File,
     io::{self, ErrorKind},
     os::unix::fs::{FileExt, MetadataExt},
-    path::Path,
 };
 
-#[cfg(test)]
-mod tests;
-
-const LIMIT: u64 = 64 * 1024;
-const NAME: &str = "bootstrap_log.txt";
+pub(crate) const LIMIT: u64 = 64 * 1024;
+pub(crate) const NAME: &str = "bootstrap_log.txt";
 
 // Independent bits preserve failures even if a retry also progresses.
 #[derive(Default)]
-struct Feed {
-    bits: u8,
-    partial: bool,
+pub(crate) struct Feed {
+    pub bits: u8,
+    pub partial: bool,
+    pub seen: bool,
 }
 
-impl Feed {
-    fn encode(&self, scope: &str) -> String {
-        format!("{scope}/{}/{:08b}", u8::from(self.partial), self.bits)
-    }
+pub(crate) enum Change {
+    Absent,
+    Changed,
+    Appeared(Feed),
+    Appended(Feed),
 }
 
-fn bootstrap(line: &str) -> Option<u8> {
+pub(crate) fn bootstrap(line: &str) -> Option<u8> {
     // Require the normal record envelope but never compare local wall clocks.
     let stamp = line.get(..22)?;
     if !stamp.bytes().zip(b"[0000-00-00 00:00:00] ").all(|(c, &k)| {
@@ -88,14 +86,17 @@ fn scan(file: &File, start: u64, end: u64, split: bool) -> io::Result<Feed> {
             .filter(|s| s.len() <= 4096 && !s.contains(['\0', '\r']))
             .and_then(bootstrap)
         {
-            Some(bits) => feed.bits |= bits,
+            Some(bits) => {
+                feed.seen = true;
+                feed.bits |= bits;
+            }
             None => feed.partial = true,
         }
     }
     Ok(feed)
 }
 
-struct Baseline {
+pub(crate) struct Baseline {
     home: File,
     // Hold the descriptor so rotation cannot recycle the inode under us.
     log: Option<(File, u64, Vec<u8>)>,
@@ -107,54 +108,53 @@ fn same(a: &File, b: &File) -> io::Result<bool> {
 }
 
 impl Baseline {
-    fn capture(home: File, uid: u32) -> io::Result<(Self, String)> {
+    pub(crate) fn capture(home: File, uid: u32) -> io::Result<(Self, Option<Feed>)> {
         let (log, history) = match open_log(&home, NAME, uid) {
             Ok((file, meta)) => {
                 let len = meta.len();
                 let anchor = read(&file, len.saturating_sub(512), len)?;
-                let history = scan(&file, 0, len, false)?.encode("existing");
-                (Some((file, len, anchor)), history)
+                let history = scan(&file, 0, len, false)?;
+                (Some((file, len, anchor)), Some(history))
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => (None, "absent".into()),
+            Err(e) if e.kind() == ErrorKind::NotFound => (None, None),
             Err(e) => return Err(e),
         };
         Ok((Self { home, log }, history))
     }
 
-    fn finish(self, home: File, uid: u32) -> io::Result<String> {
+    pub(crate) fn finish(self, home: File, uid: u32) -> io::Result<Change> {
         if !same(&self.home, &home)? {
-            return Ok("changed".into());
+            return Ok(Change::Changed);
         }
         let (file, meta) = match open_log(&home, NAME, uid) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Ok(if self.log.is_none() {
-                    "absent"
+                    Change::Absent
                 } else {
-                    "changed"
-                }
-                .into());
+                    Change::Changed
+                });
             }
             result => result?,
         };
         let len = meta.len();
         let Some((old, start, anchor)) = self.log else {
             // A file can also be moved into place with old contents.
-            return Ok(scan(&file, 0, len, false)?.encode("appeared"));
+            return Ok(Change::Appeared(scan(&file, 0, len, false)?));
         };
         if !same(&old, &file)?
             || len < start
             || read(&file, start - anchor.len() as u64, start)? != anchor
         {
-            return Ok("changed".into());
+            return Ok(Change::Changed);
         }
         let split = start != len && start > 0 && !anchor.ends_with(b"\n");
-        Ok(scan(&file, start, len, split)?.encode("appended"))
+        Ok(Change::Appended(scan(&file, start, len, split)?))
     }
 }
 
 // steamosatomupd/client.py uses Python logging on inherited stderr. Normal
 // operation need not emit debug messages; silence is not a successful check.
-fn atom(text: &str) -> u8 {
+pub(crate) fn atom(text: &str) -> u8 {
     let Some((prefix, body)) = text.split_once(": ") else {
         return 0;
     };
@@ -192,7 +192,7 @@ fn atom(text: &str) -> u8 {
 }
 
 // RAUC 1.14 src/install.c structured events and src/bundle.c transfer starts.
-fn rauc(id: Option<&str>, text: &str) -> u8 {
+pub(crate) fn rauc(id: Option<&str>, text: &str) -> u8 {
     // steamos-bootconf this-image probes both paths, even outside an
     // installation. A failed lookup alone says nothing about update outcome.
     for (slot, bit) in [("A", 32), ("B", 64)] {
@@ -224,7 +224,7 @@ fn rauc(id: Option<&str>, text: &str) -> u8 {
 
 fn record(line: &[u8], boot: &str) -> Option<(usize, u8)> {
     let mut json = serde_json::Deserializer::from_slice(line.strip_suffix(b"\n")?);
-    let row = json.deserialize_map(crate::aborts::Row).ok()?;
+    let row = json.deserialize_map(crate::evidence::Row).ok()?;
     json.end().ok()?;
     let get = |key: &str| row.get(key).and_then(Option::as_deref);
     if get("_BOOT_ID")? != boot || get("_UID")? != "0" || row.contains_key("_LINE_BREAK") {
@@ -241,75 +241,20 @@ fn record(line: &[u8], boot: &str) -> Option<(usize, u8)> {
     }
 }
 
-fn journal(data: &[u8], boot: &str) -> String {
+pub(crate) fn feeds(data: &[u8], boot: &str) -> [Feed; 2] {
     let mut feeds = [Feed::default(), Feed::default()];
-    let mut seen = [false; 2];
     let mut partial = false;
     for (i, line) in data.split_inclusive(|&c| c == b'\n').enumerate() {
         partial |= i >= 127;
         if let Some((index, bit)) = record(line, boot) {
-            seen[index] = true;
+            feeds[index].seen = true;
             feeds[index].bits |= bit;
         } else {
             partial = true;
         }
     }
-    let mut report = |i: usize| {
-        feeds[i].partial = partial;
-        feeds[i].encode(if seen[i] { "tail" } else { "empty" })
-    };
-    format!("{} {}", report(0), report(1))
-}
-
-fn system() -> Option<String> {
-    let id = crate::display::read(Path::new("/proc/sys/kernel/random/boot_id"), 64)?;
-    let boot = id.trim().replace('-', "");
-    if boot.len() != 32 || !boot.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+    for feed in &mut feeds {
+        feed.partial = partial;
     }
-    let data = run(
-        &[
-            "/usr/bin/timeout",
-            "-k",
-            "0.2",
-            "1.5",
-            "/usr/bin/journalctl",
-            "--quiet",
-            "--no-pager",
-            "--lines=128",
-            "--output=json",
-            "--output-fields=_UID,_SYSTEMD_UNIT,_TRANSPORT,_LINE_BREAK,MESSAGE_ID,MESSAGE",
-            &format!("_BOOT_ID={boot}"),
-            "_UID=0",
-            "_SYSTEMD_UNIT=atomupd.service",
-            "_SYSTEMD_UNIT=rauc.service",
-        ],
-        256 * 1024,
-    )?;
-    Some(journal(&data, &boot))
-}
-
-pub(super) fn sampler() -> impl FnMut(bool) -> String {
-    let mut baseline = None;
-    move |early| {
-        if early {
-            let capture = File::open("/home").and_then(|h| Baseline::capture(h, 1000));
-            return match capture {
-                Ok((base, history)) => {
-                    baseline = Some(base);
-                    history
-                }
-                Err(_) => {
-                    baseline = None;
-                    "unavailable".into()
-                }
-            };
-        }
-        let client = baseline
-            .take()
-            .and_then(|base| base.finish(File::open("/home").ok()?, 1000).ok())
-            .unwrap_or_else(|| "unavailable".into());
-        let os = system().unwrap_or_else(|| "unavailable unavailable".into());
-        format!("{client} {os}")
-    }
+    feeds
 }

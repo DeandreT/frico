@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
+use super::evidence::{LIMIT, NAME, atom, bootstrap, rauc};
 use super::*;
 use serde_json::json;
+use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::{fs, io::Write, os::unix::fs::symlink};
 
 const OLD: &str = "[2030-01-01 00:00:00] Failed to load manifest\n";
@@ -12,8 +15,11 @@ fn baseline_across_clock_step_rotation_and_incomplete_lines() {
     fs::create_dir(&path).unwrap();
     let home = || File::open(&path).unwrap();
     let uid = home().metadata().unwrap().uid();
-    let capture = || Baseline::capture(home(), uid).unwrap();
-    let finish = |base: Baseline| base.finish(home(), uid).unwrap();
+    let capture = || {
+        let (base, feed) = Baseline::capture(home(), uid).unwrap();
+        (base, history(feed))
+    };
+    let finish = |base: Baseline| change(base.finish(home(), uid).unwrap());
     let (missing, history) = capture();
     assert_eq!(history, "absent");
     let dir = path.join("steamos/.local/share/Steam/logs");

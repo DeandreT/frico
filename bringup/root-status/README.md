@@ -1,5 +1,8 @@
 # Phoenix full-root status and return
 
+For a permanent installation, see the separate [local setup report](report/README.md).
+It runs on demand without this service or a host connection.
+
 This optional service runs in the temporary OS after the [root loader](../full/README.md)
 executes systemd. Use the Frame profile with `usb-gadget.target` masked. The
 loader closes its serial descriptor and moves `/dev` and `/sys`, including the

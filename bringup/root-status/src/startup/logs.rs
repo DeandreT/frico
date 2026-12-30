@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::{node, steamvr};
+pub(crate) use crate::evidence::open_log;
 use std::ffi::CString;
 use std::fs::File;
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 
 const WINDOW: usize = 64 * 1024;
 
@@ -111,40 +111,6 @@ fn scan(data: &[u8], source: &str, events: &mut Vec<u16>) {
             events.push(code);
         }
     }
-}
-
-pub(crate) fn open_log(
-    home: &File,
-    name: &str,
-    uid: u32,
-) -> std::io::Result<(File, std::fs::Metadata)> {
-    let relative = CString::new(format!("steamos/.local/share/Steam/logs/{name}"))?;
-    // SAFETY: open_how consists of integer fields. Leave mode and any padding zero.
-    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags =
-        (libc::O_RDONLY | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            as u64;
-    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_XDEV;
-    // SAFETY: the directory and NUL-terminated name remain live for openat2.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            home.as_raw_fd(),
-            relative.as_ptr(),
-            &how,
-            size_of_val(&how),
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: openat2 returned a new owned descriptor.
-    let file = unsafe { File::from_raw_fd(fd as i32) };
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    Ok((file, meta))
 }
 
 pub(super) fn file(home: &File, name: &str, source: &str, uid: u32) -> Option<String> {

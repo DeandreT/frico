@@ -5,8 +5,15 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+default-run = "frico-root-status"
+
+[[bin]]
+name = "frico-setup-report"
+path = "report/main.rs"
+required-features = ["setup-report"]
 
 [features]
+setup-report = []
 bluetooth-probe = []
 return-diagnostic = []
 display-test = []
