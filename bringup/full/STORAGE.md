@@ -138,6 +138,35 @@ status steam.service` and the latest startup in
 verification, or download failures. Keep logs private. Custom environment
 files or launcher overrides may change the effective options.
 
+### Manual request on a permanent Phoenix boot
+
+For the [guarded permanent profile](PERMANENT-RETURN.md) only, include both
+`--overlay bringup/full/client-update` and
+`--overlay bringup/full/client-update-service`. The latter installs a static
+user unit. Leave it disabled; it has no login, timer or Steam activation.
+Keep the optional volume drop-in separate. Check the merged helper and unit
+paths, including upper-layer whiteouts, masks and user drop-ins.
+
+After an explicit request from the running `steamos` session, start the
+following job once, instead of running the helper directly:
+
+```sh
+systemctl --user start frico-steam-update.service
+```
+
+The Linux session and a running, provisioned `steam.service` are required.
+Steam account sign-in is not. A caller should wait off the UI thread for
+the job result. Concurrent starts join the running job. A later start makes
+a **new** request, even when the client is current. Never retry on a lost
+reply or attach this job to session startup. The separate service lets the
+helper restore its runtime override across a Steam restart. Keep the user
+manager alive through cleanup.
+
+Success reports a restart request only. Check the running build and setup
+separately. On failure inspect the request unit's `Result` and journal
+alongside Steam's own restart history; preserve any conflicting override.
+This service supplies no dashboard button, remote shell or OS updater.
+
 ## What a fresh retail install would change
 
 The full Phoenix configuration includes Qualcomm UFS, its PHY, SCSI disk,

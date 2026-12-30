@@ -9,6 +9,47 @@ import pack
 
 
 class Permanent(unittest.TestCase):
+    def test_manual_update_is_permanent_only(self) -> None:
+        root = Path(__file__).parent
+        service = root / "client-update-service"
+        helper = root / "client-update"
+        marker = pack.PERMANENT_MARKER
+        for layers, binary, selected in (
+            ([service], marker, True),
+            ([service, helper], b"ordinary", False),
+            ([service, helper], pack.TRIAL_MARKER, False),
+        ):
+            with self.assertRaisesRegex(ValueError, "client update service"):
+                pack.permanent_profile(pack.entries(None, layers), binary, selected)
+        archive = pack.entries(None, [helper, service])
+        pack.permanent_profile(archive, marker, True)
+        files = {
+            e.path: e
+            for e in archive
+            if e.path.startswith("private/") and not stat.S_ISDIR(e.mode)
+        }
+        unit = "private/usr/lib/systemd/user/frico-steam-update.service"
+        command = "/usr/local/bin/frico-steam-update"
+        self.assertEqual(set(files), {unit, "private" + command})
+        self.assertEqual(files["private" + command].mode, stat.S_IFREG | 0o755)
+        self.assertEqual(files[unit].mode, stat.S_IFREG | 0o644)
+        self.assertEqual(
+            [
+                line
+                for line in files[unit].data.decode().splitlines()
+                if line and not line.startswith(("#", "Description="))
+            ],
+            [
+                "[Unit]",
+                "[Service]",
+                "Type=oneshot",
+                "Environment=PATH=/usr/bin",
+                f"ExecStart={command}",
+                "NoNewPrivileges=yes",
+                "Restart=no",
+            ],
+        )
+
     def test_selection(self) -> None:
         marker = pack.PERMANENT_MARKER
         archive = []
