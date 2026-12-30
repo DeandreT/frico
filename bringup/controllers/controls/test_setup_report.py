@@ -35,6 +35,21 @@ atomupd: unavailable
 RAUC: installed (partial)
 vrcompositor SIGXCPU: candidates=8 verified=0; limits withheld (partial: capped)
 """
+STATUS = CURRENT.replace(
+    "metadata-request, fetch-failed, installing (partial)", "no usable data (partial)"
+).replace(
+    "no recognized markers",
+    "slot-A-lookup-error, slot-B-lookup-error, boot-state-error (partial)",
+)
+MIXED = """Boot: current
+System journal: limited to visible retained tails
+atomupd: metadata-request, response, fetch-failed, rejected, installing, install-failed (partial)
+RAUC: installing, installed, failed, rejected, bundle-transfer, slot-A-lookup-error, slot-B-lookup-error, boot-state-error (partial)
+vrcompositor SIGXCPU: candidates=8 verified=0; limits withheld (partial: capped)
+Steam bootstrap history (boot unknown): check, manifest-download, package-download, downloaded, installing, updated, manifest-failed, download-failed (partial)
+Current steam.service MainPID STEAM_ENABLE_VOLUME_HANDLER: unset
+Current default sink: unavailable
+"""
 
 
 class SetupReport(unittest.TestCase):
@@ -85,9 +100,13 @@ class SetupReport(unittest.TestCase):
         self.ui.click("CURRENT")
         self.complete()
         self.assertEqual(self.ui.title, "CURRENT BOOT")
-        self.assertIn("ATOMUPD: CHECK, INSTALL, ERROR - PARTIAL", self.ui.lines)
+        self.assertIn("ATOMUPD PROGRESS: CHECK, INSTALL - PARTIAL", self.ui.lines)
+        self.assertIn("ATOMUPD: FETCH FAILED - PARTIAL", self.ui.lines)
         self.click("HISTORY + AUDIO")
-        self.assertIn("CHECK, TRANSFER, INSTALL, ERROR - PARTIAL", self.ui.lines)
+        self.assertIn(
+            "CLIENT PROGRESS: CHECK, TRANSFER, INSTALL - PARTIAL", self.ui.lines
+        )
+        self.assertIn("CLIENT: DOWNLOAD FAILED - PARTIAL", self.ui.lines)
         self.assertIn("CURRENT MIXER: 0.42 MUTED", self.ui.lines)
         self.click("BOOT LOG", "BACK", "PREVIOUS")
         self.complete()
@@ -111,6 +130,64 @@ class SetupReport(unittest.TestCase):
             self.ui.job.result(timeout=3)
             self.assertTrue(self.ui.tick())
             self.assertIn("PAIR LEFT", self.ui.buttons)
+
+    def test_status_and_mixed_pages(self) -> None:
+        status = "RAUC STATUS ERRORS: SLOT A, SLOT B, BOOT STATE - PARTIAL"
+        for sample in (STATUS, MIXED):
+            previous = sample.split("Steam bootstrap")[0].replace(
+                "Boot: current", "Boot: previous retained"
+            )
+            self.script(
+                f"print({{'--current':{sample!r}, '--previous':{previous!r}}}[sys.argv[1]], end='')"
+            )
+            self.click("MAINTENANCE", "SETUP REPORT")
+            for scope in ("CURRENT", "PREVIOUS"):
+                self.click(scope)
+                self.complete()
+                dashboard.frame(self.ui)
+                self.assertIn(status, self.ui.lines)
+                self.assertEqual(len(self.ui.pages), 2 if scope == "CURRENT" else 1)
+                if sample == STATUS:
+                    self.assertNotIn("INSTALL", " ".join(self.ui.lines))
+                else:
+                    self.assertEqual(len(self.ui.lines), 7)
+                    self.assertEqual(
+                        self.ui.lines[1:6],
+                        [
+                            "ATOMUPD PROGRESS: CHECK, INSTALL - PARTIAL",
+                            "ATOMUPD: FETCH FAILED, REJECTED, INSTALL FAILED - PARTIAL",
+                            status,
+                            "RAUC PROGRESS: TRANSFER, INSTALL - PARTIAL",
+                            "RAUC: INSTALL FAILED, REJECTED - PARTIAL",
+                        ],
+                    )
+                    if scope == "CURRENT":
+                        self.click("HISTORY + AUDIO")
+                        self.assertIn(
+                            "CLIENT: MANIFEST FAILED, DOWNLOAD FAILED - PARTIAL",
+                            self.ui.lines,
+                        )
+                        self.click("BOOT LOG")
+                self.click("BACK")
+            self.click("BACK", "BACK")
+
+    def test_fixed_labels_only(self) -> None:
+        for token, label in (
+            ("slot-A-lookup-error", "RAUC STATUS ERRORS: SLOT A"),
+            ("slot-B-lookup-error", "RAUC STATUS ERRORS: SLOT B"),
+            ("boot-state-error", "RAUC STATUS ERRORS: BOOT STATE"),
+            ("failed", "RAUC: INSTALL FAILED"),
+            ("rejected", "RAUC: REJECTED"),
+            ("installed", "RAUC PROGRESS: INSTALL"),
+            ("bundle-transfer", "RAUC PROGRESS: TRANSFER"),
+            ("failed, private", "RAUC: UNAVAILABLE"),
+            ("fetch-failed", "RAUC: UNAVAILABLE"),
+        ):
+            self.assertEqual(report.markers(token, "RAUC"), [label])
+        self.assertEqual(
+            report.markers("appeared during read (partial): manifest-failed", "CLIENT"),
+            ["CLIENT: MANIFEST FAILED - PARTIAL"],
+        )
 
     def test_unavailable(self) -> None:
         with patch.object(os, "geteuid", return_value=0):
@@ -219,7 +296,8 @@ class SetupReport(unittest.TestCase):
         self.assertNotIn("PRIVATE", str(pages).upper())
         self.assertIn("UNAVAILABLE", str(pages))
         self.assertEqual(
-            report.markers("appeared during read (partial): check"), "CHECK - PARTIAL"
+            report.markers("appeared during read (partial): check", "CLIENT"),
+            ["CLIENT PROGRESS: CHECK - PARTIAL"],
         )
         self.assertEqual(
             report.compositor(

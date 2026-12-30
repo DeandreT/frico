@@ -111,14 +111,18 @@ it only while SteamVR makes the PICO Controls tab accessible.
 
 Choose **Maintenance → Setup Report → Current** or **Previous**. The panel
 reads visible journal tails for the current boot or the previous retained
-boot. Missing boots can be skipped. Atomupd and RAUC show SteamOS update
-markers, including errors that may coexist with progress. Compositor
-SIGXCPU candidates may lack verification. These observations cannot
-establish an update outcome or diagnose a crash.
+boot. Missing boots can be skipped. **RAUC Status Errors** lists failed
+slot lookups (A or B) and boot-state errors. A status query alone can
+produce these. **Install Failed** requires a separate failure marker.
+Atomupd also distinguishes fetch failures. Both sources show rejections
+and progress separately. Markers may span retries and cannot establish
+an update outcome or explain setup error (2). Compositor SIGXCPU
+candidates may lack verification.
 
 From **Current**, choose **History + Audio** for undated Steam client
 history, the current default mixer level and mute flag, and Steam's volume
-handler setting. History may span boots. The mixer value is a scalar;
+handler setting. Manifest and download failures appear separately from
+progress. History may span boots. The mixer value is a scalar;
 it cannot establish audibility or whether a key worked.
 
 **Partial** means evidence may be missing. **Unavailable** can mean

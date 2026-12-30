@@ -68,45 +68,69 @@ def read(previous: bool, cancel: Event, stopping: Event) -> bytes | None:
     return None
 
 
-def markers(value: str) -> str:
-    if value == "changed during read (partial)":
-        return "CHANGED DURING READ - PARTIAL"
+GROUPS = {
+    "ATOMUPD": {
+        " PROGRESS": {
+            "CHECK": {"metadata-request", "response"},
+            "INSTALL": {"installing"},
+        },
+        "": {
+            "FETCH FAILED": {"fetch-failed"},
+            "REJECTED": {"rejected"},
+            "INSTALL FAILED": {"install-failed"},
+        },
+    },
+    "RAUC": {
+        " STATUS ERRORS": {
+            "SLOT A": {"slot-A-lookup-error"},
+            "SLOT B": {"slot-B-lookup-error"},
+            "BOOT STATE": {"boot-state-error"},
+        },
+        " PROGRESS": {
+            "TRANSFER": {"bundle-transfer"},
+            "INSTALL": {"installing", "installed"},
+        },
+        "": {"INSTALL FAILED": {"failed"}, "REJECTED": {"rejected"}},
+    },
+    "CLIENT": {
+        " PROGRESS": {
+            "CHECK": {"check"},
+            "TRANSFER": {"manifest-download", "package-download", "downloaded"},
+            "INSTALL": {"installing", "updated"},
+        },
+        "": {
+            "MANIFEST FAILED": {"manifest-failed"},
+            "DOWNLOAD FAILED": {"download-failed"},
+        },
+    },
+}
+
+
+def markers(value: str, source: str) -> list[str]:
+    if source == "CLIENT" and value == "changed during read (partial)":
+        return ["CLIENT: CHANGED DURING READ - PARTIAL"]
     prefix = "appeared during read (partial): "
     suffix = " (partial)"
-    partial = value.startswith(prefix) or value.endswith(suffix)
-    value = value.removeprefix(prefix).removesuffix(suffix)
+    appeared = source == "CLIENT" and value.startswith(prefix)
+    tail = " - PARTIAL" if appeared or value.endswith(suffix) else ""
+    if appeared:
+        value = value.removeprefix(prefix)
+    value = value.removesuffix(suffix)
     summary = {
         "no usable data": "NO DATA",
         "no recognized markers": "NO MARKERS",
-        "absent": "NO LOG",
+        "absent": "NO LOG" if source == "CLIENT" else "UNAVAILABLE",
     }.get(value)
-    if not summary:
-        groups = {
-            "CHECK": {"check", "metadata-request", "response"},
-            "TRANSFER": {
-                "manifest-download",
-                "package-download",
-                "downloaded",
-                "bundle-transfer",
-            },
-            "INSTALL": {"installing", "installed", "updated"},
-            "ERROR": {
-                "manifest-failed",
-                "download-failed",
-                "fetch-failed",
-                "rejected",
-                "install-failed",
-                "failed",
-                "slot-A-lookup-error",
-                "slot-B-lookup-error",
-                "boot-state-error",
-            },
-        }
-        tokens = set(value.split(", "))
-        if tokens.difference(*groups.values()):
-            return "UNAVAILABLE"
-        summary = ", ".join(name for name, group in groups.items() if group & tokens)
-    return summary + (" - PARTIAL" if partial else "")
+    if summary:
+        return [source + ": " + summary + tail]
+    tokens = set(value.split(", "))
+    rows = []
+    for category, groups in GROUPS[source].items():
+        matches = [name for name, group in groups.items() if group & tokens]
+        tokens.difference_update(*groups.values())
+        if matches:
+            rows.append(source + category + ": " + ", ".join(matches) + tail)
+    return [source + ": UNAVAILABLE"] if tokens else rows
 
 
 def compositor(value: str) -> str:
@@ -141,13 +165,13 @@ def summarize(data: bytes, previous: bool) -> list[Page]:
     if field("System journal: ") == "limited to visible retained tails":
         journal = [
             "STEAMOS UPDATE MARKERS - LIMITED LOG TAILS",
-            "ATOMUPD: " + markers(field("atomupd: ")),
-            "RAUC: " + markers(field("RAUC: ")),
+            *markers(field("atomupd: "), "ATOMUPD"),
+            *markers(field("RAUC: "), "RAUC"),
             "COMPOSITOR SIGXCPU: " + compositor(field("vrcompositor SIGXCPU: ")),
         ]
     if previous:
         return [("PREVIOUS RETAINED BOOT", journal)]
-    history = markers(field("Steam bootstrap history (boot unknown): "))
+    history = markers(field("Steam bootstrap history (boot unknown): "), "CLIENT")
     mixer = re.fullmatch(
         r"([0-9]{1,3}\.[0-9]{2}) muted=(true|false)", field("Current default sink: ")
     )
@@ -164,7 +188,7 @@ def summarize(data: bytes, previous: bool) -> list[Page]:
             "STEAM HISTORY AND AUDIO",
             [
                 "STEAM UPDATE MARKERS - BOOT AND DATE UNKNOWN",
-                history,
+                *history,
                 "CURRENT MIXER: " + level,
                 "STEAM VOLUME HANDLER SETTING: " + handler,
             ],

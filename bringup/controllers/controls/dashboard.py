@@ -78,8 +78,10 @@ def frame(panel: Panel | None = None) -> tuple[int, int, bytearray]:
         text(34, 152, "CONTROLS", 4)
     else:
         text(40, 52, panel.title, 6)
+        # Dense report pages keep the same font and clear the buttons at y=420.
+        top, pitch = (150, 38) if len(panel.lines) > 4 else (176, 62)
         for i, line in enumerate(panel.lines):
-            text(40, 176 + i * 62, line, 3)
+            text(40, top + i * pitch, line, 3)
         for label, x, y, width, height in boxes(panel.buttons):
             rect(x, y, width, height, b"\x16\x66\x76\xff")
             text(x + (width - len(label) * 18) // 2, y + 53, label, 3)
