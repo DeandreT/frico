@@ -14,6 +14,26 @@ the adapted scripts, Steam user unit, helper and archive directory list.
 The original selector, client, archive, user drop-ins and SteamVR unit stay
 in place. Do not mix the layer with another Frame revision.
 
+## Offline staging for SteamOS 0.5.11
+
+The default remains 0.3.0. For `vr/aarch64` build `20261201.6121205`,
+use the matching unpacked tree and a fresh output:
+
+```bash
+python3 -IB bringup/steam-repair/check.py --profile 0.5.11 "$FRAME_ROOT"
+python3 -IB bringup/steam-repair/stage.py --profile 0.5.11 --base-root "$FRAME_ROOT" --output "$REPAIR"
+```
+
+The profile checks the whole input set together. The Steam health script,
+`RUNSTEAM.sh`, SteamVR user unit and client archive differ from recovery.
+The login ordering experiment remains specific to 0.3.0.
+
+This checks the repair layer only. It does not select a boot root, enable
+the recovery Steam environment or qualify a live session. Keep the
+[signed parent and private CV selection](../full/CV.md#steamos-0511-offline-selection-only)
+separate. A measured installation needs the selected file's own digest and
+fs-verity measurement. The ordinary packer still rejects 10 GiB roots.
+
 ## Experimental login ordering
 
 Pass `--early-pending` to `stage.py` only for the isolated ordering

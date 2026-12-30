@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Small host controls. Optional inputs: private stock root and board registry."""
 
+import argparse
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from configparser import ConfigParser
@@ -24,8 +25,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repair
 import stage
 
-PICO = Path(sys.argv.pop()) if len(sys.argv) == 3 else None
-BASE = Path(sys.argv.pop()) if len(sys.argv) == 2 else None
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--profile", choices=stage.PROFILES, default=stage.DEFAULT)
+parser.add_argument("base", type=Path, nargs="?")
+parser.add_argument("pico", type=Path, nargs="?")
+args = parser.parse_args()
+PROFILE: str = args.profile
+BASE: Path | None = args.base
+PICO: Path | None = args.pico
+if PROFILE != stage.DEFAULT and BASE is None:
+    parser.error("supply the unpacked Frame root to check the selected profile")
 
 
 def executable(path: Path, body: str = "exit 0") -> Path:
@@ -344,6 +353,48 @@ class Controls(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.stage(self.home / "absent", self.home / "output")
 
+    def test_release_selection(self) -> None:
+        self.assertEqual(stage.DEFAULT, "0.3.0")
+        original = stage.PROFILES["0.3.0"]
+        newer = stage.PROFILES["0.5.11"]
+        self.assertEqual(original.keys(), newer.keys())
+        changed = {name for name in original if original[name] != newer[name]}
+        self.assertEqual(
+            changed,
+            {
+                stage.DECK + "steam-health-check",
+                stage.DECK + "RUNSTEAM.sh",
+                "usr/lib/systemd/user/steamvr.service",
+                stage.ARCHIVE,
+            },
+        )
+        output = self.home / "output"
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            stage.stage(self.home, output, profile="0.5.11", early_pending=True)
+        # Reject the other release and each mixed set before reading the tar.
+        root = self.home / "stock"
+        for name in newer:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+        pin = hashlib.sha256(b"fixture").hexdigest()
+        pins = dict.fromkeys(newer, pin)
+        with (
+            patch.dict(stage.PROFILES, {"0.5.11": pins}),
+            patch("stage.subprocess.check_output") as tar,
+        ):
+            with self.assertRaisesRegex(ValueError, "unrecognized input"):
+                stage.stage(root, output)
+            for name in changed:
+                with (
+                    self.subTest(name=name),
+                    patch.dict(pins, {name: original[name]}),
+                    self.assertRaisesRegex(ValueError, "unrecognized input: " + name),
+                ):
+                    stage.stage(root, output, profile="0.5.11")
+            tar.assert_not_called()
+        self.assertFalse(output.exists())
+
     @unittest.skipUnless(BASE and PICO, "needs private stock root and board registry")
     def test_first_init(self) -> None:
         assert BASE and PICO
@@ -460,14 +511,39 @@ class Controls(unittest.TestCase):
     def test_staging(self) -> None:
         assert BASE
         output = self.home / "overlay"
-        stage.stage(BASE, output)
+        stage.stage(BASE, output, profile=PROFILE)
         units = Path(stage.UNIT).parent
         name = "frico-steam-pending.service"
         self.assertFalse((output / units / name).exists())
         login = "frico-steam-login.service"
         self.assertFalse((output / units / login).exists())
+        if PROFILE == stage.DEFAULT:
+            self.check_ordered(BASE, output)
+        with self.assertRaises(ValueError):
+            stage.stage(BASE, output, profile=PROFILE)
+        for script in (
+            stage.DECK + "steam-health-check",
+            stage.DECK + "steamvr-health-check",
+            stage.DECK + "steamvr_first_init.sh",
+            stage.DESKTOP,
+        ):
+            subprocess.run(["bash", "-n", output / script], check=True)
+        unit = (output / stage.UNIT).read_text()
+        self.assertEqual(unit.count(stage.HELPER), 2)
+        self.assertIn("TimeoutStopSec=20", unit)
+        self.assertIn(stage.HELPER + " desktop ", (output / stage.DESKTOP).read_text())
+        self.assertEqual(
+            len((output / (stage.HELPER[1:] + ".dirs")).read_text().splitlines()),
+            {"0.3.0": 820, "0.5.11": 819}[PROFILE],
+        )
+        self.check_triggers(output / stage.DECK)
+
+    def check_ordered(self, base: Path, output: Path) -> None:
         ordered = self.home / "ordered"
-        stage.stage(BASE, ordered, early_pending=True)
+        units = Path(stage.UNIT).parent
+        name = "frico-steam-pending.service"
+        login = "frico-steam-login.service"
+        stage.stage(base, ordered, early_pending=True)
         self.assertEqual(
             (ordered / units / login).read_bytes(),
             Path(stage.__file__).with_name(login).read_bytes(),
@@ -482,23 +558,6 @@ class Controls(unittest.TestCase):
                 other = ordered / item.relative_to(output)
                 self.assertEqual(item.read_bytes(), other.read_bytes())
                 self.assertEqual(item.stat().st_mode, other.stat().st_mode)
-        with self.assertRaises(ValueError):
-            stage.stage(BASE, output)
-        for name in (
-            stage.DECK + "steam-health-check",
-            stage.DECK + "steamvr-health-check",
-            stage.DECK + "steamvr_first_init.sh",
-            stage.DESKTOP,
-        ):
-            subprocess.run(["bash", "-n", output / name], check=True)
-        unit = (output / stage.UNIT).read_text()
-        self.assertEqual(unit.count(stage.HELPER), 2)
-        self.assertIn("TimeoutStopSec=20", unit)
-        self.assertIn(stage.HELPER + " desktop ", (output / stage.DESKTOP).read_text())
-        self.assertEqual(
-            len((output / (stage.HELPER[1:] + ".dirs")).read_text().splitlines()), 820
-        )
-        self.check_triggers(output / stage.DECK)
 
     def check_triggers(self, deck: Path) -> None:
         # Run private shell policy with disposable paths and inert actions.
@@ -545,4 +604,4 @@ class Controls(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(argv=[sys.argv[0]])

@@ -77,8 +77,9 @@ retained paths. The selected copy is a **private derivative**. The vendor
 signature applies only to the original. Record the derivative's own SHA-256
 and calculate any storage measurement from that exact copy.
 
-This option affects only `cv_root.py`. The packer still requests the default
-profile, and the 10 GiB volume exceeds the loader's 6 GiB limit.
+Select the matching [offline repair layer](../steam-repair/README.md#offline-staging-for-steamos-0511)
+separately. The packer still requests the default CV profile, and the
+10 GiB volume exceeds the ordinary loader's 6 GiB limit.
 
 ## Pack and seal (0.3.0)
 

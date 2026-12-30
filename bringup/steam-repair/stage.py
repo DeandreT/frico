@@ -31,6 +31,20 @@ PINS = {
     DESKTOP: "21415854a0486142e1d8e997ad164694e1b3490beb48c042859968fddab7a3bf",
     ARCHIVE: "c81b576cf6fef747099363a68644fe048b044da465f4ded3ecabd913fc79f148",
 }
+DEFAULT = "0.3.0"
+# One complete input set per release. Never accept individual alternatives.
+PROFILES = {
+    DEFAULT: PINS,
+    "0.5.11": {
+        **PINS,
+        DECK
+        + "steam-health-check": "e5f752a99b4ecf418d43b6b5034e95db7e23964b8974e778b1e45c6a2f2f1135",
+        DECK
+        + "RUNSTEAM.sh": "bfa88563b2eab917ba915b3d2434fdd428631b665e68f4d0bb83a179c6a71569",
+        "usr/lib/systemd/user/steamvr.service": "27ae443535018cf37923f116247e3531f3fbead7a9090aa8083626ddcd24f3f0",
+        ARCHIVE: "835e745be9524f2a21140984ae6c20e5b49d1b0ac34acf3d3544a67e13713df2",
+    },
+}
 
 
 def adapt(path: str, text: str) -> str:
@@ -70,7 +84,11 @@ def adapt(path: str, text: str) -> str:
     raise ValueError(path)
 
 
-def stage(root: Path, output: Path, *, early_pending: bool = False) -> None:
+def stage(
+    root: Path, output: Path, *, early_pending: bool = False, profile: str = DEFAULT
+) -> None:
+    if profile not in PROFILES or (early_pending and profile != DEFAULT):
+        raise ValueError("unsupported Steam repair profile or login experiment")
     if (
         output.exists()
         or output.is_symlink()
@@ -79,7 +97,7 @@ def stage(root: Path, output: Path, *, early_pending: bool = False) -> None:
         raise ValueError("use a fresh output outside the stock root")
     if (root / "usr/local/steam/steam.sh").exists():
         raise ValueError("expected unpacked Frame")
-    for name, expected in PINS.items():
+    for name, expected in PROFILES[profile].items():
         source = root / name
         if source.resolve() != root.resolve() / name or not source.is_file():
             raise ValueError(f"unexpected input: {name}")
@@ -128,6 +146,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=PROFILES, default=DEFAULT)
     parser.add_argument("--early-pending", action="store_true")
     args = parser.parse_args()
-    stage(args.base_root, args.output, early_pending=args.early_pending)
+    stage(
+        args.base_root,
+        args.output,
+        early_pending=args.early_pending,
+        profile=args.profile,
+    )
