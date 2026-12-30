@@ -2,13 +2,14 @@
 """Generated-only Linux OverlayFS migration and rollback exercise."""
 
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 import hashlib
 import os
 from pathlib import Path
 import resource
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +24,7 @@ USER = Path("home/steamos")
 STEAM = USER / ".local/share/Steam/marker"
 PAIR = USER / ".local/share/pico4/paired-controllers"
 LINK = USER / ".steam/root"
+FIFO = USER / ".steam/steam.pipe"
 SDK_LINKS = {"sdkarm64": "linuxarm64", "binarm64": "steamrtarm64"}
 UNIT = Path("etc/systemd/system/home.mount")
 
@@ -92,6 +94,10 @@ def exercise(exe: Path, base: Path) -> None:
         write(root / PAIR, b"controllers", 1000)
         (root / LINK).parent.mkdir()
         (root / LINK).symlink_to("../.local/share/Steam")
+        # No reader or writer: a blocking pipe open would hit run's timeout.
+        os.mkfifo(root / FIFO, 0o600)
+        (root / FIFO).chmod(0o640)
+        os.utime(root / FIFO, ns=(1234567890, 2345678901))
         for name, target in SDK_LINKS.items():
             write(root / STEAM.parent / target / "marker", b"original", 1000)
             (root / LINK.parent / name).symlink_to(Path("/") / STEAM.parent / target)
@@ -154,6 +160,10 @@ def exercise(exe: Path, base: Path) -> None:
     os.chown(wifi, 1000, 1000)
     refused()
     os.chown(wifi, 0, 0)
+    pipe_profile = wifi.with_name("pipe.nmconnection")
+    os.mkfifo(pipe_profile, 0o600)
+    refused()
+    pipe_profile.unlink()
     network = wifi.parent.parent
     network.rename(volume / "saved")
     network.symlink_to(volume / "saved")
@@ -167,7 +177,11 @@ def exercise(exe: Path, base: Path) -> None:
     bad.hardlink_to(old)
     refused()
     bad.unlink()
-    os.mkfifo(bad)
+    bad.hardlink_to(volume / FIFO)
+    refused()
+    bad.unlink()
+    with chdir(bad.parent), socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(bad.name)
     refused()
     bad.unlink()
     fresh.mkdir()
@@ -205,7 +219,7 @@ def exercise(exe: Path, base: Path) -> None:
     assert (volume / "work/unused").read_bytes() == b"old work"
     assert run().returncode == 1 and not partial.exists()
     assert originals() == before
-    for path in [HOME, STEAM, PAIR, LINK, USER, "upper" / PROFILE, "upper" / VAR]:
+    for path in [HOME, STEAM, PAIR, LINK, FIFO, USER, "upper" / PROFILE, "upper" / VAR]:
         a, b = (volume / path).lstat(), (fresh / path).lstat()
         assert a.st_ino != b.st_ino
         assert (a.st_mode, a.st_uid, a.st_gid, a.st_mtime_ns) == (
@@ -214,6 +228,9 @@ def exercise(exe: Path, base: Path) -> None:
             b.st_gid,
             b.st_mtime_ns,
         )
+    pipe = (fresh / FIFO).lstat()
+    assert (fresh / FIFO).is_fifo() and pipe.st_nlink == 1
+    assert pipe.st_atime_ns == (volume / FIFO).lstat().st_atime_ns
     assert (fresh / LINK).readlink() == Path("../.local/share/Steam")
     for name, target in SDK_LINKS.items():
         link = fresh / LINK.parent / name
@@ -229,12 +246,15 @@ def exercise(exe: Path, base: Path) -> None:
         assert (root / VAR).read_bytes() == b"var:generated"
         assert (root / LINK / "marker").read_bytes() == b"client"
         assert (root / PAIR).read_bytes() == b"controllers"
+        assert (root / FIFO).is_fifo()
+        (root / FIFO).unlink()
         for name in SDK_LINKS:
             (root / LINK.parent / name / "marker").write_bytes(b"updated")
         for path in (PROFILE, HOME, VAR, PAIR, LINK / "marker"):
             (root / path).write_bytes(b"changed")
     assert originals() == before
     with boot(base, volume, "old") as root:
+        assert (root / FIFO).is_fifo() and (root / FIFO).lstat().st_nlink == 1
         assert (root / HOME).read_bytes() == b"home:generated"
         assert (root / VAR).read_bytes() == b"var:generated"
         assert (root / STEAM).read_bytes() == b"client"

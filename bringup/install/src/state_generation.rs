@@ -4,7 +4,9 @@ use std::ffi::CString;
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{
+    DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink,
+};
 use std::path::{Component, Path, PathBuf};
 
 pub struct Measurement(pub [u8; 32]);
@@ -136,6 +138,14 @@ fn copy(src: &Path, dst: &Path, dev: u64, depth: usize) -> io::Result<()> {
     } else if m.is_symlink() {
         require(depth > 0)?;
         symlink(home_link(fs::read_link(src)?, depth - 1)?, dst)?;
+        None
+    } else if m.file_type().is_fifo() {
+        // Only home is recursive. Recreate the node without opening either
+        // pipe; the enclosing directory sync covers the new entry.
+        require(depth > 0 && m.nlink() == 1)?;
+        let name = cpath(dst)?;
+        // SAFETY: name is a live, NUL-terminated destination path.
+        check(unsafe { libc::mkfifo(name.as_ptr(), 0o600) })?;
         None
     } else {
         require(m.is_file() && m.nlink() == 1)?;

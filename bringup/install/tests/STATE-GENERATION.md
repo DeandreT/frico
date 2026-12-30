@@ -27,6 +27,9 @@ verification belong to the caller.
   `/home/steamos/…` targets such as Steam's `sdkarm64` and `binarm64` links
   become relative to the copied home without looking up their targets.
   Other absolute paths and `..` after a normal component are refused.
+- Single-link named pipes in `home/` get independent FIFO inodes and the
+  same metadata handling. Migration never opens either pipe. Queued data
+  and live endpoints cannot transfer. Settings still require regular files.
 - `upper/` starts fresh. Only root:root mode `0600` regular
   `etc/NetworkManager/system-connections/*.nmconnection` files and the
   optional root:root non-executable `var/lib/frico-recovery` witness transfer.
@@ -36,7 +39,7 @@ verification belong to the caller.
   blocks migration before staging. These installed-trial records belong to
   the original guarded specification. Leave them for the original trial
   to resolve. They are separate from the two `frico-recovery` witnesses.
-- The fixture refuses multiply linked regular files, special files, set-ID
+- The fixture refuses multiply linked files or FIFOs, sockets, devices, set-ID
   entries, ACLs, OverlayFS attributes and other unsupported xattrs on copied
   entries. The home depth limit is 128. It does not preserve inode flags,
   birth times or sparse allocation. Budget for a full independent copy.
