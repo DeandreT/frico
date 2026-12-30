@@ -19,6 +19,16 @@ pub struct Frame<'a> {
     pub expected: Expected,
 }
 
+/// Fields observable on the target. The remaining pins and delivery mode
+/// are authenticated by the caller, never inferred from installed bytes.
+#[allow(dead_code)] // Stream-only fixtures discard the storage view.
+pub(crate) struct Installed<'a> {
+    pub references: [Hash; 4],
+    pub capacity: u64,
+    pub links: [u8; 6],
+    pub spec: state_spec::StateSpec<'a>,
+}
+
 impl<'a> Frame<'a> {
     // The receiver supplies its trusted context and expected file locally.
     // No part of the plan is read from the session stream.
@@ -28,6 +38,15 @@ impl<'a> Frame<'a> {
         geometry: Hash,
         binding: &[u8],
     ) -> io::Result<Self> {
+        Self::parse_with_context(raw, expected, geometry, binding).map(|(frame, _)| frame)
+    }
+
+    pub(crate) fn parse_with_context(
+        raw: &'a [u8],
+        expected: Expected,
+        geometry: Hash,
+        binding: &[u8],
+    ) -> io::Result<(Self, Installed<'a>)> {
         require(
             raw.len() >= HEADER && &raw[..9] == b"FRICOF01F" && raw[17..49] == geometry,
             "Frame operation",
@@ -49,7 +68,8 @@ impl<'a> Frame<'a> {
                 && &raw[end + 64..] == binding,
             "Frame binding",
         )?;
-        let spec = state_spec::parse(&binding[CONTEXT..])?;
+        // Borrow from the plan only after comparing the complete local binding.
+        let spec = state_spec::parse(&raw[end + 64 + CONTEXT..])?;
         let capacity = u64::from_le_bytes(binding[PINS..PINS + 8].try_into().unwrap());
         let luns = &binding[PINS + 8..CONTEXT - 1];
         require(
@@ -64,10 +84,22 @@ impl<'a> Frame<'a> {
                         .collect::<String>(),
             "guarded Frame context",
         )?;
-        Ok(Self {
-            chunks: raw[HEADER..end].as_chunks::<32>().0,
-            expected,
-        })
+        Ok((
+            Self {
+                chunks: raw[HEADER..end].as_chunks::<32>().0,
+                expected,
+            },
+            Installed {
+                references: binding[3 * 32..PINS]
+                    .as_chunks::<32>()
+                    .0
+                    .try_into()
+                    .unwrap(),
+                capacity,
+                links: luns.try_into().unwrap(),
+                spec,
+            },
+        ))
     }
 
     pub fn reader<'b>(&'b self, wire: &'b mut dyn Read) -> Verified<'b> {

@@ -120,6 +120,16 @@ impl Plan {
         let Some(expected) = self.context else {
             return Ok(());
         };
+        Self::check_references(rows, disk, expected)
+    }
+
+    /// Complete installed extents in ROLES order. Caller selects and
+    /// exclusively opens the unique boot partition before entering.
+    pub(crate) fn check_references(
+        rows: &[Partition],
+        disk: &File,
+        expected: [Hash; 4],
+    ) -> io::Result<()> {
         let mut buf = vec![0; BLOCK];
         for (role, digest) in ROLES.into_iter().zip(expected) {
             let p = rows
