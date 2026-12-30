@@ -236,6 +236,14 @@ fn record(line: &[u8], boot: &str) -> Option<(usize, u8)> {
     }
     match (get("_SYSTEMD_UNIT")?, get("_TRANSPORT")?) {
         ("atomupd.service", "stdout") => Some((0, atom(text))),
+        // Status alone can fail slot discovery before any install request.
+        ("rauc.service", "stdout")
+            if !row.contains_key("MESSAGE_ID")
+                && text
+                    == "Failed to determine slot states: Did not find booted slot (matching '')" =>
+        {
+            Some((1, 128))
+        }
         ("rauc.service", "journal" | "stdout") => Some((1, rauc(get("MESSAGE_ID"), text))),
         _ => None,
     }

@@ -23,6 +23,10 @@ def exercise(fd: int, arm: Callable[[str], None], token: str, request: bytes) ->
 
 
 class UpdateTests(unittest.TestCase):
+    def test_status_only(self) -> None:
+        result = client.observations.updater("changed empty/0/00000000 tail/0/10000000")
+        self.assertEqual(result["rauc"]["markers"], ["boot-state-error"])
+
     def test_mixed(self) -> None:
         observation = client.observations
         self.assertEqual(observation.update_base("absent")["markers"], [])
