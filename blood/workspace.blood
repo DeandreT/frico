@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.27"
-    members: ["frico/present", "parity"]
+    members: ["frico/present", "parity", "frico/seat", "seatcheck"]
 }

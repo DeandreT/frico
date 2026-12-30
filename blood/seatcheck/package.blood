@@ -1,0 +1,7 @@
+Package {
+    name: "seatcheck"
+    src: "."
+    entry: "seatcheck.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "frico.seat" }]
+}
