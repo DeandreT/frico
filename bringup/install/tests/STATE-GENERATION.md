@@ -24,12 +24,18 @@ verification belong to the caller.
   ownership, permission bits, access and modification times and supported
   `user.*` attributes. Relative symlinks retain their exact text without
   dereferencing. Leading `..` components must stay within home. Absolute
-  targets and `..` after a normal component are refused.
+  `/home/steamos/…` targets such as Steam's `sdkarm64` and `binarm64` links
+  become relative to the copied home without looking up their targets.
+  Other absolute paths and `..` after a normal component are refused.
 - `upper/` starts fresh. Only root:root mode `0600` regular
   `etc/NetworkManager/system-connections/*.nmconnection` files and the
   optional root:root non-executable `var/lib/frico-recovery` witness transfer.
   The old units, masks, executables, whiteouts and service databases stay
   behind. `work/` starts empty.
+- A `.frico-trial-persistence-v1` entry in either `home` or `upper/var`
+  blocks migration before staging. These installed-trial records belong to
+  the original guarded specification. Leave them for the original trial
+  to resolve. They are separate from the two `frico-recovery` witnesses.
 - The fixture refuses multiply linked regular files, special files, set-ID
   entries, ACLs, OverlayFS attributes and other unsupported xattrs on copied
   entries. The home depth limit is 128. It does not preserve inode flags,

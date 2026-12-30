@@ -23,6 +23,7 @@ USER = Path("home/steamos")
 STEAM = USER / ".local/share/Steam/marker"
 PAIR = USER / ".local/share/pico4/paired-controllers"
 LINK = USER / ".steam/root"
+SDK_LINKS = {"sdkarm64": "linuxarm64", "binarm64": "steamrtarm64"}
 UNIT = Path("etc/systemd/system/home.mount")
 
 
@@ -91,6 +92,9 @@ def exercise(exe: Path, base: Path) -> None:
         write(root / PAIR, b"controllers", 1000)
         (root / LINK).parent.mkdir()
         (root / LINK).symlink_to("../.local/share/Steam")
+        for name, target in SDK_LINKS.items():
+            write(root / STEAM.parent / target / "marker", b"original", 1000)
+            (root / LINK.parent / name).symlink_to(Path("/") / STEAM.parent / target)
         for entry in [root / USER, *(root / USER).rglob("*")]:
             os.lchown(entry, 1000, 1000)
         os.setxattr(root / STEAM, "user.fixture", b"generated")
@@ -124,6 +128,25 @@ def exercise(exe: Path, base: Path) -> None:
     payload.rename(frame)
     refused(spec.replace(digest.encode(), digest.upper().encode()))
     refused(StateSpec("a" * 32, digest).encode())
+    # Installed-trial records bind the original guarded spec. Neither half
+    # may be moved, consumed or silently discarded by the migration.
+    marker = ".frico-trial-persistence-v1"
+    home_trial = volume / "home" / marker
+    var_trial = volume / "upper/var" / marker
+    prior = StateSpec("a" * 32, verity_digest(old), 32 << 20).encode()
+    evidence = f"FRICO_TRIAL_V1 {'b' * 32} {hashlib.sha256(prior).hexdigest()} {'c' * 32}\n".encode()
+    for markers in [(home_trial,), (var_trial,), (home_trial, var_trial)]:
+        for path in markers:
+            write(path, evidence, 1000 if path == home_trial else 0)
+        saved = [path.lstat() for path in markers]
+        refused()
+        for path, info in zip(markers, saved, strict=True):
+            assert path.lstat() == info and path.read_bytes() == evidence
+            path.unlink()
+    var_trial.symlink_to("missing")
+    refused()
+    assert var_trial.is_symlink()
+    var_trial.unlink()
     wifi = volume / "upper" / PROFILE
     wifi.chmod(0o644)
     refused()
@@ -192,6 +215,10 @@ def exercise(exe: Path, base: Path) -> None:
             b.st_mtime_ns,
         )
     assert (fresh / LINK).readlink() == Path("../.local/share/Steam")
+    for name, target in SDK_LINKS.items():
+        link = fresh / LINK.parent / name
+        assert link.readlink() == Path("../../steamos/.local/share/Steam") / target
+        assert (link / "marker").samefile(fresh / STEAM.parent / target / "marker")
     assert os.getxattr(fresh / STEAM, "user.fixture") == b"generated"
     with boot(base, fresh, "new") as root:
         for path in (UNIT, Path("usr/bin/helper"), Path("etc/removed")):
@@ -202,6 +229,8 @@ def exercise(exe: Path, base: Path) -> None:
         assert (root / VAR).read_bytes() == b"var:generated"
         assert (root / LINK / "marker").read_bytes() == b"client"
         assert (root / PAIR).read_bytes() == b"controllers"
+        for name in SDK_LINKS:
+            (root / LINK.parent / name / "marker").write_bytes(b"updated")
         for path in (PROFILE, HOME, VAR, PAIR, LINK / "marker"):
             (root / path).write_bytes(b"changed")
     assert originals() == before
@@ -209,6 +238,11 @@ def exercise(exe: Path, base: Path) -> None:
         assert (root / HOME).read_bytes() == b"home:generated"
         assert (root / VAR).read_bytes() == b"var:generated"
         assert (root / STEAM).read_bytes() == b"client"
+        for name, target in SDK_LINKS.items():
+            assert (root / LINK.parent / name).readlink() == Path(
+                "/"
+            ) / STEAM.parent / target
+            assert (root / STEAM.parent / target / "marker").read_bytes() == b"original"
         assert (root / PAIR).read_bytes() == b"controllers"
         assert (root / PROFILE).read_bytes() == b"[connection]\nid=example\n"
         assert (root / UNIT).read_bytes() == b"old"

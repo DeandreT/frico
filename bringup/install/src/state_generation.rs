@@ -5,12 +5,13 @@ use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 pub struct Measurement(pub [u8; 32]);
 
 const WIFI: &str = "etc/NetworkManager/system-connections";
 const WITNESS: &str = "var/lib/frico-recovery";
+const TRIAL: &str = ".frico-trial-persistence-v1";
 
 fn require(ok: bool) -> io::Result<()> {
     if ok {
@@ -110,19 +111,32 @@ fn confined(target: &Path, depth: usize) -> bool {
     parents <= depth
 }
 
+// The Steam SDK links name the running system's /home. Rebase lexically
+// so even an offline reader stays in this generation, never the host home.
+fn home_link(target: PathBuf, parents: usize) -> io::Result<PathBuf> {
+    let target = if target.starts_with("/home/steamos") {
+        Path::new(&"../".repeat(parents)).join(target.strip_prefix("/home").unwrap())
+    } else {
+        target
+    };
+    require(confined(&target, parents))?;
+    Ok(target)
+}
+
 fn copy(src: &Path, dst: &Path, dev: u64, depth: usize) -> io::Result<()> {
     let m = src.symlink_metadata()?;
     require(m.dev() == dev && m.mode() & 0o6000 == 0 && depth <= 128)?;
-    if m.is_dir() {
+    let sync = if m.is_dir() {
         fs::DirBuilder::new().mode(0o700).create(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
             copy(&entry.path(), &dst.join(entry.file_name()), dev, depth + 1)?;
         }
+        Some(File::open(dst)?)
     } else if m.is_symlink() {
-        let target = fs::read_link(src)?;
-        require(depth > 0 && confined(&target, depth - 1))?;
-        symlink(target, dst)?;
+        require(depth > 0)?;
+        symlink(home_link(fs::read_link(src)?, depth - 1)?, dst)?;
+        None
     } else {
         require(m.is_file() && m.nlink() == 1)?;
         let mut input = File::options()
@@ -135,10 +149,12 @@ fn copy(src: &Path, dst: &Path, dev: u64, depth: usize) -> io::Result<()> {
             .mode(0o600)
             .open(dst)?;
         require(io::copy(&mut input, &mut output)? == m.len())?;
-    }
+        // A reopened descriptor can miss writeback errors from this copy.
+        Some(output)
+    };
     metadata(src, dst, &m)?;
-    if !m.is_symlink() {
-        File::open(dst)?.sync_all()?;
+    if let Some(file) = sync {
+        file.sync_all()?;
     }
     Ok(())
 }
@@ -211,6 +227,17 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
     let home = volume.join("home");
     let upper = volume.join("upper");
     require(directory(&home, dev)? && directory(&upper, dev)?)?;
+    // Either half of an installed trial still belongs to the original spec.
+    // Do not follow even a dangling marker or a substituted var directory.
+    let var = upper.join("var");
+    directory(&var, dev)?;
+    for path in [home.join(TRIAL), var.join(TRIAL)] {
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(io::Error::other("unresolved installed trial")),
+        }
+    }
     let stage = volume.join(format!(".state-{id}.partial"));
     let final_name = volume.join(format!("state-{id}"));
     let from = cpath(&stage)?;
@@ -255,6 +282,22 @@ mod tests {
         assert!(confined(Path::new("missing"), 0));
         for target in ["../../../upper", "/ram/home", "alias/../outside"] {
             assert!(!confined(Path::new(target), 2));
+        }
+    }
+
+    #[test]
+    fn steam_links_are_lexical_and_confined() {
+        assert_eq!(
+            home_link("/home/steamos/.local/share/Steam/linuxarm64".into(), 2).unwrap(),
+            Path::new("../../steamos/.local/share/Steam/linuxarm64")
+        );
+        for target in [
+            "/home/steamos-old/file",
+            "/home/steamos/../upper",
+            "/home/steamos/alias/../../work",
+            "/ram/home/steamos",
+        ] {
+            assert!(home_link(target.into(), 2).is_err());
         }
     }
 }
