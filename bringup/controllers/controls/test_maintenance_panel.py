@@ -209,6 +209,7 @@ class Packaging(unittest.TestCase):
                 "maintenance.py",
                 "maintenance_panel.py",
                 "steam_update.py",
+                "setup_report.py",
                 "panel.py",
             ):
                 self.assertEqual((dest / name).read_bytes(), (here / name).read_bytes())

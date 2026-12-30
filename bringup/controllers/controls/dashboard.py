@@ -46,10 +46,11 @@ FONT = dict(
 def boxes(buttons: tuple[str, ...]) -> Iterator[tuple[str, int, int, int, int]]:
     for i, label in enumerate(buttons):
         x = 32 + i * 264
-        if label == "YES, RESTART":
+        if label in ("YES, RESTART", "SETUP REPORT"):
             # Keep confirmation clear of every preceding target, including Cancel.
             x = 32 + 3 * 264
-        width = max(248, len(label) * 18 + 32) if i == len(buttons) - 1 else 248
+        wide = i == len(buttons) - 1 or label == "RESTART TO FASTBOOT"
+        width = max(248, len(label) * 18 + 32) if wide else 248
         yield label, x, 420, width, 128
 
 

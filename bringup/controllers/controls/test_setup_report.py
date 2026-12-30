@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: MIT
+"""Generated command and dashboard fixtures. No session or journal access."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import os
+from pathlib import Path
+from subprocess import Popen
+import sys
+import tempfile
+from threading import Event
+import unittest
+from unittest.mock import patch
+
+import dashboard
+import maintenance
+from maintenance_panel import MaintenancePanel
+import panel
+import setup_report as report
+import steam_update
+
+CURRENT = """Boot: current
+System journal: limited to visible retained tails
+atomupd: metadata-request, fetch-failed, installing (partial)
+RAUC: no recognized markers
+vrcompositor SIGXCPU: no data
+Steam bootstrap history (boot unknown): check, downloaded, updated, download-failed (partial)
+Current steam.service MainPID STEAM_ENABLE_VOLUME_HANDLER: 1
+Current default sink: 0.42 muted=true
+"""
+PREVIOUS = """Boot: previous retained
+System journal: limited to visible retained tails
+atomupd: unavailable
+RAUC: installed (partial)
+vrcompositor SIGXCPU: candidates=8 verified=0; limits withheld (partial: capped)
+"""
+
+
+class SetupReport(unittest.TestCase):
+    def setUp(self) -> None:
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.tool = root / "generated"
+        stack.enter_context(patch.object(report, "COMMAND", self.tool))
+        for name in ("getuid", "geteuid"):
+            stack.enter_context(patch.object(os, name, return_value=1000))
+        self.fastboot = stack.enter_context(
+            patch.object(maintenance, "request_bootloader")
+        )
+        self.steam = stack.enter_context(patch.object(steam_update, "request"))
+        stack.enter_context(patch.object(steam_update, "available", return_value=True))
+        self.ui = MaintenancePanel(stack.enter_context(ThreadPoolExecutor(1)))
+        self.addCleanup(self.ui.stopping.set)
+        self.script(
+            f"print({{'--current':{CURRENT!r}, '--previous':{PREVIOUS!r}}}[sys.argv[1]], end='')"
+        )
+
+    def script(self, body: str) -> None:
+        self.tool.write_text(
+            f"#!{sys.executable} -I\nimport sys, time\nassert len(sys.argv)==2\n{body}\n"
+        )
+        self.tool.chmod(0o700)
+
+    def click(self, *labels: str) -> None:
+        for label in labels:
+            self.assertIn(label, self.ui.buttons)
+            self.ui.click(label)
+            dashboard.frame(self.ui)
+
+    def complete(self) -> None:
+        assert self.ui.reading
+        self.ui.reading.result(timeout=3)
+        self.assertTrue(self.ui.tick())
+        self.assertIsNone(self.ui.reading)
+        dashboard.frame(self.ui)
+
+    def test_navigation(self) -> None:
+        self.click("MAINTENANCE")
+        boxes = list(dashboard.boxes(self.ui.buttons))
+        self.assertEqual(boxes[:2], list(dashboard.boxes(self.ui.buttons[:2])))
+        self.assertLess(boxes[1][1] + boxes[1][3], boxes[2][1])
+        self.click("SETUP REPORT", "CURRENT")
+        self.ui.click("CURRENT")
+        self.complete()
+        self.assertEqual(self.ui.title, "CURRENT BOOT")
+        self.assertIn("ATOMUPD: CHECK, INSTALL, ERROR - PARTIAL", self.ui.lines)
+        self.click("HISTORY + AUDIO")
+        self.assertIn("CHECK, TRANSFER, INSTALL, ERROR - PARTIAL", self.ui.lines)
+        self.assertIn("CURRENT MIXER: 0.42 MUTED", self.ui.lines)
+        self.click("BOOT LOG", "BACK", "PREVIOUS")
+        self.complete()
+        self.assertEqual(self.ui.title, "PREVIOUS RETAINED BOOT")
+        self.assertIn("COMPOSITOR SIGXCPU: CANDIDATES ONLY - PARTIAL", self.ui.lines)
+        self.assertEqual(self.ui.buttons, ("BACK",))
+        for label in (
+            "STEAM UPDATE",
+            "RESTART STEAM",
+            "RESTART TO FASTBOOT",
+            "YES, RESTART",
+        ):
+            self.ui.click(label)
+        self.click("BACK", "BACK", "BACK")
+        self.assertEqual(self.ui.title, "PICO CONTROLS")
+        self.fastboot.assert_not_called()
+        self.steam.assert_not_called()
+        with patch.object(panel, "hands", return_value=("unknown", "away")):
+            self.click("CONTROLLERS")
+            assert self.ui.job
+            self.ui.job.result(timeout=3)
+            self.assertTrue(self.ui.tick())
+            self.assertIn("PAIR LEFT", self.ui.buttons)
+
+    def test_unavailable(self) -> None:
+        with patch.object(os, "geteuid", return_value=0):
+            self.assertFalse(report.available())
+        self.click("MAINTENANCE", "SETUP REPORT")
+        self.tool.unlink()
+        self.click("CURRENT")
+        self.complete()
+        self.assertEqual(self.ui.title, "REPORT UNAVAILABLE")
+        self.ui.hide()
+        self.assertFalse(self.ui.pages)
+        self.click("MAINTENANCE")
+        self.assertNotIn("SETUP REPORT", self.ui.buttons)
+
+    def test_failures(self) -> None:
+        for body in (
+            f"print({CURRENT!r});sys.exit(1)",
+            f"print({CURRENT!r}+'x'*4096)",
+            "sys.stdout.buffer.write(b'\\xff')",
+            "time.sleep(60)",
+        ):
+            self.script(body)
+            with patch.object(report, "TIMEOUT", 0.3):
+                self.assertEqual(report.report(False, Event(), Event()), [])
+
+    def test_cancel_hide_stop(self) -> None:
+        started = Event()
+        children: list[Popen[bytes]] = []
+
+        def start(
+            args: list[str],
+            *,
+            stdin: int,
+            stdout: int,
+            stderr: int,
+            start_new_session: bool,
+        ) -> Popen[bytes]:
+            child = Popen(
+                args,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                start_new_session=start_new_session,
+            )
+            children.append(child)
+            started.set()
+            return child
+
+        for action in ("cancel", "hide", "stop"):
+            self.script("time.sleep(60)")
+            started.clear()
+            children.clear()
+            with patch.object(report.subprocess, "Popen", side_effect=start):
+                self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
+                self.assertTrue(started.wait(2))
+                self.assertFalse(self.ui.tick())
+                if action == "hide":
+                    self.ui.hide()
+                elif action == "cancel":
+                    self.click("CANCEL")
+                else:
+                    self.ui.stopping.set()
+                self.complete()
+                self.assertIsNotNone(children[0].returncode)
+                assert children[0].stdout
+                self.assertTrue(children[0].stdout.closed)
+                if action != "stop":
+                    self.assertEqual(self.ui.title, "PICO CONTROLS")
+
+    def test_private_and_partial(self) -> None:
+        self.assertFalse(report.summarize(CURRENT.encode(), True))
+        data = (
+            CURRENT.replace("no data", "private")
+            .replace("0.42", "private")
+            .replace("check,", "private,")
+        )
+        pages = report.summarize(data.encode(), False)
+        self.assertNotIn("PRIVATE", str(pages).upper())
+        self.assertIn("UNAVAILABLE", str(pages))
+        self.assertEqual(
+            report.markers("appeared during read (partial): check"), "CHECK - PARTIAL"
+        )
+        self.assertEqual(
+            report.compositor(
+                "verified; report-us=12 CPU-seconds=0/1 RT-us=absent (soft/hard)"
+            ),
+            "VERIFIED REPORT",
+        )
+        pages = report.summarize(
+            b"Boot: previous retained\nPrevious system journal unavailable (no distinct retained boot visible)\n",
+            True,
+        )
+        self.assertEqual(pages[0][1], ["SYSTEM JOURNAL UNAVAILABLE."])
