@@ -13,6 +13,8 @@ set -- -I"$here" -I. -D_GNU_SOURCE -std=c11 -O2 -Wall -Wextra -Werror \
 cc "$@" "$here/tail_cost.c" -o capped
 set -- "$@" -DFRICO_PRESENT_POLL_TAIL
 cc "$@" -fPIC -shared layer.c -o layer.so
+cc "$@" -DTEST_CROSSING "$here/tail_control.c" -o crossing
+timeout 10 ./crossing
 cc "$@" "$here/tail_control.c" -o control
 cc "$@" "$here/tail_cost.c" -o extended
 timeout 10 ./control

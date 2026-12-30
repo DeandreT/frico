@@ -147,7 +147,14 @@ static bool in_time(void)
 
 static bool begin_call(bool counter, bool zero)
 {
-    if (atomic_load(sink()) & CLOSED)
+    /* Select and test the prefix from one snapshot. A handoff after an
+     * open snapshot still routes a rejected caller through publish(). */
+    uint64_t state = atomic_load(record);
+#ifdef FRICO_PRESENT_POLL_TAIL
+    if (tail_record && (state & WAIT_CAP))
+        state = atomic_load(tail_record);
+#endif
+    if (state & CLOSED)
         return false;
     if (busy || (!owner && atomic_flag_test_and_set(&claimed))) {
         int saved = errno;

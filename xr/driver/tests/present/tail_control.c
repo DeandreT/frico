@@ -1,6 +1,37 @@
 /* SPDX-License-Identifier: MIT
  * Generated dispatch. Reuse the v2 callbacks, clock and thread controls.
  */
+#ifdef TEST_CROSSING
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+
+/* Interpose only in this fixture. Stop the foreign caller just after
+ * its first prefix load, before the value reaches the admission test. */
+static pthread_barrier_t crossing;
+static _Thread_local _Atomic uint64_t *pause_on;
+
+static void rendezvous(void)
+{
+    int r = pthread_barrier_wait(&crossing);
+    assert(!r || r == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static uint64_t fixture_load(_Atomic uint64_t *slot)
+{
+    uint64_t value = atomic_load(slot);
+    if (slot == pause_on) {
+        pause_on = NULL;
+        rendezvous();
+        rendezvous();
+    }
+    return value;
+}
+
+#undef atomic_load
+#define atomic_load(slot) fixture_load(slot)
+#endif
 #define main original_controls
 #include "poll_control.c"
 #undef main
@@ -84,6 +115,33 @@ static void discontinuities(void)
     assert(!TAIL(CHANGED) && !window.length);
 }
 
+#ifdef TEST_CROSSING
+static void *crossing_caller(void *unused)
+{
+    pause_on = record;
+    return other_caller(unused);
+}
+
+static void across_handoff(void)
+{
+    prefix();
+    pthread_t t;
+    assert(!pthread_barrier_init(&crossing, NULL, 2));
+    assert(!pthread_create(&t, NULL, crossing_caller, NULL));
+    rendezvous();
+    poll_once(256);
+    uint64_t frozen = atomic_load(record);
+    assert(HAS(CLOSED | WAIT_CAP) && TAIL(RETURN_WAIT | SEEN_POLL));
+    publish(POLL90);
+    assert(TAIL(POLL90));
+    rendezvous();
+    assert(!pthread_join(t, NULL));
+    assert(!pthread_barrier_destroy(&crossing));
+    assert(TAIL(OVERLAP | CLOSED) && !(atomic_load(&tail) & WINDOWS));
+    assert(atomic_load(record) == frozen);
+}
+#endif
+
 static void rejected(void)
 {
     uint64_t frozen = handoff();
@@ -149,6 +207,14 @@ int main(void)
     assert(sched_getscheduler(0) == SCHED_OTHER);
     void (*cases[])(void) = {paths, missing, before, sustained_tail, switched, changed,
                              discontinuities, rejected, expired_tail, limits};
+#ifdef TEST_CROSSING
+    setup();
+    tail_record = &tail;
+    atomic_init(&tail, VERSION);
+    across_handoff();
+    puts("crossing control passed");
+    return 0;
+#endif
     for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         pid_t child = fork();
         assert(child >= 0);
