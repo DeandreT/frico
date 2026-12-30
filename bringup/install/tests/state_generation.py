@@ -171,9 +171,10 @@ def exercise(exe: Path, base: Path) -> None:
     network.unlink()
     (volume / "saved").rename(network)
     bad = volume / "home/unsafe"
-    bad.symlink_to("../upper")
-    refused()
-    bad.unlink()
+    for target in ("../upper", "/tmp/generated-client-socket"):
+        bad.symlink_to(target)
+        refused()
+        bad.unlink()
     bad.hardlink_to(old)
     refused()
     bad.unlink()

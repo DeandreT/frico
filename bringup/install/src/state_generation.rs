@@ -9,7 +9,22 @@ use std::os::unix::fs::{
 };
 use std::path::{Component, Path, PathBuf};
 
+#[derive(Clone, Copy)]
 pub struct Measurement(pub [u8; 32]);
+
+impl Measurement {
+    pub fn hex(&self) -> String {
+        self.0.map(|b| format!("{b:02x}")).concat()
+    }
+
+    pub fn frame(&self, volume: &Path) -> PathBuf {
+        volume.join(format!("frame-{}.btrfs", self.hex()))
+    }
+
+    pub fn state(&self, volume: &Path) -> PathBuf {
+        volume.join(format!("state-{}", self.hex()))
+    }
+}
 
 const WIFI: &str = "etc/NetworkManager/system-connections";
 const WITNESS: &str = "var/lib/frico-recovery";
@@ -227,12 +242,9 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> 
 /// Caller owns a verified, quiescent noatime mount without submounts and
 /// supplies the staged root's verified fs-verity measurement, not its SHA-256.
 pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
-    let id = measurement.0.map(|b| format!("{b:02x}")).concat();
     let parent = File::open(volume)?;
     let dev = parent.metadata()?.dev();
-    let root = volume
-        .join(format!("frame-{id}.btrfs"))
-        .symlink_metadata()?;
+    let root = measurement.frame(volume).symlink_metadata()?;
     require(root.is_file() && root.dev() == dev && root.len() > 0)?;
     let home = volume.join("home");
     let upper = volume.join("upper");
@@ -248,8 +260,8 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
             Ok(_) => return Err(io::Error::other("unresolved installed trial")),
         }
     }
-    let stage = volume.join(format!(".state-{id}.partial"));
-    let final_name = volume.join(format!("state-{id}"));
+    let stage = volume.join(format!(".state-{}.partial", measurement.hex()));
+    let final_name = measurement.state(volume);
     let from = cpath(&stage)?;
     let to = cpath(&final_name)?;
     fs::DirBuilder::new().mode(0o700).create(&stage)?;
@@ -264,15 +276,17 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
         for dir in [&fresh, &stage.join("work"), &stage] {
             File::open(dir)?.sync_all()?;
         }
+        // The static ARM64 musl target lacks a renameat2 wrapper.
         // SAFETY: both paths are live C strings on the same offline volume.
         check(unsafe {
-            libc::renameat2(
+            libc::syscall(
+                libc::SYS_renameat2,
                 libc::AT_FDCWD,
                 from.as_ptr(),
                 libc::AT_FDCWD,
                 to.as_ptr(),
                 libc::RENAME_NOREPLACE,
-            )
+            ) as libc::c_int
         })
     })();
     if let Err(error) = result {

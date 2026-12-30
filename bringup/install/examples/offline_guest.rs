@@ -11,6 +11,12 @@ mod guest {
         controller()
     }
 }
+#[cfg(feature = "guest-fixture")]
+#[path = "../src/state_generation.rs"]
+mod generation;
+#[cfg(feature = "guest-fixture")]
+#[path = "offline_guest/migration.rs"]
+mod migration;
 #[path = "../../full/src/state_spec.rs"]
 mod state_spec;
 #[path = "../tests/offline/volume.rs"]
@@ -32,9 +38,9 @@ fn require(ok: bool, msg: &'static str) -> io::Result<()> {
     }
 }
 
-fn seed() -> io::Result<()> {
+fn seed(path: &Path) -> io::Result<()> {
     // Equivalent of the installed first boot, separate from all update paths.
-    let root = File::open("/state/frame.btrfs")?;
+    let root = File::open(path)?;
     let mut enable = [0u32; 32];
     enable[..3].copy_from_slice(&[1, 1, 4096]);
     // SAFETY: fixed 128-byte fsverity_enable_arg with no nested pointers.
@@ -100,6 +106,8 @@ fn run() -> io::Result<()> {
     };
     let mode = fs::read_to_string("/case")?;
     match mode.as_str() {
+        #[cfg(feature = "guest-fixture")]
+        case if case.starts_with("generation-") => migration::exercise(&v, case)?,
         "guard" | "dirty" | "duplicate" => {
             let why = match mode.as_str() {
                 "guard" => "state guard mismatch",
@@ -117,7 +125,7 @@ fn run() -> io::Result<()> {
                 "missing verity",
             )?;
             v.mounted(true, || {
-                seed()?;
+                seed(Path::new("/state/frame.btrfs"))?;
                 v.original()
             })?;
         }
