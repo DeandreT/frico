@@ -25,5 +25,5 @@ priv fn matches_root(path: str, binding: frico.permanent.FrameBinding) -> bool
     if std.sys.Fs.read_at(fd, offset, 1, mut chunk)? != 0 { return false }
     let measurement = tree.finish()?
     std.enc.hex_str(hash.finish()) == binding.root.sha256
-        && std.enc.hex_str(measurement) == binding.measurement
+        && std.enc.hex_str(measurement) == binding.state.measurement
 }

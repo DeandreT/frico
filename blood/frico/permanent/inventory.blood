@@ -31,7 +31,7 @@ priv fn required(file: Required) -> str {
     }
 }
 
-priv enum Binding { Root(RootSpec), Measurement(str), None }
+priv enum Binding { Root(RootSpec), State(GuardedState), None }
 
 priv fn check(file: Required, mode: u32, data: [u8]) -> Binding fails { Error } {
     // Exact regular-file modes from pack.py: 0100755 and 0100400.
@@ -53,7 +53,7 @@ priv fn check(file: Required, mode: u32, data: [u8]) -> Binding fails { Error } 
         },
         .State => {
             let state = parse_guarded(data) catch { cause => fail .StateSpec(cause) }
-            return .Measurement(move state.measurement)
+            return .State(move state)
         },
         .Root => {
             let spec = parse_root(data) catch { cause => fail .RootSpec(cause) }
@@ -70,7 +70,7 @@ pub fn inventory(bytes: [u8]) -> Inventory fails { Error } {
     move report
 }
 
-pub struct FrameBinding { pub root: RootSpec, pub measurement: str }
+pub struct FrameBinding { pub root: RootSpec, pub state: GuardedState }
 
 priv fn inspect_archive(bytes: [u8]) -> (Inventory, FrameBinding) fails { Error } {
     if bytes.len() > MAX_BYTES { fail .TooLarge }
@@ -82,7 +82,7 @@ priv fn inspect_archive(bytes: [u8]) -> (Inventory, FrameBinding) fails { Error 
     let seen = std.Set.new<str>()
     let members: Vec<Member> = []
     let root: Option<RootSpec> = .None
-    let measurement: Option<str> = .None
+    let state: Option<GuardedState> = .None
     loop {
         let record = reader.next() catch { cause => fail .Archive(cause) }
         match record {
@@ -96,9 +96,9 @@ priv fn inspect_archive(bytes: [u8]) -> (Inventory, FrameBinding) fails { Error 
                     fail .UpdateHelper
                 }
                 let .Some(spec) = move root else { fail .Missing(.Root) }
-                let .Some(pin) = move measurement else { fail .Missing(.State) }
+                let .Some(guarded) = move state else { fail .Missing(.State) }
                 return (Inventory { members: move members, end },
-                    FrameBinding { root: move spec, measurement: move pin })
+                    FrameBinding { root: move spec, state: move guarded })
             },
             .Entry(entry) => {
                 let name = std.text.from_utf8_slice(entry.name) catch {
@@ -119,7 +119,7 @@ priv fn inspect_archive(bytes: [u8]) -> (Inventory, FrameBinding) fails { Error 
                         let binding = check(file, entry.mode, entry.data)?
                         match move binding {
                             .Root(spec) => { root = .Some(move spec) },
-                            .Measurement(pin) => { measurement = .Some(move pin) },
+                            .State(guarded) => { state = .Some(move guarded) },
                             .None => {}
                         }
                         break
