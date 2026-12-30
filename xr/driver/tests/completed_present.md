@@ -8,6 +8,9 @@ refer to the requested presentation. The layer deliberately uses the preceding
 ID and, after a successful client counter read, also checks for a new tick.
 These tests separate completion from that extra pacing condition.
 
+For repeated startup polls and the opt-in single timeout budget, see the
+[finite wait controls](present/finite.md).
+
 From the repository root on Linux, use a C11 compiler, a linker with `--wrap`,
 Vulkan headers with `VK_KHR_present_wait2`, and the source from
 `phoenix/pico4-swapchain-usage` in the linked revision:
