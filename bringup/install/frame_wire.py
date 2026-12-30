@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Generated Frame wire fixture only. No device, path, key or release inputs."""
+"""Frame file encoding and generated socket fixtures."""
 
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -52,18 +52,29 @@ def context() -> tuple[bytes, bytes, bytes]:
 
 
 def plan(expected: Expected, chunks: list[bytes]) -> bytes:
+    return encode(expected, chunks, *context())
+
+
+def encode(
+    expected: Expected,
+    chunks: list[bytes],
+    geometry: bytes,
+    identity: bytes,
+    binding: bytes,
+) -> bytes:
     size = expected.size
     if (
         not 4096 <= size <= LARGE
         or size % 4096
         or len(chunks) != (size + BLOCK - 1) // BLOCK
         or expected.sha256 == expected.measurement
+        or len(geometry) != 32
+        or len(identity) != 16
         or any(
             len(pin) != 32 for pin in (expected.sha256, expected.measurement, *chunks)
         )
     ):
-        raise ValueError("invalid generated Frame plan")
-    geometry, identity, binding = context()
+        raise ValueError("invalid Frame plan")
     return (
         installer.HEADER.pack(MAGIC, ROLE, size, geometry, identity)
         + b"".join(chunks)
@@ -111,6 +122,13 @@ def _fill(source: BinaryIO, size: int, dense: bool) -> bytes:
             chunks.append(sha(data))
     source.truncate(size)
     source.flush()
+    return plan(Expected(size, whole.digest(), verity(size, level)), chunks)
+
+
+def verity(size: int, level: bytearray) -> bytes:
+    """Fold 4 KiB page hashes into the Linux SHA-256 v1 descriptor digest."""
+    if not 0 < size <= LARGE or size % 4096 or len(level) != size // 4096 * 32:
+        raise ValueError("invalid Frame page table")
     while len(level) > 32:
         level.extend(bytes(-len(level) % 4096))
         level = bytearray(
@@ -118,8 +136,7 @@ def _fill(source: BinaryIO, size: int, dense: bool) -> bytes:
                 sha(bytes(level[i : i + 4096])) for i in range(0, len(level), 4096)
             )
         )
-    measurement = sha(struct.pack("<BBB5xQ32s208x", 1, 1, 12, size, level))
-    return plan(Expected(size, whole.digest(), measurement), chunks)
+    return sha(struct.pack("<BBB5xQ32s208x", 1, 1, 12, size, level))
 
 
 def exchange(peer: socket.socket, source: BinaryIO, raw: bytes) -> None:

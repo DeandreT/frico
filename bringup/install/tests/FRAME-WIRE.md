@@ -1,4 +1,49 @@
-# Generated Frame file transport
+# Offline Frame file planning and generated transport
+
+## Host operation
+
+`frame_plan.prepare` returns the existing `FRICOF01` bytes in memory. It
+uses the [paired measurement](../../ufs/MEASURE.md#prepare-and-observe-a-paired-installation)
+host environment and stable private files. It has no device, transfer or
+output argument. Given independently verified inputs:
+
+```python
+from frame_plan import Candidate, Predecessor, prepare
+from frame_wire import Expected
+
+candidate = Candidate(source_digest, Expected(length, whole_digest, verity_digest))
+pins = Predecessor(
+    geometry=geometry_pin, installed=capture_manifest_pin, spec=state_spec_pin,
+    final=acknowledged_plan_pin, root=installed_root_pin,
+    links=disk_lun_pairs, stock_suffix=recorded_mode,
+)
+raw = prepare(selection, candidate, images=images, media=media, frame=installed_root, pins=pins)
+```
+
+`selection` is a separate regular file. The caller supplies the trusted
+source provenance SHA-256 and its associated file expectations as binary
+digests and a byte count. There is no package verifier or signature
+assertion here. Never derive the trust inputs from the selection itself.
+The planner checks exact length, EOF, whole SHA-256 and Linux fs-verity
+measurement over the same read that builds the chunk table. The 10 GiB
+limit applies to the selection; existing predecessor limits still apply.
+
+Predecessor pins are lowercase SHA-256 hex. Supply the independently known
+`continuity.Links` tuple in canonical geometry disk order and an explicit
+boolean delivery mode. `measure.paired_references` checks the original
+capture, geometry, guarded pair and final plan through `restore_plan`.
+`root` pins the existing file SHA-256 in `root.spec`; `state.spec` carries
+its separate fs-verity measurement. Both stay distinct from the candidate.
+`final` must come from the acknowledged final installation. Prefix delivery
+covers the canonical bytes; [stock-suffix delivery](PAIRED-SUFFIX.md)
+covers the full extent. Both bind the complete installed boot including
+padding. There is no mode fallback, even if both plans coincide.
+
+The caller retains responsibility for acknowledgment provenance, placement
+and device custody. Planning cannot observe current disk state, establish
+recovery readiness or authorize a later transfer. Revalidate before use.
+
+## Generated fixtures
 
 `frame_wire` connects a Python host and a Rust example over an unnamed Unix
 socket pair or a QEMU bulk console. The socket peers construct the plan
@@ -29,8 +74,8 @@ chunk sender can index the table. In order:
 
 The maximum is 2,560 chunks for 10 GiB. The receiver checks its local
 binding and the session authenticates the digest of the entire plan,
-including the table. Fixture labels stand in for custody pins. Neither
-endpoint obtains context from a live installation.
+including the table. The socket and QEMU fixtures use generated labels
+for custody pins. Neither endpoint queries a live installation.
 
 `installer.authenticate` and `protocol::session` use the normal challenge
 and write authorization. The reader validates a complete nonzero chunk
@@ -59,6 +104,20 @@ cargo +nightly build --release "${args[@]}"
 FRAME_WIRE_EXAMPLE="$WORK/target/release/examples/frame_wire" \
   PYTHONPATH=bringup/install:bringup/full python3 -B -m unittest -v test_frame_wire
 ```
+
+For host/parser interoperability, use the same example and the paired
+measurement Python environment:
+
+```bash
+FRAME_WIRE_EXAMPLE="$WORK/target/release/examples/frame_wire" \
+  python3 -B -m unittest -v test_frame_plan
+```
+
+The generated success vectors start at the paired verifier's return
+boundary. They use opaque spans to compare the two predecessor plan
+digests, without issuing receipts or constructing boot images. The native
+example checks independent expectations and the complete chunk table.
+The large case scans a sparse 10 GiB file locally. No payload is sent.
 
 The short profile ends in a 4096-byte chunk. The large profile sends four
 nonzero chunks (16 MiB) and exercises the entire 10 GiB logical file,

@@ -126,6 +126,9 @@ fn sink(frame: &Frame<'_>, wire: &mut dyn Read, damage: bool) -> io::Result<()> 
 pub fn run() -> io::Result<()> {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let size = match mode.as_str() {
+        "plan-prefix" => return offline::check(SMALL, false),
+        "plan-suffix" => return offline::check(SMALL, true),
+        "plan-large" => return offline::check(MAX, true),
         "small" | "damage" | "idle" => SMALL,
         "large" => MAX,
         _ => return Err(io::Error::other("expected generated fixture")),
@@ -149,6 +152,9 @@ pub fn run() -> io::Result<()> {
     println!("generated readback and ACK");
     Ok(())
 }
+
+#[path = "offline.rs"]
+mod offline;
 
 #[cfg(test)]
 #[path = "tests.rs"]
