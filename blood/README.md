@@ -84,7 +84,10 @@ Without `--stored`, the five-file check stops at metadata and the supplied
 root. It cannot establish whether `/frame.btrfs` exists inside ext4.
 
 With `--stored`, use a trusted `debugfs` from e2fsprogs on `PATH` and keep
-the files and directories stable. `bootpair` runs `debugfs -R 'cat /frame.btrfs'`
+the files and directories stable. This mode rejects `?` anywhere in the
+state image path before launching `debugfs`: libext2fs treats it as an
+I/O option delimiter and could open a different image. The metadata-only
+check still reads the literal path. `bootpair` runs `debugfs -R 'cat /frame.btrfs'`
 once, read-only, on the supplied state image. It checks the image's file
 identity before and after the child reopens the path. This assumes closed
 files; it does not provide a snapshot against concurrent writers.

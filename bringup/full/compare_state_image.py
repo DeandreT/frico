@@ -129,6 +129,8 @@ def main(exe: Path, media: Path) -> None:
         make(features)
         compare()
         check(paths, stored=True)
+    # Keep a matching image at the name libext2fs sees before '?'.
+    (media / "prefix").hardlink_to(disk)
     # Replace only the child in a private PATH. Even exact stdout followed
     # by a nonzero exit must never publish a count.
     tools = media / "tools"
@@ -232,6 +234,21 @@ def main(exe: Path, media: Path) -> None:
         raise AssertionError("expected stored root mismatch")
     check(paths)
     check(paths, 1, stored=True)
+    # The literal image contains the changed Frame. A path identity check
+    # alone cannot tell that debugfs might open the matching prefix instead.
+    literal = media / "prefix?"
+    literal.hardlink_to(disk)
+    ambiguous = [*paths[:3], literal, sidecar]
+    check(ambiguous)
+    check(ambiguous, 1, stored=True)
+    marker = tools / "started"
+    child.write_text(
+        f"#!{sys.executable}\nfrom pathlib import Path\nPath(__file__).with_name('started').touch()\n"
+    )
+    child.chmod(0o700)
+    check(ambiguous, 1, stored=True, extractor=tools)
+    if marker.exists():
+        raise AssertionError("ambiguous image path reached debugfs")
     print(f"Checked {count} generated state image cases")
 
 

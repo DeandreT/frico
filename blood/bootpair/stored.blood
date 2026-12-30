@@ -28,6 +28,8 @@ priv fn compare_output(mut child: std.sys.IoChild, binding: frico.permanent.Fram
 
 priv fn matches_stored(image: str, binding: frico.permanent.FrameBinding) -> bool
     needs { std.sys.Process } fails { std.sys.IoError, frico.permanent.VerityError } {
+    // libext2fs splits the image name at '?' even after the CLI's '--'.
+    if image.contains("?") { return false }
     let cmd = std.sys.command("debugfs")
     cmd.args = ["-R", "cat /frame.btrfs", "--", image.clone()]
     let options = std.sys.SpawnOptions.piped()
