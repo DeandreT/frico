@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: MIT
+namespace bootpair
+
+priv fn matches_state(image: str, sidecar: str, state: frico.permanent.GuardedState) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let record = std.sys.Fs.read_regular_bounded_nofollow(sidecar, 256)?
+    if !state.matches_sidecar(record) { return false }
+    let fd = std.sys.Fs.open(image, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.len != state.prefix { return false }
+    let sb = std.bytes.Bytes.new()
+    let guard = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(fd, 1024, 1024, mut sb)? != 1024
+        || std.sys.Fs.read_at(fd, info.len - 4096, 4096, mut guard)? != 4096 {
+        return false
+    }
+    (try state.check_image(info.len, sb, guard)) is .Ok(_)
+}

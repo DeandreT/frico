@@ -25,14 +25,16 @@ blood --frozen test --engine vm --seeds 128
 
 Use `bootpair` on closed local files from the same permanent repack.
 It prints only `permanent archive: N entries` on success. A refusal exits
-nonzero without a count. The command reads each file once and never
-extracts members.
+nonzero without a count. The command never extracts members.
 
 ```bash
 blood --frozen build bootpair.main -o "$work/bootpair"
 "$work/bootpair" /path/to/boot.img /path/to/initramfs.gz
 # Also compare a supplied Frame root against root.spec and state.spec:
 "$work/bootpair" /path/to/boot.img /path/to/initramfs.gz /path/to/frame.btrfs
+# Also compare the closed state image and its exact sidecar:
+"$work/bootpair" /path/to/boot.img /path/to/initramfs.gz /path/to/frame.btrfs \
+    /path/to/state.ext4 /path/to/state.spec
 ```
 
 `frico.permanent.boot_layout` reads the little-endian Android v2 layout
@@ -60,6 +62,27 @@ SHA-256 and the fs-verity calculation. EOF and both digests must match
 before the command prints the count. Keep writers closed throughout.
 The comparison cannot authenticate a set of files replaced together.
 
+Only the five-file form checks state files. It requires regular files
+and rejects final-component symlinks on all five paths. Parent directories
+can still resolve through symlinks. The sidecar (at most 256 bytes) must
+match the canonical guarded record in the embedded archive byte for byte.
+The state file must have exactly the recorded prefix length. The reader
+checks just two regions on one descriptor:
+
+- The primary 1,024-byte ext4 superblock at byte 1,024. It requires the
+  magic, dynamic revision, group zero, a matching nonzero UUID, 4 KiB
+  blocks, first data block zero and the read-only-compatible `verity`
+  feature. The block count must cover exactly the prefix minus the guard.
+  Only `INCOMPAT_64BIT` activates the high count word and the descriptor
+  width check (a power of two from 64 through 1,024 bytes).
+- The last 4,096 bytes, all ASCII `G`.
+
+This checks consistency with selected fields in
+[`provision.inspect`](../bringup/full/provision.py). It skips superblock
+checksums, filesystem traversal, free space and partition capacity.
+It cannot establish that `/frame.btrfs` inside ext4 matches the supplied
+root, or even exists. Keep `e2fsck` and the production stored-file readback.
+
 The Android ID is opaque. The check cannot verify signatures, validate
 kernel or DTB contents, inspect a device or establish bootability. Keep
 all production checks in place.
@@ -70,6 +93,9 @@ For an independent generated comparison, use Python 3.12+, `mkbootimg`,
 ```bash
 PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
     python3 -B ../bringup/full/compare_bootpair.py "$work/bootpair"
+# Also needs mkfs.ext4, e2fsck, dumpe2fs and debugfs from e2fsprogs.
+PYTHONPATH=../vm:../native/src:../system/src:../board:../src \
+    python3 -B ../bringup/full/compare_state_image.py "$work/bootpair"
 ```
 
 ## Permanent initramfs inventory
@@ -142,8 +168,9 @@ is needed.
 
 This offline calculation uses Blood's experimental standard library.
 It neither enables nor queries kernel enforcement on the supplied file.
-It cannot verify filesystem structure, installed media or the actual
-guard. Keep the existing ELF, partition, guard, integrity and boot checks.
+It cannot verify filesystem structure or installed media. The five-file
+guard check covers only the supplied file. Keep the existing ELF,
+partition, guard, integrity and boot checks.
 
 ## Seat archive inventory
 

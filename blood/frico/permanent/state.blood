@@ -11,6 +11,11 @@ pub struct GuardedState {
     pub identity: str
     pub measurement: str
     pub prefix: u64
+    priv record: str
+}
+
+pub fn GuardedState.matches_sidecar(state: GuardedState, bytes: [u8]) -> bool {
+    std.bytes.eq(state.record, bytes)
 }
 
 priv fn lower_hex(bytes: [u8], width: u64) -> bool {
@@ -36,5 +41,7 @@ pub fn parse_guarded(raw: [u8]) -> GuardedState fails { StateError } {
     // and deviations from the single final 4 KiB guard block.
     if lines[3] != "$prefix ${prefix - 4096} 4096" { fail .Extent }
     if lines[4] != GUARD_DIGEST { fail .Guard }
-    GuardedState { identity: lines[1].clone(), measurement: lines[2].clone(), prefix }
+    GuardedState {
+        identity: lines[1].clone(), measurement: lines[2].clone(), prefix, record: move text
+    }
 }
