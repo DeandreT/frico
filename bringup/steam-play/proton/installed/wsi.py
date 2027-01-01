@@ -127,7 +127,11 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
             and instance[-1] == b"<Drivers>"
         )
         msg = row[len(PREFIX) :]
-        if msg.startswith((b"Destroying swapchain:", b"Destroyed swapchain:")):
+        if b"Not a gamescope swapchain" in msg:
+            raise ValueError
+        if msg.startswith(b"Swapchain received new refresh cycle:"):
+            require(len(surface) == 4 and not teardown)
+        elif msg.startswith((b"Destroying swapchain:", b"Destroyed swapchain:")):
             require(offset - len(raw) >= b and len(teardown) < 2)
             teardown.append(msg)
         elif msg.startswith(

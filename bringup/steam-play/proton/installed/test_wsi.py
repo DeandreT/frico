@@ -92,6 +92,35 @@ class Routing(unittest.TestCase):
             )
             self.assertEqual(wsi.route(self.home, pair(len(data), mapped)), expected)
 
+    def test_callback_lifetime_and_timing_conflicts(self) -> None:
+        refresh = b"[Gamescope WSI] Swapchain received new refresh cycle: 16.67ms\n"
+        start = b"[Gamescope WSI] Destroying swapchain: 0x33\n"
+        end = b"[Gamescope WSI] Destroyed swapchain: 0x33\n"
+        for flip, expected in ((b"false", "fallback"), (b"true", "override-requested")):
+            data = stream(True).replace(b"flip: true", b"flip: " + flip)
+            before = data.index(b"[Gamescope WSI] Creating Gamescope surface")
+            created = data.index(b"[Gamescope WSI] Created swapchain")
+            for position in (before, created):
+                early = data[:position] + refresh + data[position:]
+                self.log.write_bytes(early + start + end)
+                self.assertEqual(wsi.route(self.home, pair(len(early))), "unknown")
+            for suffix, verdict in (
+                (refresh + start + end, expected),
+                (start + refresh + end, "unknown"),
+                (start + end + refresh, "unknown"),
+                (
+                    b"[Gamescope WSI] GetPastPresentationTimingGOOGLE: Not a gamescope swapchain.\n",
+                    "unknown",
+                ),
+                (
+                    b"[Gamescope WSI] GetRefreshCycleDurationGOOGLE: Not a gamescope swapchain.\n",
+                    "unknown",
+                ),
+            ):
+                with self.subTest(flip=flip, suffix=suffix):
+                    self.log.write_bytes(data + suffix)
+                    self.assertEqual(wsi.route(self.home, pair(len(data))), verdict)
+
     def test_gaps_do_not_prove_direct(self) -> None:
         for data in (
             LOAD,
