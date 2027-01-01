@@ -270,9 +270,13 @@ def send_chunks(fd: int, source: BinaryIO, raw: bytes, length: int) -> None:
             send(fd, data)
 
 
-def finish(fd: int, receipt: bytes) -> None:
+def verify_receipt(fd: int, receipt: bytes) -> None:
     if not hmac.compare_digest(read(fd, 32, 7200), receipt):
         raise ValueError("invalid readback receipt")
+
+
+def finish(fd: int, receipt: bytes) -> None:
+    verify_receipt(fd, receipt)
     send(fd, b".")
 
 
