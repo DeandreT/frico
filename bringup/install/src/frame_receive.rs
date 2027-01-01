@@ -44,7 +44,7 @@ pub fn receive<W: Read + Write>(
     controller: impl Fn() -> io::Result<PathBuf>,
     connect: impl FnOnce() -> io::Result<W>,
     key: &[u8; 32],
-    after_link: impl FnOnce() -> io::Result<()>,
+    checkpoint: impl Fn(&Phase) -> io::Result<()>,
 ) -> Result<(), (Phase, io::Error)> {
     let root = Path::new("/state");
     let mut phase = Phase::Admission;
@@ -68,13 +68,14 @@ pub fn receive<W: Read + Write>(
             let mut wire = connect()?;
             let (_, receipt) = protocol::authenticate(&mut wire, key, raw)?;
             recheck()?;
+            checkpoint(&phase)?;
             phase = Phase::Staging;
             volume.mounted(true, || {
                 volume.original()?;
                 vacant(root, m)?;
                 frame_stage::stage(&File::open(root)?, frame.reader(&mut wire), expected)?;
                 phase = Phase::FilePublished;
-                after_link()?;
+                checkpoint(&phase)?;
                 generation::prepare(root, m)?;
                 phase = Phase::StatePublished;
                 volume.original()
@@ -105,6 +106,7 @@ pub fn receive<W: Read + Write>(
                 generation::verify(root, m)
             })?;
             recheck()?;
+            checkpoint(&phase)?;
             phase = Phase::ReceiptOrAck;
             protocol::finish(&mut wire, &receipt)
         },

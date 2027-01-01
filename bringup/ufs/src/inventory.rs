@@ -10,6 +10,48 @@ pub(crate) const ROLES: [&str; 4] = ["boot", "recovery", "dtbo", "vbmeta"];
 pub(crate) fn invalid() -> io::Error {
     io::Error::other("invalid UFS reference set")
 }
+
+// PID 1's service threads can close a sysfs fd after readdir. Only the
+// metadata lookup for that enumerated fd may report a harmless ENOENT.
+#[allow(dead_code)] // Only the isolated offline callers scan descriptors.
+pub(crate) fn no_block_fds(dir: &str, reason: &'static str) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        check_fd(
+            fs::metadata(path).map(|m| m.file_type().is_block_device()),
+            reason,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_fd(block: io::Result<bool>, reason: &'static str) -> io::Result<()> {
+    match block {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+        Err(e) => Err(e),
+        Ok(true) => Err(io::Error::other(reason)),
+        Ok(false) => Ok(()),
+    }
+}
+
+#[test]
+fn descriptor_lookup_only_tolerates_vanished_fds() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let scan = || no_block_fds(path.to_str().unwrap(), "block");
+    symlink("closed", dir.path().join("3")).unwrap();
+    scan().unwrap();
+    symlink("4", dir.path().join("4")).unwrap();
+    assert_eq!(scan().unwrap_err().raw_os_error(), Some(libc::ELOOP));
+    assert_eq!(
+        check_fd(Ok(true), "block").unwrap_err().to_string(),
+        "block"
+    );
+    dir.close().unwrap();
+    assert_eq!(scan().unwrap_err().raw_os_error(), Some(libc::ENOENT));
+}
+
 fn number(path: &Path, name: &str) -> io::Result<u64> {
     fs::read_to_string(path.join(name))?
         .trim()

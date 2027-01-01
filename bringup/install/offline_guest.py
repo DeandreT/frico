@@ -24,7 +24,12 @@ END = MIB + PREFIX - len(GUARD)
 
 
 def initramfs(
-    kernel: Path, helper: Path, spec: StateSpec, *, sync_scan: bool = False
+    kernel: Path,
+    helper: Path,
+    spec: StateSpec,
+    *,
+    sync_scan: bool = False,
+    installer: bool = False,
 ) -> bytes:
     entries = [CpioEntry(name, stat.S_IFDIR | 0o755) for name in ("dev", "proc", "sys")]
     entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1))
@@ -56,6 +61,10 @@ def initramfs(
         files[name + ".ko"] = lzma.decompress(module.read_bytes())
         options = " scan=sync" if sync_scan and name == "scsi_mod" else ""
         script.append(f"/busybox insmod /{name}.ko{options}")
+    if installer:
+        # Only load QEMU modules here. The real PID 1 owns its mounts.
+        del files["state.plan"]
+        script.extend(f"/busybox umount /{name}" for name in ("sys", "proc", "dev"))
     files["init"] = "\n".join([*script, "exec /check", ""]).encode()
     entries.extend(CpioEntry(k, stat.S_IFREG | 0o755, v) for k, v in files.items())
     return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
@@ -137,7 +146,9 @@ def exercise(
     generation: bool = False,
     admission: bool = False,
     receive: bool = False,
+    maintenance: Path | None = None,
 ) -> None:
+    receive = receive or maintenance is not None
     content = work / "content"
     content.mkdir()
     files = {"frame.btrfs": bytes(range(256)) * 256}
@@ -244,7 +255,27 @@ def exercise(
     if receive:
         from frame_receive_guest import exercise_receiver
 
-        exercise_receiver(work, command, base, spec, files, expected)
+        if maintenance is not None:
+            from frame_init_guest import check_inputs
+
+            base = initramfs(kernel, maintenance, spec, sync_scan=True, installer=True)
+            raw = initramfs(
+                kernel,
+                maintenance.with_name("phoenix-install"),
+                spec,
+                sync_scan=True,
+                installer=True,
+            )
+            check_inputs(work, command, spec, base, raw)
+        exercise_receiver(
+            work,
+            command,
+            base,
+            spec,
+            files,
+            expected,
+            installer_entry=maintenance is not None,
+        )
         return
     if admission:
         from frame_admission_guest import exercise_target
@@ -295,6 +326,11 @@ if __name__ == "__main__":
     mode.add_argument("--generation", action="store_true")
     mode.add_argument("--admission", action="store_true")
     mode.add_argument("--receive", action="store_true")
+    mode.add_argument(
+        "--maintenance",
+        type=Path,
+        help="guest phoenix-frame-receive beside guest phoenix-install",
+    )
     for arg in ("kernel", "helper", "work"):
         parser.add_argument("--" + arg, type=Path, required=True)
     args = parser.parse_args()
@@ -306,4 +342,5 @@ if __name__ == "__main__":
             generation=args.generation,
             admission=args.admission,
             receive=args.receive,
+            maintenance=args.maintenance,
         )

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Generated six-LUN receiver proof. Called only by offline_guest --receive."""
+"""Generated six-LUN proof for the receiver library and maintenance entry."""
 
 import gzip
 from pathlib import Path
@@ -72,7 +72,14 @@ def sender(work: Path, state: StateSpec) -> frame_sender.Sender:
         )
 
 
-def exchange(work: Path, command: list[str], state: StateSpec, case: str) -> None:
+def exchange(
+    work: Path,
+    command: list[str],
+    state: StateSpec,
+    case: str,
+    *,
+    installer_entry: bool,
+) -> None:
     deliver = sender(work, state)
     guest = command.copy()
     guest[guest.index("stdio")] = "file:console.log"
@@ -90,6 +97,11 @@ def exchange(work: Path, command: list[str], state: StateSpec, case: str) -> Non
     claims = []
 
     def write(fd: int, data: bytes) -> None:
+        if case == "auth":
+            if len(data) == 32:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            elif len(data) == 4096:
+                return  # Send no candidate after a deliberately invalid tag.
         if case == "damage" and len(data) == 4096:
             data = b"!" + data[1:]
         if case == "ack" and data == b".":
@@ -113,7 +125,7 @@ def exchange(work: Path, command: list[str], state: StateSpec, case: str) -> Non
                     if case != "ack":
                         raise
                 except EOFError:
-                    if case not in ("damage", "linked"):
+                    if case not in ("auth", "damage", "linked"):
                         raise
                 else:
                     if case != "ok" or outcome.plan_sha256 != sha(
@@ -127,7 +139,20 @@ def exchange(work: Path, command: list[str], state: StateSpec, case: str) -> Non
                 vm.kill()
             vm.wait()
             log = (work / "console.log").read_bytes()
-            if f"OFFLINE_PASS receive-{case}".encode() not in log:
+            if installer_entry:
+                expected = {
+                    "auth": b"stopped: Frame Authentication: host authentication",
+                    "damage": b"stopped: Frame Staging: Frame chunk digest",
+                    "ack": b"stopped: Frame ReceiptOrAck:",
+                    "ok": b"Frame receipt acknowledged",
+                }[case]
+                if (
+                    expected not in log
+                    or b"installer services retired" not in log
+                    or (b"Frame receipt acknowledged" in log) != (case == "ok")
+                ):
+                    raise RuntimeError(log[-3072:])
+            elif f"OFFLINE_PASS receive-{case}".encode() not in log:
                 raise RuntimeError(log[-3072:])
 
 
@@ -138,6 +163,8 @@ def exercise_receiver(
     state: StateSpec,
     files: dict[str, bytes],
     disks: dict[Path, bytearray],
+    *,
+    installer_entry: bool = False,
 ) -> None:
     from offline_guest import END, boot
 
@@ -156,16 +183,20 @@ def exercise_receiver(
 
     def run(case: str, *, readonly: bool = False) -> None:
         before = disk.read_bytes()
-        archive = base + context(case, state)
         name = "receive-" + case
-        if readonly:
-            boot(work, command, archive, name)
+        if installer_entry:
+            from frame_init_guest import records
+
+            (work / "init.gz").write_bytes(base + records(state, case))
+            exchange(work, command, state, case, installer_entry=True)
+        elif readonly:
+            boot(work, command, base + context(case, state), name)
         else:
             entry = CpioEntry("case", stat.S_IFREG | 0o400, name.encode())
             (work / "init.gz").write_bytes(
-                archive + gzip.compress(encode_cpio_newc([entry]))
+                base + context(case, state) + gzip.compress(encode_cpio_newc([entry]))
             )
-            exchange(work, command, state, case)
+            exchange(work, command, state, case, installer_entry=False)
         after = disk.read_bytes()
         if readonly and before != after:
             raise RuntimeError("refusal changed disk")
@@ -204,6 +235,11 @@ def exercise_receiver(
                     raise RuntimeError(f"wrong publication: {path}")
         print(name, "passed", flush=True)
 
+    if installer_entry:
+        for case in ("auth", "damage", "ack", "ok"):
+            disk.write_bytes(seed)
+            run(case, readonly=case == "auth")
+        return
     for case in ("same-sha", "same-measurement"):
         run(case, readonly=True)
     dirty = bytearray(seed)

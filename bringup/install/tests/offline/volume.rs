@@ -3,10 +3,10 @@
 //! across mount(2), nor does it exclude ordinary raw block readers.
 use super::{Partition, inventory, open_checked, require, state_spec::StateSpec};
 use std::ffi::CString;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 pub struct Volume<'a> {
@@ -31,10 +31,7 @@ impl Volume<'_> {
                 && self.spec.prefix.is_some_and(|n| n <= p.sectors * 512),
             "wrong storage",
         )?;
-        for entry in fs::read_dir("/proc/self/fd")? {
-            let meta = fs::metadata(entry?.path())?;
-            require(!meta.file_type().is_block_device(), "live block descriptor")?;
-        }
+        inventory::no_block_fds("/proc/self/fd", "live block descriptor")?;
         // Check the target last so no other block opens intervene before mount.
         for row in self.rows.iter().filter(|row| *row != p) {
             let file = open_checked(row, File::options().read(true))?;

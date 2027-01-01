@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::inventory::{Partition, invalid};
-use std::os::unix::fs::FileTypeExt;
+use super::inventory::{Partition, invalid, no_block_fds};
 use std::{fs, io, path::Path};
 
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
@@ -38,13 +37,7 @@ fn mounts(text: &str) -> io::Result<()> {
 
 pub(crate) fn check() -> io::Result<()> {
     environment()?;
-    for fd in fs::read_dir("/proc/1/fd")? {
-        require(
-            !fs::metadata(fd?.path())?.file_type().is_block_device(),
-            "inherited block fd",
-        )?;
-    }
-    Ok(())
+    no_block_fds("/proc/1/fd", "inherited block fd")
 }
 
 // Recheck while PID 1 itself holds the approved block descriptors.
