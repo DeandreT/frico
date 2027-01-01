@@ -29,6 +29,10 @@ class ChangedInvocation(ValueError):
     """Discard a torn sample without joining a subsequent activation."""
 
 
+class IncompleteSetup(PermissionError):
+    """Process scan denied before the selected launcher has started."""
+
+
 def now() -> int:
     return time.monotonic_ns() // 1000
 
@@ -156,7 +160,16 @@ def capture(bus: c.c_void_p, processes: Processes, expected: str = "") -> Sample
         for role in ("pre", "main", "stop")
     )
     pid = int(scalar(bus, "MainPID"))
-    live, dead = processes.scan(str(scalar(bus, "ControlGroup")), first)
+    group = str(scalar(bus, "ControlGroup"))
+    try:
+        live, dead = processes.scan(group, first)
+    except PermissionError as error:
+        if state != "start-pre" or any(pre + main + stop) or pid or processes.handles:
+            raise
+        check_restarts(bus)
+        if generation(bus) != first:
+            raise ChangedInvocation from error
+        raise IncompleteSetup from error
     result = str(scalar(bus, "Result"))
     final = str(scalar(bus, "SubState"))
     check_restarts(bus)
@@ -199,14 +212,22 @@ def observe(bus: c.c_void_p, arm: str, processes: Processes) -> None:
     )
     trial = Trial()
     deadline = armed + 140_000_000
+    expected = baseline
     while now() < deadline:
-        expected = trial.generation or generation(bus, idle=not baseline)
+        if expected == baseline:
+            expected = generation(bus, idle=not baseline)
         if expected == baseline:
             check_restarts(bus)
             time.sleep(0.05)
             continue
         try:
             sample = capture(bus, processes, expected)
+        except IncompleteSetup:
+            if arm != "natural" or trial.pre.start or REQUEST.exists():
+                raise
+            emit(incomplete="setup-process-access", observed=expected, at=now())
+            time.sleep(0.05)
+            continue
         except ChangedInvocation:
             emit(
                 invocation_gap=now(),
