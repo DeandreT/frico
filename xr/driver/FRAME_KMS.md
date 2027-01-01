@@ -398,6 +398,22 @@ To query the original live pair after successful startup, see the separate
 [native Background client](tests/frame_requirements.md). Omit `board/run/vrreq`
 for the original observation.
 
+For a one-worker comparison with [#1204](https://github.com/DeandreT/frico/issues/1204),
+add only an empty regular `board/run/frame-one-worker` to a fresh `pico-trace`
+first-image fixture without `vrreq`. The default remains `LP_NUM_THREADS=2`.
+The marker sets `LP_NUM_THREADS=1` on the startup process tree. The observer
+checks the original compositor's exec environment while it maps Lavapipe;
+missing or conflicting evidence disqualifies the comparison. This verifies
+the setting, not the number of scheduled threads. The marker does not select
+or change the optional native client.
+
+Keep the same scene, pacing and deadlines. An open binary pending wait
+without a correlated push still stops before enqueue. A push alone shows
+progress past that boundary; require the existing WSI, first-image, lifetime
+and shutdown checks for success. Improvement suggests sensitivity to worker
+concurrency under emulation. Another timeout cannot distinguish slow execution
+from a missing signal or establish a physical PICO failure.
+
 Read the physical slot numbers in the original 128-record log. Kinds 1–9
 alone establish creation, acquisition and presentation results. The
 additional records use the same clock and commit protocol:

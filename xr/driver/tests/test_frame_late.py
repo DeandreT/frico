@@ -33,7 +33,7 @@ def trial(code: int = 0) -> list[bytes]:
     ]
 
 
-def transport(rows: list[bytes], status: int = 0) -> None:
+def transport(rows: list[bytes], status: int = 0, *, single: bool = False) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "rootfs-A").touch()
@@ -41,6 +41,9 @@ def transport(rows: list[bytes], status: int = 0) -> None:
         run.mkdir(parents=True)
         (run / "frame-prestop").touch()
         (run / "frame-late").touch()
+        if single:
+            (run / "frame-first").touch()
+            (run / "frame-one-worker").touch()
         with (
             patch.object(frame_kms_guest, "initramfs"),
             patch.object(frame_kms_guest.subprocess, "Popen") as process,
