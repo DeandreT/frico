@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Generated six-LUN receiver proof. Called only by offline_guest --receive."""
+"""Generated six-LUN proof for the receiver library and maintenance entry."""
 
 import gzip
 from pathlib import Path
@@ -97,6 +97,11 @@ def exchange(
     claims = []
 
     def write(fd: int, data: bytes) -> None:
+        if case == "auth":
+            if len(data) == 32:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            elif len(data) == 4096:
+                return  # Send no candidate after a deliberately invalid tag.
         if case == "damage" and len(data) == 4096:
             data = b"!" + data[1:]
         if case == "ack" and data == b".":
@@ -120,7 +125,7 @@ def exchange(
                     if case != "ack":
                         raise
                 except EOFError:
-                    if case not in ("damage", "linked"):
+                    if case not in ("auth", "damage", "linked"):
                         raise
                 else:
                     if case != "ok" or outcome.plan_sha256 != sha(
@@ -136,6 +141,7 @@ def exchange(
             log = (work / "console.log").read_bytes()
             if installer_entry:
                 expected = {
+                    "auth": b"stopped: Frame Authentication: host authentication",
                     "damage": b"stopped: Frame Staging: Frame chunk digest",
                     "ack": b"stopped: Frame ReceiptOrAck:",
                     "ok": b"Frame receipt acknowledged",
@@ -230,9 +236,9 @@ def exercise_receiver(
         print(name, "passed", flush=True)
 
     if installer_entry:
-        for case in ("damage", "ack", "ok"):
+        for case in ("auth", "damage", "ack", "ok"):
             disk.write_bytes(seed)
-            run(case)
+            run(case, readonly=case == "auth")
         return
     for case in ("same-sha", "same-measurement"):
         run(case, readonly=True)
