@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -28,7 +29,7 @@ class LauncherGapTests(unittest.TestCase):
         request: bool = False,
         restart: bool = False,
         deny_recheck: bool = False,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         # PID 99 denies only the initial link. All other members pass through
         # the real identity checks with generated procfs and pidfd responses.
         index = 0
