@@ -124,14 +124,19 @@ game graphics, controller support or a signed-in launch.
 ### Inspect the supplied Linux launch files offline
 
 With Python 3.14 and its standard Zstandard support, point this optional
-reader at the same trusted, quiescent, unpacked Frame 0.3.0 base used for
+reader at the same trusted, quiescent, unpacked Frame base used for
 [repair staging](../steam-repair/README.md). Use an absolute physical path.
 The reader streams the pinned client archive without extracting or running
 anything. It never opens a user home or a Steam library.
 
 ```sh
-python3 -IB bringup/full/linux_launch.py --base-root "$FRAME_ROOT"
+python3 -IB bringup/full/linux_launch.py --profile 0.5.11 --base-root "$FRAME_ROOT"
 ```
+
+Omit `--profile` for 0.3.0. The official 0.5.11 image and its PICO
+CV-excluded derivative use the same launch inputs. `RUNSTEAM.sh` and
+`steam.tar.zst` changed since 0.3.0, so select their pins together.
+The host `FEXBash` script and the graphics descriptor retain their pins.
 
 Read the JSON fields. `bootstrap_aarch64_0755` maps the aliases that
 `RUNSTEAM.sh` creates under `~/.steam` to regular little-endian ELF64
@@ -140,14 +145,25 @@ AArch64 files relative to the client root. Repair supplies
 `steam.tar.zst`. Matching basenames in x86 directories cannot satisfy
 these checks. The base supplies `/usr/bin/FEXBash`, a launcher script.
 `not_in_bootstrap` lists the three managed paths above relative to the
-client root. Their absence from this archive is expected. Let Steam
-provision dependencies for the selected title.
+client root. Their absence from this archive is expected. The host script
+checks the managed directories and invokes the separate FEX tool, runtime
+and shell. Let Steam provision those dependencies after login. The Scout
+fallback in `RUNSTEAM.sh` only supplies library search paths.
+
+With both ARM64 directories present, `sdkarm64` points to `linuxarm64`
+and `binarm64` to `steamrtarm64`. The 0.5.11 launcher can use the other
+directory if one is missing. The reader checks both preferred targets in
+the supplied archive. It cannot establish which aliases exist after a
+client update.
 
 `provider_layout` checks the pinned `graphics_provider_v0` descriptor
 under `/usr/share/guestos/fex-mesa`. Its `./` root makes `/usr/lib`
 (x86-64) and `/usr/lib32` (i386) relative to that tree. The reader checks
 each fallback directory, its `dri` and `gconv` subdirectories, and the
-corresponding Freedreno ICD path and ELF architecture.
+corresponding Freedreno ICD path and ELF architecture. On 0.5.11 it also
+pins `freedreno_icd.x86_64.json` and `freedreno_icd.x86.json` and their
+respective `libvulkan_freedreno.so` files in `/usr/lib` and `/usr/lib32`.
+This verifies the provider files without selecting an ICD or testing Vulkan.
 
 Missing or redirected supplied paths, unexpected pins, incompatible modes
 and wrong architectures fail the check. A denied source read reports
