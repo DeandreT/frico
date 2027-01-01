@@ -211,6 +211,7 @@ class Packaging(unittest.TestCase):
                 "steam_update.py",
                 "setup_report.py",
                 "panel.py",
+                "model_check.py",
             ):
                 self.assertEqual((dest / name).read_bytes(), (here / name).read_bytes())
             unit = "frico-pico-controls.service"

@@ -11,6 +11,8 @@ from threading import Event
 import time
 from typing import cast
 
+from model_check import ModelCheck
+
 STATION = "/usr/libexec/frico/controls/pico-station"
 LENS = "/usr/bin/pico4-lens"
 READ_TIMEOUT = 4
@@ -131,6 +133,7 @@ class Panel:
         self.title, self.lines, self.buttons = title, lines, buttons
 
     def home(self) -> None:
+        self.models: ModelCheck | None = None
         self.show(
             "PICO CONTROLS",
             [
@@ -143,7 +146,7 @@ class Panel:
         )
 
     def hide(self) -> None:
-        if self.job is None:
+        if self.job is None and self.models is None:
             self.home()
 
     def start(self, title: str, lines: list[str], work: Callable[[], Result]) -> None:
@@ -183,7 +186,7 @@ class Panel:
                         buttons.append("PAIR " + hand.upper())
             else:
                 lines.append("STATION UNAVAILABLE. CHECK STEAMVR.")
-            self.show("CONTROLLERS", lines, *buttons)
+            self.show("CONTROLLERS", lines, *buttons, "MODEL CHECK")
         elif title == "READING IPD":
             if not isinstance(result, int):
                 self.show("IPD UNAVAILABLE", ["CHECK LENS TOOL AND UART LOCK."], "BACK")
@@ -225,6 +228,11 @@ class Panel:
                 ["WAIT FOR THE STATION."],
                 lambda: ("WAKE BOTH HANDS BEFORE PAIRING.", hands()),
             )
+        elif label == "MODEL CHECK":
+            self.models = ModelCheck()
+            self.show("MODEL CHECK", [], "BACK", "CHECK HIDDEN")
+        elif label == "CHECK HIDDEN" and self.models:
+            self.models.arm()
         elif label.startswith("PAIR "):
             self.hand = label.split()[1].lower()
             self.show(
