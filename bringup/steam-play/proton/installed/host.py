@@ -187,7 +187,11 @@ class Details:
         b"startup420": rb"within|over",
         b"primary": PROGRESS_PATTERN,
         b"agreement": rb"llvmpipe|lavapipe",
-        b"wsi": rb"direct|fallback|override-requested|unknown",
+        b"wsi": (
+            rb"direct|fallback|override-requested|unknown(?: (?:renderer|log|boundary|"
+            rb"truncated|executable|insertion|instance|device|mapping|layer|refresh|"
+            rb"surface|swapchain|teardown))?"
+        ),
         b"validation": rb"passed|failed|skipped",
         b"vrquery": rb"passed|failed",
         b"gates": rb"[01]{%d}" % len(GATES),
@@ -223,7 +227,12 @@ class Details:
 
     def report(self) -> None:
         for key in self.schema:
-            if key == b"wsi" and key not in self.values:
+            if key == b"wsi":
+                if key in self.values:
+                    route, _, reason = self.values[key].decode().partition(" ")
+                    print("detail wsi", route, flush=True)
+                    if reason:
+                        print("detail wsi-rejection", reason, flush=True)
                 continue
             if key == b"gates":
                 bits = self.values.get(key, b"unknown")

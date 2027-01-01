@@ -46,8 +46,23 @@ Use the resulting `seat_swap.py` in both the inventory and the observer
 dependencies. Only the application wrapper receives `VK_LOADER_DEBUG=layer`.
 The runtime records the existing log length at each ready marker. After
 both drains and live qualification the observer reads only the single-link
-regular `readback.log` (at most 8 MiB). Only a route label leaves the guest.
-Missing output means unknown. This report never changes acceptance.
+regular `readback.log` (at most 8 MiB). Missing output means unknown.
+This report never changes acceptance.
+
+The observer sends `SWAP_DETAIL wsi unknown <stage>` in one record on
+rejection. The host keeps `detail wsi unknown` and reports the first failed
+check as `detail wsi-rejection <stage>`. Stages cover renderer events
+(`renderer`), file and offsets (`log`, `boundary`, `truncated`), Wine and
+loader evidence (`executable`, `insertion`, `instance`, `device`, `mapping`)
+and Gamescope (`layer`, `surface`, `swapchain`, `refresh`, `teardown`).
+No raw line, path or identifier accompanies the stage. Older `unknown`
+records, malformed records and duplicates supply no stage.
+
+The [loader filter](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.309/loader/log.c)
+accepts any matching category bit. `layer` therefore includes insertion
+(`INFO | LAYER`) and the [device stack](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.309/loader/loader.c#L5133-L5160):
+its structural rows print `DRIVER`, while layer names, metadata and the
+separator after a layer print `LAYER`.
 
 Require one [loader instance and device chain](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.309/loader/loader.c#L4861-L4888)
 after the test executable loads and by A, the same sampled renderer,

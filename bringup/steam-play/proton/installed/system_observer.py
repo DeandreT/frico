@@ -468,7 +468,8 @@ def run() -> int:
         progress.step = "passed"
         observer = 0
         if "wsi-boundary" in text:
-            detail("wsi", wsi.route(HOME, lines))
+            route, rejection = wsi.route(HOME, lines)
+            detail("wsi", f"{route} {rejection}" if rejection else route)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - report only class and line before cleanup
         assert exc.__traceback__ is not None
         log("observer-failure", type(exc).__name__, exc.__traceback__.tb_lineno)
