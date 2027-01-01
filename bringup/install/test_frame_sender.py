@@ -73,6 +73,20 @@ class Files(unittest.TestCase):
 
 
 class Preflight(Files):
+    def test_copy_of_installed_root(self) -> None:
+        self.path.write_bytes(self.frame.read_bytes())
+        self.assertFalse(self.path.samefile(self.frame))
+        old = fw.Expected(
+            4096, sha(self.path.read_bytes()), bytes.fromhex(self.state.measurement)
+        )
+        for expected in (
+            old,
+            replace(old, sha256=sha(b"x")),
+            replace(old, measurement=sha(b"x")),
+        ):
+            with self.assertRaisesRegex(ValueError, "matches installed"):
+                self.prepare(self.raw, plan.Candidate(SOURCE, expected))
+
     def setUp(self) -> None:
         super().setUp()
         data = b"X" * 4096 + bytes(BLOCK)

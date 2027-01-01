@@ -136,10 +136,17 @@ def exercise(
     *,
     generation: bool = False,
     admission: bool = False,
+    receive: bool = False,
 ) -> None:
     content = work / "content"
     content.mkdir()
     files = {"frame.btrfs": bytes(range(256)) * 256}
+    if receive:
+        files["work/old"] = b"old"
+        files["upper/var/lib/frico-recovery"] = b"var:generated"
+        files["upper/etc/NetworkManager/system-connections/test.nmconnection"] = (
+            b"id=test\n"
+        )
     for name in ("home", "upper", "work"):
         (content / name).mkdir()
         if name != "work":
@@ -149,11 +156,11 @@ def exercise(
         path = content / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        if generation:
+        if generation or receive:
             path.chmod(0o600)
     identity = uuid.uuid4()
     spec = StateSpec(identity.hex, verity_digest(content / "frame.btrfs"), PREFIX)
-    base = initramfs(kernel, helper, spec, sync_scan=admission)
+    base = initramfs(kernel, helper, spec, sync_scan=admission or receive)
     if generation:
         # Keep the generated home traversable regardless of the host umask.
         for path in [content / "home", *(content / "home").rglob("*")]:
@@ -164,7 +171,7 @@ def exercise(
     image = work / "state.ext4"
     subprocess.run(
         [
-            *(["unshare", "-Ur", "--"] if generation else []),
+            *(["unshare", "-Ur", "--"] if generation or receive else []),
             "mkfs.ext4",
             "-q",
             "-b",
@@ -234,6 +241,11 @@ def exercise(
         return
 
     run("seed")
+    if receive:
+        from frame_receive_guest import exercise_receiver
+
+        exercise_receiver(work, command, base, spec, files, expected)
+        return
     if admission:
         from frame_admission_guest import exercise_target
 
@@ -282,6 +294,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--generation", action="store_true")
     mode.add_argument("--admission", action="store_true")
+    mode.add_argument("--receive", action="store_true")
     for arg in ("kernel", "helper", "work"):
         parser.add_argument("--" + arg, type=Path, required=True)
     args = parser.parse_args()
@@ -292,4 +305,5 @@ if __name__ == "__main__":
             args.helper.resolve(),
             generation=args.generation,
             admission=args.admission,
+            receive=args.receive,
         )

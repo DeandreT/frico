@@ -146,6 +146,11 @@ def _plan(
     geometry, identity, installed = _binding(pins, *paired)
     if file_hash(frame) != pins.root:
         raise ValueError("wrong installed root")
+    if (
+        candidate.expected.sha256 == bytes.fromhex(pins.root)
+        or candidate.expected.measurement == bytes.fromhex(paired[2].measurement)
+    ):
+        raise ValueError("Frame matches installed root")
     binding = _pin(candidate.provenance) + installed
     chunks = _candidate(path, candidate.expected)
     return encode(candidate.expected, chunks, geometry, identity, binding)

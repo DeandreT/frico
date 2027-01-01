@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Generated, offline mount fixture only. Never linked into PID 1 or the installer.
 #[cfg(feature = "guest-fixture")]
+#[allow(dead_code)] // The receiver also uses inspection and cold verification.
 #[path = "../src/state_generation.rs"]
 mod generation;
 #[cfg(feature = "guest-fixture")]

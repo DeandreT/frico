@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Generated QEMU fixture only. No receiver, device arguments or real inventory.
+//! Generated QEMU fixture only. No device arguments or real inventory.
 #[allow(dead_code)]
 #[path = "../../ufs/src/inventory.rs"]
 mod inventory;
@@ -17,6 +17,24 @@ mod admission;
 #[cfg(feature = "guest-fixture")]
 #[path = "../src/frame_admission.rs"]
 mod frame_admission;
+#[cfg(feature = "guest-fixture")]
+#[path = "../src/frame_receive.rs"]
+mod frame_receive;
+#[cfg(feature = "guest-fixture")]
+#[path = "../src/frame_stage.rs"]
+mod frame_stage;
+#[cfg(feature = "guest-fixture")]
+#[allow(dead_code)]
+#[path = "../src/protocol.rs"]
+mod protocol;
+#[cfg(feature = "guest-fixture")]
+#[allow(dead_code)]
+#[path = "../../full/src/transport.rs"]
+mod transport;
+#[cfg(feature = "guest-fixture")]
+fn mount(_: &str, _: &str, _: &str, _: libc::c_ulong, _: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
 #[cfg(feature = "guest-fixture")]
 #[path = "../src/state_generation.rs"]
 mod generation;
@@ -88,7 +106,7 @@ fn run() -> io::Result<()> {
     fs::create_dir("/state")?;
     let mode = fs::read_to_string("/case")?;
     #[cfg(feature = "guest-fixture")]
-    if mode.starts_with("admit-") {
+    if mode.starts_with("admit-") || mode.starts_with("receive-") {
         admission::exercise(&mode)?;
         eprintln!("OFFLINE_PASS {mode}");
         return Ok(());

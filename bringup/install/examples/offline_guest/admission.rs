@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Generated local expectations only. No transport or file receiver.
+//! Generated local expectations only.
 use crate::frame_admission::{Trusted, admit};
+use crate::frame_receive::{Phase, receive};
 use crate::plan::hash;
 use crate::reader::Expected;
 use crate::{guest, require};
+use std::io::Write;
 use std::{fs, io};
 
 pub(super) fn exercise(case: &str) -> io::Result<()> {
@@ -24,6 +26,46 @@ pub(super) fn exercise(case: &str) -> io::Result<()> {
         },
         installed_length: if case == "admit-length" { 65535 } else { 65536 },
     };
+    if let Some(mode) = case.strip_prefix("receive-") {
+        let result = receive(
+            &raw,
+            local,
+            guest::setup,
+            || {
+                let mut tty = crate::transport::raw_tty("/dev/hvc0")?;
+                tty.write_all(b"READY\n")?;
+                Ok(tty)
+            },
+            &hash(b"Frame wire fixture only"),
+            || require(mode != "linked", "stop after link"),
+        );
+        let (phase, error) = match result {
+            Ok(()) => return require(mode == "ok", "unexpected delivery"),
+            Err(failure) => failure,
+        };
+        eprintln!("RECEIVE {phase:?}: {error}");
+        if mode == "ack" {
+            // Withholding the byte expires raw_tty's VTIME. read_exact
+            // sees EOF; a wrong byte would be a different failure.
+            return require(
+                phase == Phase::ReceiptOrAck && error.kind() == io::ErrorKind::UnexpectedEof,
+                "expected missing ACK",
+            );
+        }
+        let (wanted, reason) = match mode {
+            "dirty" => (Phase::Admission, "unclean ext4"),
+            "conflict" => (Phase::Admission, "existing Frame delivery"),
+            "unsupported" => (Phase::Admission, "unsupported offline state"),
+            "same-sha" | "same-measurement" => (Phase::Admission, "Frame matches installed root"),
+            "damage" => (Phase::Staging, "Frame chunk digest"),
+            "linked" => (Phase::FilePublished, "stop after link"),
+            _ => return Err(error),
+        };
+        return require(
+            phase == wanted && error.to_string() == reason,
+            "wrong receive outcome",
+        );
+    }
     let expected = match case {
         "admit-prefix" | "admit-suffix" => None,
         "admit-table" => Some("unapproved Frame operation"),
@@ -41,10 +83,16 @@ pub(super) fn exercise(case: &str) -> io::Result<()> {
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     let mut entered = false;
-    let result = admit(&raw, local, guest::setup, |_, _| {
-        entered = true;
-        Ok(())
-    });
+    let result = admit(
+        &raw,
+        local,
+        guest::setup,
+        |_| Ok(()),
+        |_, _, _| {
+            entered = true;
+            Ok(())
+        },
+    );
     match expected {
         None => {
             result?;

@@ -46,7 +46,8 @@ pub fn admit<T>(
     raw: &[u8],
     local: Trusted<'_>,
     controller: impl Fn() -> io::Result<PathBuf>,
-    consumer: impl FnOnce(Frame<'_>, &Volume<'_>) -> io::Result<T>,
+    preflight: impl FnOnce(&Expected) -> io::Result<()>,
+    consumer: impl FnOnce(Frame<'_>, &Volume<'_>, &dyn Fn() -> io::Result<()>) -> io::Result<T>,
 ) -> io::Result<T> {
     require(hash(raw) == local.operation, "unapproved Frame operation")?;
     let (frame, installed) =
@@ -80,19 +81,29 @@ pub fn admit<T>(
         spec: installed.spec,
         size: local.installed_length,
     };
-    {
+    let references = || {
         for role in &ROLES[1..] {
             unique(rows, role)?;
         }
         let boot = open_checked(unique(rows, "boot")?, File::options().read(true))?;
-        Plan::check_references(rows, &boot, installed.references)?;
-    }
-    volume.mounted(false, || volume.original())?;
-    require(
-        controller()? == host && scan()? == live,
-        "Frame inventory changed",
-    )?;
-    consumer(frame, &volume)
+        Plan::check_references(rows, &boot, installed.references)
+    };
+    let inventory = || {
+        require(
+            controller()? == host && scan()? == live,
+            "Frame inventory changed",
+        )
+    };
+    references()?;
+    volume.mounted(false, || {
+        volume.original()?;
+        preflight(&frame.expected)
+    })?;
+    inventory()?;
+    consumer(frame, &volume, &|| {
+        inventory()?;
+        references()
+    })
 }
 
 #[test]
