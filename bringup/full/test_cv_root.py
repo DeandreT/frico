@@ -13,7 +13,7 @@ from unittest.mock import patch
 import cv_guest
 from cv_guest import CV, exclude, measure, sha256
 import cv_root
-from pack import entries, pack, verify_cv_layers
+from pack import entries, pack, verified_cv_masks, verify_cv_layers
 from state_spec import StateSpec
 from storage import verity_digest
 
@@ -193,6 +193,63 @@ class Packer(unittest.TestCase):
                     cv_excluded=manual,
                 )
 
+    def test_persistent_0511_masks_follow_verification(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        kernel = Path(tmp.name) / "kernel"
+        image = Path(tmp.name) / "selection"
+        image.touch()
+        os.truncate(image, cv_guest.FRAME_0511.size)
+        pin = "a" * 64
+        prefix = "private/etc/systemd/system/"
+        expected = {
+            prefix + name
+            for name in (
+                "swapfile.service",
+                "home-swapfile.swap",
+                "hibernate-prepare.service",
+                "iio-sensor-proxy.service",
+            )
+        }
+        archive = entries(None, [])
+        with patch("cv_root.guest", return_value=pin) as guest:
+            for persistent, profile in ((False, "0.5.11"), (True, "unknown")):
+                with self.assertRaisesRegex(ValueError, "persistent Frame"):
+                    verified_cv_masks(
+                        archive,
+                        image,
+                        kernel,
+                        pin,
+                        persistent=persistent,
+                        profile=profile,
+                    )
+            with self.assertRaisesRegex(ValueError, "selected Frame"):
+                verified_cv_masks(archive, image, kernel, pin, persistent=True)
+            guest.assert_not_called()
+            masks = verified_cv_masks(
+                archive, image, kernel, pin, persistent=True, profile="0.5.11"
+            )
+            guest.assert_called_once_with(
+                image, kernel, create=False, profile=cv_guest.FRAME_0511
+            )
+            self.assertEqual({e.path for e in masks}, expected)
+            for mask in masks:
+                self.assertEqual((mask.mode, mask.data), (0o120777, b"/dev/null"))
+                with self.assertRaisesRegex(ValueError, "conflicting system unit"):
+                    verified_cv_masks(
+                        [*archive, mask],
+                        image,
+                        kernel,
+                        pin,
+                        persistent=True,
+                        profile="0.5.11",
+                    )
+            guest.return_value = "b" * 64
+            with self.assertRaisesRegex(ValueError, "changed"):
+                verified_cv_masks(
+                    archive, image, kernel, pin, persistent=True, profile="0.5.11"
+                )
+
     def test_root_binding_and_repack(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             w = Path(tmp)
@@ -241,6 +298,8 @@ class Packer(unittest.TestCase):
                 self.assertIn(f"btrfs\n4096\n{pin}\n5\n".encode(), data)
                 self.assertIn(b"/dsp_service.service\0", data)
                 self.assertIn(b"/steamvr-program-ble.service\0", data)
+                self.assertNotIn(b"/swapfile.service\0", data)
+                self.assertNotIn(b"/iio-sensor-proxy.service\0", data)
                 spec.write_bytes(StateSpec("a" * 32, "0" * 64).encode())
                 with self.assertRaisesRegex(ValueError, "Frame root"):
                     pack(
