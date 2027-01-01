@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd};
 
 // Uncompressed ARM64 Frame 0.5.11 root. Keep all length accounting in u64.
@@ -26,6 +27,15 @@ impl Expected {
             .collect();
         format!("frame-{hex}.btrfs")
     }
+
+    fn validate(self) -> io::Result<()> {
+        require(
+            (4096..=MAX_ROOT_BYTES).contains(&self.size)
+                && self.size.is_multiple_of(4096)
+                && self.sha256 != self.measurement,
+            "invalid Frame expectations",
+        )
+    }
 }
 
 fn require(ok: bool, reason: &'static str) -> io::Result<()> {
@@ -34,6 +44,41 @@ fn require(ok: bool, reason: &'static str) -> io::Result<()> {
     } else {
         Err(io::Error::new(io::ErrorKind::InvalidData, reason))
     }
+}
+
+// Reject pre-existing targets, including dangling symlinks, before reading
+// input or writing data. linkat remains the atomic no-clobber guard.
+fn ensure_absent(dir: &File, name: &CString) -> io::Result<()> {
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: live directory fd, NUL-terminated basename, writable stat buffer.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } == 0
+    {
+        return Err(io::Error::from_raw_os_error(libc::EEXIST));
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ENOENT) {
+        Ok(())
+    } else {
+        Err(err)
+    }
+}
+
+// Advisory hint to evict clean cached pages before the pre-link rehash.
+// An independent cold reopen remains authoritative for persisted contents.
+fn drop_cache(file: &File) -> io::Result<()> {
+    // SAFETY: live file descriptor with a whole-file advisory range.
+    let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    if err != 0 {
+        return Err(io::Error::from_raw_os_error(err));
+    }
+    Ok(())
 }
 
 // Linux fsverity.h: SHA-256, 4096-byte blocks, no salt or signature.
@@ -49,6 +94,7 @@ fn enable(file: &File) -> io::Result<()> {
 
 /// Check an independently opened reader at offset zero. Never enable on reuse.
 pub fn verify(mut file: &File, expected: Expected) -> io::Result<()> {
+    expected.validate()?;
     #[repr(C)]
     struct Measurement {
         algorithm: u16,
@@ -77,12 +123,9 @@ pub fn verify(mut file: &File, expected: Expected) -> io::Result<()> {
 }
 
 pub fn stage(dir: &File, mut source: impl Read, expected: Expected) -> io::Result<()> {
-    require(
-        (4096..=MAX_ROOT_BYTES).contains(&expected.size)
-            && expected.size.is_multiple_of(4096)
-            && expected.sha256 != expected.measurement,
-        "invalid Frame expectations",
-    )?;
+    expected.validate()?;
+    let name = CString::new(expected.name())?;
+    ensure_absent(dir, &name)?;
     // No directory entry exists until the entire verified inode is ready.
     // SAFETY: live directory fd, static relative path and creation mode.
     let fd = unsafe {
@@ -115,9 +158,9 @@ pub fn stage(dir: &File, mut source: impl Read, expected: Expected) -> io::Resul
     drop(writer);
     enable(&reader)?;
     reader.sync_all()?;
+    drop_cache(&reader)?;
     verify(&reader, expected)?;
 
-    let name = CString::new(expected.name())?;
     // SAFETY: link the live unnamed inode into the pinned directory. linkat
     // refuses every existing entry, including dangling symlinks.
     if unsafe {

@@ -28,6 +28,33 @@ fn entries() -> Vec<std::ffi::OsString> {
     names
 }
 
+// Fail immediately if stage() reads input when preflight checks must reject.
+struct NeverRead;
+
+impl Read for NeverRead {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        panic!("source read despite precheck failure");
+    }
+}
+
+// Create a conflicting entry after stage()'s precheck passes and before linkat.
+struct RaceCreate<'a, F: FnOnce() -> io::Result<()>> {
+    data: &'a [u8],
+    on_first_read: Option<F>,
+    bytes_read: usize,
+}
+
+impl<F: FnOnce() -> io::Result<()>> Read for RaceCreate<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(create) = self.on_first_read.take() {
+            create()?;
+        }
+        let n = self.data.read(buf)?;
+        self.bytes_read += n;
+        Ok(n)
+    }
+}
+
 // Kill the staging process on its next read after a complete chunk was written.
 struct Interrupted<'a>(&'a [u8]);
 
@@ -40,6 +67,68 @@ impl Read for Interrupted<'_> {
         }
         self.0.read(buf)
     }
+}
+
+fn verify_controls(name: &str, pin: Expected) -> io::Result<()> {
+    let mut bad = pin;
+    bad.sha256[0] ^= 1;
+    assert_ne!(bad.sha256, pin.measurement);
+    let mut wrong = pin;
+    wrong.measurement[0] ^= 1;
+    assert_ne!(wrong.measurement, pin.sha256);
+    for (case, error) in [
+        (Expected { size: 0, ..pin }, "invalid Frame expectations"),
+        (Expected { size: 4095, ..pin }, "invalid Frame expectations"),
+        (
+            Expected {
+                size: pin.size - 1,
+                ..pin
+            },
+            "invalid Frame expectations",
+        ),
+        (
+            Expected {
+                size: 10_737_418_240 + 4096,
+                ..pin
+            },
+            "invalid Frame expectations",
+        ),
+        (
+            Expected {
+                size: u64::MAX - 4095,
+                ..pin
+            },
+            "invalid Frame expectations",
+        ),
+        (
+            Expected {
+                measurement: pin.sha256,
+                ..pin
+            },
+            "invalid Frame expectations",
+        ),
+        (wrong, "Frame fs-verity measurement"),
+        (bad, "Frame readback"),
+        (
+            Expected {
+                size: pin.size - 4096,
+                ..pin
+            },
+            "Frame readback",
+        ),
+        (
+            Expected {
+                size: pin.size + 4096,
+                ..pin
+            },
+            "Frame readback",
+        ),
+    ] {
+        let file = File::open(name)?;
+        assert_eq!(verify(&file, case).unwrap_err().to_string(), error);
+    }
+    println!("FRAME_STAGE direct verify rejected invalid bounds, measurement, SHA and size");
+    Ok(())
 }
 
 fn controls(dir: &File, data: &[u8], pin: Expected) -> io::Result<()> {
@@ -56,7 +145,7 @@ fn controls(dir: &File, data: &[u8], pin: Expected) -> io::Result<()> {
     }
     for size in [10_737_418_240_u64 + 4096, u64::MAX - 4095] {
         assert_eq!(
-            stage(dir, data, Expected { size, ..pin })
+            stage(dir, NeverRead, Expected { size, ..pin })
                 .unwrap_err()
                 .to_string(),
             "invalid Frame expectations"
@@ -67,28 +156,24 @@ fn controls(dir: &File, data: &[u8], pin: Expected) -> io::Result<()> {
     bad.sha256[0] ^= 1;
     let mut wrong = pin;
     wrong.measurement[0] ^= 1;
+    for case in [
+        Expected { size: 0, ..pin },
+        Expected { size: 4095, ..pin },
+        Expected {
+            size: pin.size - 1,
+            ..pin
+        },
+        Expected {
+            measurement: pin.sha256,
+            ..pin
+        },
+    ] {
+        assert_eq!(
+            stage(dir, NeverRead, case).unwrap_err().to_string(),
+            "invalid Frame expectations"
+        );
+    }
     for (input, expected, error) in [
-        (
-            data,
-            Expected { size: 0, ..pin },
-            "invalid Frame expectations",
-        ),
-        (
-            data,
-            Expected {
-                size: pin.size - 1,
-                ..pin
-            },
-            "invalid Frame expectations",
-        ),
-        (
-            data,
-            Expected {
-                measurement: pin.sha256,
-                ..pin
-            },
-            "invalid Frame expectations",
-        ),
         (data, bad, "Frame SHA-256"),
         (data, wrong, "Frame fs-verity measurement"),
         (
@@ -114,11 +199,33 @@ fn controls(dir: &File, data: &[u8], pin: Expected) -> io::Result<()> {
     let name = pin.name();
     symlink("frame.btrfs", &name)?;
     assert_eq!(
-        stage(dir, data, pin).unwrap_err().kind(),
+        stage(dir, NeverRead, pin).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
     assert_eq!(fs::read_link(&name)?.to_str(), Some("frame.btrfs"));
     fs::remove_file(&name)?;
+
+    symlink("missing-target", &name)?;
+    assert_eq!(
+        stage(dir, NeverRead, pin).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        stage(
+            dir,
+            NeverRead,
+            Expected {
+                size: 10_737_418_240,
+                ..pin
+            }
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read_link(&name)?.to_str(), Some("missing-target"));
+    fs::remove_file(&name)?;
+
     let witness = File::create_new(&name)?;
     witness.set_len(pin.size)?;
     let inode = witness.metadata()?.ino();
@@ -128,14 +235,55 @@ fn controls(dir: &File, data: &[u8], pin: Expected) -> io::Result<()> {
         Some(libc::ENODATA)
     );
     assert_eq!(
-        stage(dir, data, pin).unwrap_err().kind(),
+        stage(dir, NeverRead, pin).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
     assert_eq!(fs::metadata(&name)?.ino(), inode);
     assert_eq!(fs::read(&name)?, vec![0; data.len()]);
     fs::remove_file(&name)?;
+    let non_dir = File::open("frame.btrfs")?;
+    assert_eq!(
+        stage(&non_dir, NeverRead, pin).unwrap_err().raw_os_error(),
+        Some(libc::ENOTDIR)
+    );
+    println!("FRAME_STAGE rejected pre-existing symlink, dangling symlink and file before reading");
+
+    let mut concurrent_inode = 0;
+    let mut file_race = RaceCreate {
+        data,
+        on_first_read: Some(|| {
+            let witness = File::create_new(&name)?;
+            witness.set_len(pin.size)?;
+            concurrent_inode = witness.metadata()?.ino();
+            Ok(())
+        }),
+        bytes_read: 0,
+    };
+    assert_eq!(
+        stage(dir, &mut file_race, pin).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(file_race.on_first_read.is_none());
+    assert_eq!(file_race.bytes_read, data.len());
+    assert_eq!(fs::metadata(&name)?.ino(), concurrent_inode);
+    assert_eq!(fs::read(&name)?, vec![0; data.len()]);
+    fs::remove_file(&name)?;
+
+    let mut link_race = RaceCreate {
+        data,
+        on_first_read: Some(|| symlink("missing-concurrent", &name)),
+        bytes_read: 0,
+    };
+    assert_eq!(
+        stage(dir, &mut link_race, pin).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(link_race.on_first_read.is_none());
+    assert_eq!(link_race.bytes_read, data.len());
+    assert_eq!(fs::read_link(&name)?.to_str(), Some("missing-concurrent"));
+    fs::remove_file(&name)?;
     assert_eq!(entries(), before);
-    println!("FRAME_STAGE preserved symlink and unverified file");
+    println!("FRAME_STAGE linkat preserved concurrent regular file and dangling symlink");
     Ok(())
 }
 
@@ -172,6 +320,7 @@ fn main() -> io::Result<()> {
     } else {
         assert!(!std::path::Path::new("/candidate").try_exists()?);
     }
+    verify_controls(&name, pin)?;
     let root = File::open(&name)?;
     verify(&root, pin)?;
     assert_eq!(root.metadata()?.nlink(), 1);

@@ -199,6 +199,17 @@ def exercise(work: Path, kernel: Path, helper: Path) -> None:
         )
         require(
             f"FRAME_STAGE measured {name}" in log
+            and "FRAME_STAGE direct verify rejected invalid bounds, measurement, SHA and size"
+            in log
+            and (
+                phase != "stage"
+                or (
+                    "FRAME_STAGE rejected pre-existing symlink, dangling symlink and file before reading"
+                    in log
+                    and "FRAME_STAGE linkat preserved concurrent regular file and dangling symlink"
+                    in log
+                )
+            )
             and "FRAME_CHECK_OK" in log
             and "FRAME_UNMOUNTED" in log
             and "Power down" in log,

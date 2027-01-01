@@ -128,29 +128,40 @@ Only the example includes `src/frame_stage.rs`. Its `stage` caller must
 already hold the verified offline state directory exclusively, provide a
 finite stream and independently trust the aligned length (up to the
 10,737,418,240-byte ARM64 Frame 0.5.11 root),
-SHA-256 and Linux fs-verity measurement. The fixture computes these from
-generated inputs. This operation does not authenticate a release, inspect
+SHA-256 and Linux fs-verity measurement. Both `stage` and `verify` enforce
+those length, alignment and distinct-digest checks. The fixture computes these
+from generated inputs. This operation does not authenticate a release, inspect
 the partition, select a root or change `/frame.btrfs`.
 
-Staging needs space for a full second image and its verity tree. It writes
-an unnamed file, syncs it, reopens it through procfs and closes the writer.
-After enabling and measuring verity, it reads back the full file and checks
-the length and SHA-256. `linkat` publishes only
-`frame-<64 lowercase measurement hex digits>.btrfs` and refuses any existing
-entry. Success requires directory sync. Before linking, interruption leaves
-no name. After linking, a stop or sync error can leave a verified file with
-uncertain durability. Inspect it independently; never overwrite it on retry.
+Staging needs space for a full second image and its verity tree. Before
+reading input or creating an unnamed file, it checks the pinned directory
+without following symlinks (`fstatat` with `AT_SYMLINK_NOFOLLOW`) and rejects
+any pre-existing destination, including dangling symlinks. It writes an unnamed
+file, syncs it, reopens it through procfs and closes the writer. After enabling
+verity and syncing the reader, it requests advisory page-cache eviction with
+`POSIX_FADV_DONTNEED`, checks the return code, then reads back the full file
+and verifies the measurement, length and SHA-256. Because `POSIX_FADV_DONTNEED`
+is advisory, the independent cold read-only reopen remains authoritative for
+persisted contents. `linkat` remains the atomic no-clobber publication step for
+`frame-<64 lowercase measurement hex digits>.btrfs` and refuses concurrent
+entries, including dangling symlinks, created after the precheck. Success
+requires directory sync. Before linking, interruption leaves no name. After
+linking, a stop or sync error can leave a verified file with uncertain
+durability. Inspect it independently; never overwrite it on retry.
 
 The full copy uses a 128 MiB generated root. Short streams exercise the
 5 and 10 GiB length declarations and a length whose low 32 bits match the
-input. The guest rejects larger declarations before copying.
-The guest kills a writer mid-copy and exercises invalid inputs and name
-conflicts. A second cold guest gets only the original expectations and a
-read-only disk, with no candidate stream. It checks the published file without
-enabling verity again. After each unmount the host checks ext4, compares both roots
-and the upper, home and work witnesses, and compares every guard and tail
-byte. This covers process interruption and clean remount, not flash power
-loss, available space on a real installation or OS compatibility.
+input. The guest rejects larger declarations and pre-existing entries before
+reading input. It kills a writer mid-copy, checks concurrent destination
+appearance after the precheck and exercises direct `verify` controls on
+freshly opened handles for invalid bounds, wrong measurements and valid
+measurements with mismatched SHA-256 or length. A second cold guest gets only
+the original expectations and a read-only disk, with no candidate stream. It
+checks the published file without enabling verity again. After each unmount the
+host checks ext4, compares both roots and the upper, home and work witnesses,
+and compares every guard and tail byte. This covers process interruption and
+clean remount, not flash power loss, available space on a real installation or
+OS compatibility.
 
 ## PCI UFS with six logical units
 
