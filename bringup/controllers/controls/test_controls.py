@@ -68,14 +68,14 @@ class Controls(unittest.TestCase):
                 ],
             )
             self.assertIn("REPORTED PAIRED", self.ui.lines[0])
-            self.assertEqual(self.ui.buttons, ("BACK",))
+            self.assertEqual(self.ui.buttons, ("BACK", "MODEL CHECK"))
             self.press("BACK")
 
     def test_known_or_changed_hands_and_unavailable(self) -> None:
         for status in ("away connected", "connected away", "bad", FileNotFoundError()):
             self.answers = ["unknown unknown", status]
             self.press("CONTROLLERS", "PAIR LEFT", "CONFIRM LEFT")
-            self.assertEqual(self.ui.buttons, ("BACK",))
+            self.assertEqual(self.ui.buttons, ("BACK", "MODEL CHECK"))
             self.press("BACK")
         self.assertTrue(all(op == [panel.STATION, "status"] for op in self.sent))
 
@@ -343,5 +343,11 @@ class Staging(unittest.TestCase):
             self.assertFalse((root / "usr/lib/frico/pico-station").exists())
             self.assertEqual(
                 {p.name for p in (root / "usr/libexec/frico/controls").iterdir()},
-                {"panel.py", "dashboard.py", "libpico_panel.so", "pico-station"},
+                {
+                    "panel.py",
+                    "dashboard.py",
+                    "model_check.py",
+                    "libpico_panel.so",
+                    "pico-station",
+                },
             )

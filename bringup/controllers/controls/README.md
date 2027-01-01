@@ -50,6 +50,36 @@ the driver's result separately from the next status. If stopping fails
 or the outcome is unknown, do not start another attempt while listening
 may still be active.
 
+### Controller model check
+
+Choose **Controllers → Model Check** even if station status is unavailable.
+The page refreshes once a second while open. Read the runtime version and
+the **Dashboard now** and **Drawing controllers** answers together. Each
+row names the hand first, then the selected render model. For example,
+**Left: Monado PICO 4 Right** would indicate a swapped model.
+
+Opening the dashboard can change SteamVR's answer. Choose **Check Hidden**
+and close the dashboard within 30 seconds using the [shortcut](#first-use).
+Wait three seconds, then reopen PICO Controls. Switching tabs alone won't
+work. The page keeps one sample for up to a minute, with its age. It checks
+that the dashboard reports hidden for a second and is still hidden after
+the read. If setup keeps it open, the sample stays unavailable. **Back**
+discards the check. Nothing is logged or saved.
+
+The check uses the public [OpenVR 2.18.4 C tables](https://github.com/ValveSoftware/openvr/blob/89a78f2224fae83a99334ee87609be92daed17f1/headers/openvr_capi.h).
+It resolves `/user/hand/left` and `/user/hand/right` through `IVRInput_012`,
+checks the connected controller's `Prop_RenderModelName_String` through
+`IVRSystem_026` and queries the `body` component with `IVRRenderModels_006`
+in the default controller mode. **Other** means a name outside the fixed
+list. **Unknown** includes missing interfaces, ambiguous hands and failed
+reads. Only recognized models get a body query.
+
+**Body flag** reports the component's `IsVisible` bit. SteamVR's drawing
+answer covers controllers over the application. Neither proves the wearer
+can see a model. `IVROverlay_029` reports dashboard visibility, which
+cannot identify the setup screen or a particular lesson. Compare these
+answers with what you saw in each state.
+
 ## Lens IPD
 
 Choose **Lens IPD** to measure the current separation. Adjust the proposed

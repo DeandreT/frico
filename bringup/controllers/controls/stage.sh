@@ -11,7 +11,7 @@ bin=$root/usr/libexec/frico/controls
 wants=$root/etc/systemd/user/steamvr.service.wants
 mkdir "$root"
 mkdir -p "$bin" "$wants"
-install -m644 "$here/dashboard.py" "$here/panel.py" "$bin/"
+install -m644 "$here/dashboard.py" "$here/panel.py" "$here/model_check.py" "$bin/"
 if [ "${4-}" = --observe-init ]; then
     sed -i 's/^OBSERVE_INIT = False$/OBSERVE_INIT = True/' "$bin/dashboard.py"
     grep -qx 'OBSERVE_INIT = True' "$bin/dashboard.py"

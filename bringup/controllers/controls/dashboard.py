@@ -46,7 +46,7 @@ FONT = dict(
 def boxes(buttons: tuple[str, ...]) -> Iterator[tuple[str, int, int, int, int]]:
     for i, label in enumerate(buttons):
         x = 32 + i * 264
-        if label in ("YES, RESTART", "SETUP REPORT"):
+        if label in ("YES, RESTART", "SETUP REPORT", "MODEL CHECK"):
             # Keep confirmation clear of every preceding target, including Cancel.
             x = 32 + 3 * 264
         wide = i == len(buttons) - 1 or label == "RESTART TO FASTBOOT"
@@ -253,8 +253,16 @@ def interact(vr: Overlay, panel: Panel, stopped: Callable[[], bool]) -> None:
                     panel.click(hit)
                     dirty = True
                 pressed = None
-        if dirty:
+        # Text-only refreshes leave button positions and in-flight presses intact.
+        refreshed = False
+        if panel.models:
+            report = panel.models.update(vr.api, bool(active))
+            if report and report != (panel.title, panel.lines):
+                panel.title, panel.lines = report
+                refreshed = True
+        if dirty or refreshed:
             vr.paint(panel)
+        if dirty:
             ready = time.monotonic() + 0.4
         time.sleep(0.04 if active else 0.25)
 
