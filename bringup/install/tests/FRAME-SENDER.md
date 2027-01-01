@@ -41,7 +41,56 @@ cannot freeze files or roll back bytes already sent.
   failure after authorization leaves receiver state uncertain. Never
   automatically retry or switch roles.
 
+## Deferred maintenance feed
+
+Use `frame_feed.feed` with the independently approved `frame_assembly.Identity`
+and the same reviewed bytes, candidate and predecessor pins used for packing.
+Keep the original private package parent under exclusive custody. Retain the
+approval separately; never reconstruct it from the package.
+
+```python
+outcome = frame_feed.feed(
+    selection, candidate, reviewed=reviewed_plan, images=images, media=media,
+    frame=installed_root, pins=pins, package=receiver, approved=identity,
+    init=release_init, board=board,
+)
+```
+
+The feed verifies the assembly and prepares the sender offline, then prompts
+for one newline-terminated absolute ACM path. An embedding caller may pass
+`endpoint=choose_new_acm` instead; that zero-argument callback returns a
+`Path` only after readiness. The operator identifies the newly connected
+device. The feed checks the terminal and authenticates the peer against
+the reviewed operation. It does not boot, discover or reconnect a device.
+
+`records/claimed` is the existing packing claim. After peer authentication
+and before authorizing a write, the feed exclusively creates
+`frame-delivery-<archive_sha256>.claimed` **beside** the receiver directory,
+syncs the file and parent, and checks the verified package on both sides of
+the claim. Preserve the marker even after a failure. Moving or copying the
+package to a different parent loses that custody history.
+
+- Preflight, endpoint and authentication failures before creation do not
+  consume a new delivery attempt. An existing marker refuses delivery.
+- `DeliveryUnconfirmed` means the attempt was claimed without a verified
+  readback. The underlying cause includes claim sync failure, input drift
+  or an invalid receipt. An interrupted process may leave only the marker.
+- `frame_sender.AckUnconfirmed` preserves verified readback with an
+  unconfirmed ACK. A normal return is `frame_sender.AckWritten`.
+- `CleanupFailed.outcome` retains `AckWritten` if terminal cleanup fails
+  after the ACK write. On earlier failures a cleanup error adds a note to
+  the primary exception.
+
+No result proves activation. Reconcile uncertain outcomes independently;
+never clear the claim or move the package to retry.
+
 ## Generated checks
+
+In the paired Python environment, `python3 -B -m unittest -v test_frame_feed`
+uses generated assembly inputs, the Android packing tools and a private
+PTY. It substitutes the paired evidence, release pins and ELF check as in
+`test_frame_assembly` and exercises the authenticated sender with a synthetic
+peer. It does not require USB or a running guest.
 
 Use the [native example and paired host environment](FRAME-WIRE.md#local-socket-pair):
 
