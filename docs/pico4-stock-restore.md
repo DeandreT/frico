@@ -1,8 +1,16 @@
 # Standard consumer PICO 4: boot experiments and recovery choices
 
-Choose the experiment by the question you want to answer and the loss you can tolerate. Frico has a [dedicated temporary installer](../bringup/install/README.md) for paired `userdata` and `boot` images. Installation and [exact boot restoration](../bringup/install/RESTORE.md) have guest coverage. Neither has been demonstrated on a retail headset.
+**Data loss:** Starting Android over Linux `userdata` may reformat it. If stock `boot` is in place and `userdata` has changed or its contents are uncertain, **do not select START, reboot or force a restart**. See [Returning to stock](#returning-to-stock).
 
 ## What has worked
+
+### Normal start from installed boot
+
+On a standard consumer PICO 4 with an **engineering bootloader**, the [temporary installer](../bringup/install/README.md) kept the existing [guarded Linux `userdata` (#1226)](https://github.com/DeandreT/frico/issues/1226) in place. [Authenticated target readback](https://github.com/DeandreT/frico/issues/1493) matched the 66,756,608-byte `boot` prefix written during installation. The installer left the suffix unwritten. There was no whole-partition readback or confirmation that the receiver consumed the host’s acknowledgment.
+
+The wearer confirmed that the first normal start reached Steam setup. The [required update failed with error (2)](https://github.com/DeandreT/frico/issues/1504). Setup completion, stable operation and gameplay remain unverified.
+
+The [earlier paired startup checks](https://github.com/DeandreT/frico/issues/1241#issuecomment-8174394524) used virtual disks. The physical installation does not establish support for the [stock retail bootloader](#earlier-observations-and-refusals). [Exact boot restoration](../bringup/install/RESTORE.md) has guest coverage only. Restoring saved Android `userdata` remains unproven on a headset.
 
 ### Graphical login from RAM
 
