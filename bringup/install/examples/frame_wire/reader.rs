@@ -70,6 +70,11 @@ impl<'a> Frame<'a> {
         )?;
         // Borrow from the plan only after comparing the complete local binding.
         let spec = state_spec::parse(&raw[end + 64 + CONTEXT..])?;
+        require(
+            expected.sha256 != binding[32..64]
+                && expected.measurement.map(|b| format!("{b:02x}")).concat() != spec.measurement,
+            "Frame matches installed root",
+        )?;
         let capacity = u64::from_le_bytes(binding[PINS..PINS + 8].try_into().unwrap());
         let luns = &binding[PINS + 8..CONTEXT - 1];
         require(

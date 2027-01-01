@@ -21,7 +21,7 @@ GEOMETRY = (
 )
 
 
-def context(case: str, state: StateSpec) -> bytes:
+def inputs(case: str, state: StateSpec) -> dict[str, bytes]:
     geometry = GEOMETRY
     if case == "geometry":
         geometry = geometry.replace(b"4096 other", b"4088 other")
@@ -48,20 +48,32 @@ def context(case: str, state: StateSpec) -> bytes:
     binding = pins + struct.pack("<Q6sB", capacity, links, suffix) + spec
     chunk = sha(b"C" * 4096)
     expected = Expected(4096, chunk, verity(4096, bytearray(chunk)))
+    if case == "same-sha":
+        binding = binding[:32] + chunk + binding[64:]
+    if case == "same-measurement":
+        binding = (
+            binding[: -len(spec)]
+            + replace(state, measurement=expected.measurement.hex()).encode()
+        )
     raw = encode(expected, [chunk], sha(geometry), identity, binding)
     pin = sha(raw)
     if case == "table":
         raw = encode(expected, [bytes(32)], sha(geometry), identity, binding)
     if case == "receipt":
         binding = pins[:64] + sha(b"other receipt") + binding[96:]
-    files = {
+    return {
         "frame.plan": raw,
         "frame.pin": pin,
         "frame.binding": binding,
         "geometry": geometry,
         "candidate.measurement": expected.measurement,
     }
-    entries = [CpioEntry(k, stat.S_IFREG | 0o400, v) for k, v in files.items()]
+
+
+def context(case: str, state: StateSpec) -> bytes:
+    entries = [
+        CpioEntry(k, stat.S_IFREG | 0o400, v) for k, v in inputs(case, state).items()
+    ]
     return gzip.compress(encode_cpio_newc(entries))
 
 

@@ -46,7 +46,7 @@ recovery readiness or authorize a later transfer. Revalidate before use.
 ## Read-only admission on the target
 
 `frame_admission::admit` takes the complete operation bytes, local `Trusted`
-inputs, a controller selector and a consumer. The caller authenticates the
+inputs, a controller selector, a read-only preflight and a consumer. The caller authenticates the
 plan digest, candidate expectations, geometry digest, exact binding and
 installed root length before use. Obtain that length separately from the
 retained installation evidence: the wire header describes the **new** file.
@@ -61,7 +61,8 @@ The [offline volume](offline/README.md) checks guarded ext4, mounts it
 read-only without replay and measures the existing root at the trusted
 length. It never enables verity or streams the old root. Only after normal
 unmount, exclusive reopen and a fresh matching inventory does the consumer
-receive the verified reader factory and volume. Maintain the same quiescent
+receive the verified reader factory, volume and a callback to recheck the
+original inventory and companion hashes. Maintain the same quiescent
 PID 1 environment through use. Admission issues no receipt and makes no
 claim that file delivery, staging or boot succeeded.
 
@@ -76,6 +77,43 @@ byte, companion corruption and incorrect guard, identity or installed root.
 Synchronous discovery fixes the fixture's disk order. The target compares
 the actual sysfs links, never derives LUNs from disk names. This supplies
 no missing historical placement evidence for physical media.
+
+## Receiving into guarded state
+
+`frame_receive::receive` joins the [single-use sender](FRAME-SENDER.md)
+to the offline volume. Only the generated PID 1 example calls it. The
+caller supplies the trusted context, key, controller and connection factory.
+Before connecting, the receiver rejects a match on either installed digest,
+occupied file, state or partial names (including dangling links), and
+unsupported source state using the migration walker. It authenticates the
+complete local plan and rechecks placement and references before mounting
+writable. No file operation selects boot or replaces a volume.
+
+Publication has two independent commits. The receiver links and syncs
+`frame-<measurement>.btrfs`, then copies [writable state](STATE-GENERATION.md)
+and renames the partial directory to `state-<measurement>` without replacement.
+It syncs and unmounts, flushes the exclusive block device cache and remounts
+read-only without replay. It measures the original, verifies the published
+file's fs-verity and SHA-256, compares selected state contents, ownership,
+modes and links and checks for empty work and no partial. After unmount and
+another inventory and reference check it sends the receipt and waits for `.`.
+
+Errors report the last phase reached. A failed sync can leave a name visible
+before the phase advances. After authorization, preserve and inspect both
+names, partials and filesystem cleanliness before deciding what happened.
+Never replay a dirty original, remove conflicts or automatically retry.
+`ReceiptOrAck` means both publications passed readback; the peer may already
+have the receipt. Only target success confirms it consumed the ACK. Neither
+outcome selects a root for boot.
+
+Use the [measured-state command](MEASURED-STATE.md) with `--receive` in
+place of `--generation` and the paired host `PYTHONPATH` above. The guest
+uses generated predecessor evidence and a public test key. The host supplies
+the small disk binding at the paired verifier boundary, calls the real
+sender and inspects detached disks. This exercises a 4 KiB file, synthetic
+dirty flags, conflicts, unsupported state, bad data, a controlled error
+after the link, lost ACK and success. It does not simulate a power cut,
+prove available space for a full image or establish physical placement.
 
 ## Generated fixtures
 

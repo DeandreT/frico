@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! One legacy-to-measured migration on an exclusively held offline volume.
+use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata};
 use std::io;
@@ -23,6 +24,10 @@ impl Measurement {
 
     pub fn state(&self, volume: &Path) -> PathBuf {
         volume.join(format!("state-{}", self.hex()))
+    }
+
+    pub fn partial(&self, volume: &Path) -> PathBuf {
+        volume.join(format!(".state-{}.partial", self.hex()))
     }
 }
 
@@ -51,7 +56,7 @@ fn check(rc: libc::c_int) -> io::Result<()> {
 }
 
 // Never silently lose ACLs, capabilities or OverlayFS metadata.
-fn attributes(src: &CString, dst: &CString) -> io::Result<()> {
+fn attributes(src: &CString, dst: Option<&CString>) -> io::Result<()> {
     let mut names = vec![0u8; 65536];
     // SAFETY: both names are terminated; buffers are sized for the supplied lengths.
     unsafe {
@@ -61,6 +66,7 @@ fn attributes(src: &CString, dst: &CString) -> io::Result<()> {
         }
         for name in names[..n as usize].split_inclusive(|&b| b == 0) {
             require(name.starts_with(b"user.") && !name.starts_with(b"user.overlay."))?;
+            let Some(dst) = dst else { continue };
             let mut value = vec![0u8; 65536];
             let len = libc::lgetxattr(
                 src.as_ptr(),
@@ -90,7 +96,7 @@ fn metadata(src: &Path, dst: &Path, m: &Metadata) -> io::Result<()> {
     if !m.is_symlink() {
         fs::set_permissions(dst, m.permissions())?;
     }
-    attributes(&from, &to)?;
+    attributes(&from, Some(&to))?;
     let times = [
         libc::timespec {
             tv_sec: m.atime(),
@@ -169,39 +175,96 @@ fn copied_link(relative: &Path, target: PathBuf, parents: usize) -> io::Result<O
     home_link(target, parents).map(Some)
 }
 
-fn copy(src: &Path, dst: &Path, dev: u64, relative: &Path) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Inspect,
+    Copy,
+    Verify,
+}
+
+fn digest(mut file: File) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+fn walk(src: &Path, dst: &Path, dev: u64, relative: &Path, pass: Pass) -> io::Result<()> {
     let depth = relative.components().count();
     let m = src.symlink_metadata()?;
     require(m.dev() == dev && m.mode() & 0o6000 == 0 && depth <= 128)?;
-    let sync = if m.is_dir() {
-        fs::DirBuilder::new().mode(0o700).create(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            copy(&entry.path(), &dst.join(&name), dev, &relative.join(name))?;
-        }
-        Some(File::open(dst)?)
-    } else if m.is_symlink() {
+    let link = if m.is_symlink() {
         require(depth > 0)?;
         let Some(target) = copied_link(relative, fs::read_link(src)?, depth - 1)? else {
             return Ok(());
         };
+        Some(target)
+    } else {
+        None
+    };
+    if pass == Pass::Inspect {
+        attributes(&cpath(src)?, None)?;
+    }
+    if pass == Pass::Verify {
+        let new = dst.symlink_metadata()?;
+        require(
+            new.dev() == dev
+                && new.ino() != m.ino()
+                && new.mode() == m.mode()
+                && new.uid() == m.uid()
+                && new.gid() == m.gid(),
+        )?;
+    }
+    let sync = if m.is_dir() {
+        if pass == Pass::Copy {
+            fs::DirBuilder::new().mode(0o700).create(dst)?;
+        }
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            walk(
+                &entry.path(),
+                &dst.join(&name),
+                dev,
+                &relative.join(name),
+                pass,
+            )?;
+        }
+        if pass != Pass::Copy {
+            return Ok(());
+        }
+        Some(File::open(dst)?)
+    } else if let Some(target) = link {
+        if pass == Pass::Verify {
+            return require(fs::read_link(dst)?.as_os_str() == target.as_os_str());
+        }
+        if pass == Pass::Inspect {
+            return Ok(());
+        }
         symlink(target, dst)?;
         None
     } else if m.file_type().is_fifo() {
         // Only home is recursive. Recreate the node without opening either
         // pipe; the enclosing directory sync covers the new entry.
         require(depth > 0 && m.nlink() == 1)?;
+        if pass != Pass::Copy {
+            return Ok(());
+        }
         let name = cpath(dst)?;
         // SAFETY: name is a live, NUL-terminated destination path.
         check(unsafe { libc::mkfifo(name.as_ptr(), 0o600) })?;
         None
     } else {
         require(m.is_file() && m.nlink() == 1)?;
+        if pass == Pass::Inspect {
+            return Ok(());
+        }
         let mut input = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(src)?;
+        if pass == Pass::Verify {
+            return require(digest(input)? == digest(File::open(dst)?)?);
+        }
         let mut output = File::options()
             .write(true)
             .create_new(true)
@@ -230,7 +293,7 @@ fn directory(path: &Path, dev: u64) -> io::Result<bool> {
     }
 }
 
-fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> {
+fn settings(old: &Path, new: &Path, relative: &str, dev: u64, pass: Pass) -> io::Result<()> {
     let mut src = old.to_owned();
     for component in Path::new(relative) {
         src.push(component);
@@ -241,11 +304,17 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> 
     let mut dst = new.to_owned();
     for component in Path::new(relative) {
         dst.push(component);
-        fs::create_dir(&dst)?;
-        fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
+        if pass == Pass::Copy {
+            fs::create_dir(&dst)?;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
+        } else if pass == Pass::Verify {
+            require(directory(&dst, dev)?)?;
+        }
     }
     if relative == WIFI {
-        fs::set_permissions(&dst, fs::Permissions::from_mode(0o700))?;
+        if pass == Pass::Copy {
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o700))?;
+        }
         for entry in fs::read_dir(&src)? {
             let entry = entry?;
             if !entry.file_name().as_bytes().ends_with(b".nmconnection") {
@@ -253,11 +322,12 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> 
             }
             let m = entry.path().symlink_metadata()?;
             require(m.is_file() && m.uid() == 0 && m.gid() == 0 && m.mode() & 0o7777 == 0o600)?;
-            copy(
+            walk(
                 &entry.path(),
                 &dst.join(entry.file_name()),
                 dev,
                 Path::new(""),
+                pass,
             )?;
         }
     } else {
@@ -267,24 +337,18 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64) -> io::Result<()> 
             result => {
                 let m = result?;
                 require(m.is_file() && m.uid() == 0 && m.gid() == 0 && m.mode() & 0o111 == 0)?;
-                copy(&witness, &new.join(WITNESS), dev, Path::new(""))?;
+                walk(&witness, &new.join(WITNESS), dev, Path::new(""), pass)?;
             }
         }
     }
-    while dst != new {
+    while pass == Pass::Copy && dst != new {
         File::open(&dst)?.sync_all()?;
         dst.pop();
     }
     Ok(())
 }
 
-/// Caller owns a verified, quiescent noatime mount without submounts and
-/// supplies the staged root's verified fs-verity measurement, not its SHA-256.
-pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
-    let parent = File::open(volume)?;
-    let dev = parent.metadata()?.dev();
-    let root = measurement.frame(volume).symlink_metadata()?;
-    require(root.is_file() && root.dev() == dev && root.len() > 0)?;
+fn contents(volume: &Path, stage: &Path, dev: u64, pass: Pass) -> io::Result<()> {
     let home = volume.join("home");
     let upper = volume.join("upper");
     require(directory(&home, dev)? && directory(&upper, dev)?)?;
@@ -299,7 +363,41 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
             Ok(_) => return Err(io::Error::other("unresolved installed trial")),
         }
     }
-    let stage = volume.join(format!(".state-{}.partial", measurement.hex()));
+    let fresh = stage.join("upper");
+    walk(&home, &stage.join("home"), dev, Path::new(""), pass)?;
+    settings(&upper, &fresh, WIFI, dev, pass)?;
+    settings(&upper, &fresh, "var/lib", dev, pass)
+}
+
+pub fn inspect(volume: &Path, measurement: Measurement) -> io::Result<()> {
+    contents(
+        volume,
+        &measurement.state(volume),
+        volume.metadata()?.dev(),
+        Pass::Inspect,
+    )
+}
+
+pub fn verify(volume: &Path, measurement: Measurement) -> io::Result<()> {
+    let state = measurement.state(volume);
+    let dev = volume.metadata()?.dev();
+    require(
+        directory(&state, dev)?
+            && directory(&state.join("upper"), dev)?
+            && directory(&state.join("work"), dev)?
+            && fs::read_dir(state.join("work"))?.next().is_none(),
+    )?;
+    contents(volume, &state, dev, Pass::Verify)
+}
+
+/// Caller owns a verified, quiescent noatime mount without submounts and
+/// supplies the staged root's verified fs-verity measurement, not its SHA-256.
+pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
+    let parent = File::open(volume)?;
+    let dev = parent.metadata()?.dev();
+    let root = measurement.frame(volume).symlink_metadata()?;
+    require(root.is_file() && root.dev() == dev && root.len() > 0)?;
+    let stage = measurement.partial(volume);
     let final_name = measurement.state(volume);
     let from = cpath(&stage)?;
     let to = cpath(&final_name)?;
@@ -309,9 +407,7 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
         fs::create_dir(&fresh)?;
         fs::set_permissions(&fresh, fs::Permissions::from_mode(0o755))?;
         fs::create_dir(stage.join("work"))?;
-        copy(&home, &stage.join("home"), dev, Path::new(""))?;
-        settings(&upper, &fresh, WIFI, dev)?;
-        settings(&upper, &fresh, "var/lib", dev)?;
+        contents(volume, &stage, dev, Pass::Copy)?;
         for dir in [&fresh, &stage.join("work"), &stage] {
             File::open(dir)?.sync_all()?;
         }
