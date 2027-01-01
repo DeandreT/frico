@@ -30,8 +30,25 @@ python3 -m frico_xr_driver.pico_driver stage --frame \
 ```
 
 Use the `pico4-runtime` archive pool including the Basalt delta for the
-provider step. The layer supplies versioned OpenCV, fmt and codec/math
-libraries and leaves the system loader and libc in place. Layer `providers`
+provider step. The default `--profile 0.3.0` supplies versioned OpenCV,
+fmt and codec/math libraries and leaves the system loader and libc in place.
+
+For **0.5.11**, replace only the provider command above. Point `FRAME_ROOT`
+at the matching restored base before adding any overlays:
+
+```bash
+python3 -m frico_xr_driver.frame_libraries --profile 0.5.11 \
+  --base-root "$FRAME_ROOT" --inputs-dir "$PKG_DIR" --output "$WORK/providers"
+```
+
+The profile checks the native fmt and JPEG XL links and backing libraries
+and rejects collisions before staging. Only `blas`, `cblas`, `imath`,
+`lapack`, `opencv` and `openexr` contribute versioned files and links
+under `/usr/lib`. Use a fresh output; never layer the older provider tree
+over this base. Keep the `frame-pico` plugin at
+`/usr/share/steamvr-monado/bin/linuxarm64/driver_monado.so`.
+
+Layer `providers`
 and `frame-driver` above the verified `pico-only` board export alongside
 the [private login layer](../session/README.md#physical-steam-frame-login-layer).
 The driver step verifies both the existing board plugin and its replacement.
