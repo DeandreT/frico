@@ -78,8 +78,17 @@ signature applies only to the original. Record the derivative's own SHA-256
 and calculate any storage measurement from that exact copy.
 
 Select the matching [offline repair layer](../steam-repair/README.md#offline-staging-for-steamos-0511)
-separately. The packer still requests the default CV profile, and the
+separately. The packer CLI still requests the default CV profile, and the
 10 GiB volume exceeds the ordinary loader's 6 GiB limit.
+
+For persistent 0.5.11, `pack.verified_cv_masks` checks the selected image
+against this profile before returning additional system masks. Both
+`swapfile.service` (creates 1 GiB on a fresh home) and `home-swapfile.swap`
+are wanted by `swap.target`. `hibernate.target` separately pulls in
+`hibernate-prepare.service` for temporary swap. The fourth mask blocks
+`iio-sensor-proxy.service`: FastRPC device rules can request it even without
+a boot target link. Keep `swap.target`, zram and the PICO sensor services
+available. These masks neither remove existing files nor change firmware.
 
 ## Pack and seal (0.3.0)
 

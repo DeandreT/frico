@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 
+from cv_guest import DEFAULT, FRAME_0511
 import cv_root
 from frico_native.pins import KERNEL_PIN
 from frico_vm._board_layer import open_verified_board_layer
@@ -246,6 +247,45 @@ def verify_cv_layers(archive: list[CpioEntry]) -> None:
             raise ValueError(f"overlay conflicts with CV exclusion: {entry.path}")
 
 
+def mask_unit(paths: set[str], unit: str) -> CpioEntry:
+    name = f"private/etc/systemd/system/{unit}"
+    if name in paths:
+        raise ValueError(f"conflicting system unit {unit}")
+    return CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null")
+
+
+def verified_cv_masks(
+    archive: list[CpioEntry],
+    root: Path,
+    kernel: Path,
+    pin: str,
+    *,
+    persistent: bool,
+    profile: str = DEFAULT.version,
+) -> list[CpioEntry]:
+    """Verify the selected tree and return its additions to the common CV policy."""
+    verify_cv_layers(archive)
+    if profile == DEFAULT.version:
+        cv_root.verify(root, kernel, pin)
+        return []
+    if profile != FRAME_0511.version or not persistent:
+        raise ValueError("expected a supported persistent Frame profile")
+    cv_root.verify(root, kernel, pin, profile=FRAME_0511)
+    paths = {entry.path for entry in archive}
+    return [
+        mask_unit(paths, unit)
+        for unit in (
+            # swap.target wants both, even on a fresh bind-mounted home.
+            "swapfile.service",
+            "home-swapfile.swap",
+            # Hibernation independently provisions temporary disk swap.
+            "hibernate-prepare.service",
+            # Device activation must leave FastRPC to pico4-sensorspd.
+            "iio-sensor-proxy.service",
+        )
+    ]
+
+
 def frame_jobs(paths: set[str], *, cv_excluded: bool = False) -> list[CpioEntry]:
     """Keep incompatible Frame jobs out of the Phoenix boot transaction."""
     guards = []
@@ -261,10 +301,7 @@ def frame_jobs(paths: set[str], *, cv_excluded: bool = False) -> list[CpioEntry]
         # The Frame DSP manager lives under the omitted drivers/cv tree.
         units.append("dsp_service.service")
     for unit in units:
-        name = f"private/etc/systemd/system/{unit}"
-        if name in paths:
-            raise ValueError(f"conflicting system unit {unit}")
-        guards.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
+        guards.append(mask_unit(paths, unit))
 
     # During startup the perf probe can swallow an interrupted shutdown.
     # Wait for a live status reply (idle or recording), then let systemd
@@ -473,9 +510,11 @@ def pack(
     permanent_profile(archive, binary, permanent_return)
     installed_trial_profile(archive, binary, installed_trial)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
+    cv_masks = []
     if cv_kernel is not None:
-        verify_cv_layers(archive)
-        cv_root.verify(root, cv_kernel, pin)
+        cv_masks = verified_cv_masks(
+            archive, root, cv_kernel, pin, persistent=persistent
+        )
     if stock_ram_trial:
         import stock_trial
 
@@ -498,6 +537,7 @@ def pack(
         archive.extend(
             frame_jobs(paths, cv_excluded=cv_excluded or cv_kernel is not None)
         )
+        archive.extend(cv_masks)
         for unit in (
             "etc.mount",
             "esp.mount",
@@ -511,10 +551,7 @@ def pack(
             # The initramfs ACM function already owns the controller.
             "usb-gadget.target",
         ):
-            name = f"private/etc/systemd/system/{unit}"
-            if name in paths:
-                raise ValueError(f"conflicting system unit {unit}")
-            archive.append(CpioEntry(name, stat.S_IFLNK | 0o777, b"/dev/null"))
+            archive.append(mask_unit(paths, unit))
     if persistent:
         if state_gib is not None:
             state = prepare(
