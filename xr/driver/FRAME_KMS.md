@@ -446,6 +446,36 @@ Generated host controls: compile `frame_sync_control.c` with `-std=gnu11
 -pthread` and assertions enabled, then run it and `python3 -B -m unittest
 test_frame_sync test_frame_first` from `xr/driver/tests`.
 
+#### Locate execution after a live match
+
+`--trace-scene` adds one overlay to `--trace-sync`. Use the same virtual
+first-image configuration. Mesa 26.3.3 calls `finish_fence` inside command
+handlers (including pipeline barriers) and again after command traversal
+and unbind. Each call flushes, waits with `OS_TIMEOUT_INFINITE`, then
+releases the reference. Event waits can still spin after this helper.
+All of these precede the queue's final flush (45).
+
+For the first selected single-buffer execution, slot kind 51 reserves a
+cursor. Its timestamp marks **reservation**. Only its aligned result word
+changes: command entries visited (including nested lists) times 16 plus
+the latest phase. No per-command clock or log slot. Kind 54 records return
+from `lvp_execute_cmds` before the sync probe withdraws its borrowed targets.
+
+Kinds 52 and 53 pair by anonymous scene ordinal in the call field.
+52 marks dispatch to the rasterizer. 53 requires the software fence count
+to reach rank under Mesa's existing mutex. The worker copies the ordinal
+before signaling and samples the cursor after unlocking. The submitter can
+already have resumed by then. No fence or scene is read back. A larger final
+ordinal proves further command entries after that sample; an unchanged
+ordinal cannot distinguish expensive work, descheduling or deadlock.
+Rank alone does not identify the object of a later wait.
+
+Use `Execution` only with a matching live sync and consistent queue history.
+Missing rank evidence stays unknown even with two pre-signal markers. The
+fifth scene emits cutoff 55; the entire extension uses at most eleven slots.
+Run `test_frame_scene` alongside the first-image controls and compile
+`frame_scene_control.c` with `-pthread` and assertions enabled.
+
 #### First-image slot reference
 
 Read the physical slot numbers in the original 128-record log. Kinds 1–9
