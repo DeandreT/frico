@@ -10,6 +10,10 @@ publish = false
 guest-fixture = []
 wire-fixture = ["guest-fixture"]
 
+[[example]]
+name = "frame_stage_guest"
+required-features = ["guest-fixture"]
+
 [dependencies]
 phoenix-ram-cooling = { path = "../power/ram" }
 libc = "=0.2.191"
