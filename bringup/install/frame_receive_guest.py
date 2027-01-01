@@ -109,7 +109,13 @@ def exchange(
         original(fd, data)
 
     host, peer = socket.socketpair()
-    with host, peer, subprocess.Popen(guest, cwd=work, stdin=peer, stdout=peer) as vm:
+    with (
+        host,
+        peer,
+        subprocess.Popen(
+            guest, cwd=work, stdin=peer.fileno(), stdout=peer.fileno()
+        ) as vm,
+    ):
         peer.close()
         host.setblocking(False)
         fd = host.fileno()
