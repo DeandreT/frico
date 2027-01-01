@@ -38,7 +38,7 @@
 +         targets.count = submit->signal_count;
 +         for (unsigned i = 0; i < targets.count; i++) {
 +            struct vk_sync *sync = submit->signals[i].sync;
-+            if (sync && !sync->flags && !submit->signals[i].value)
++            if (sync && !sync->flags && !submit->signals[i].signal_value)
 +               targets.sync[i] = sync;
 +         }
 +      }

@@ -3,6 +3,9 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 from frame_first import sync_relation
@@ -27,6 +30,57 @@ def stalled(early_wait: bool, result: int) -> list[bytes]:
 
 
 class SyncTests(unittest.TestCase):
+    def test_signal_filter_compiles_against_mesa_fields(self) -> None:
+        # Compile the patch's actual filter with the named Mesa 26.3.3 fields.
+        here = Path(__file__).parent
+        patch = (here / "frame_sync.patch").read_text().splitlines()
+        start = patch.index("+         for (unsigned i = 0; i < targets.count; i++) {")
+        end = patch.index("+         }", start)
+        loop = "\n".join(line.removeprefix("+") for line in patch[start : end + 1])
+        source = (
+            """
+#include <assert.h>
+#include "frame_sync.h"
+struct vk_sync { unsigned flags; };
+struct vk_sync_signal { struct vk_sync *sync; uint64_t stage_mask, signal_value; };
+struct submission { struct vk_sync_signal signals[4]; };
+int main(void) {
+   struct vk_sync binary = {0}, timeline = {1}, shareable = {2};
+   struct submission data = { .signals = {
+      {&binary, 1, 0}, {&timeline, 1, 0}, {&shareable, 1, 0}, {&binary, 1, 1}
+   }};
+   struct submission *submit = &data;
+   struct frame_targets targets = { .count = 4 };
+"""
+            + loop
+            + """
+   assert(targets.sync[0] == &binary);
+   assert(!targets.sync[1] && !targets.sync[2] && !targets.sync[3]);
+   return 0;
+}
+"""
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "signal-filter"
+            subprocess.run(
+                [
+                    "cc",
+                    "-std=c11",
+                    "-Wall",
+                    "-Werror",
+                    "-I",
+                    here,
+                    "-x",
+                    "c",
+                    "-",
+                    "-o",
+                    exe,
+                ],
+                input=source.encode(),
+                check=True,
+            )
+            subprocess.run([exe], check=True)
+
     def test_both_orders_still_fail(self) -> None:
         for early in (False, True):
             for result, label in enumerate(("different", "same")):
