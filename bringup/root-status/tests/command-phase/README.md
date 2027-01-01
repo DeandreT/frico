@@ -131,6 +131,14 @@ the output private. There is no service controller in the observer.
    sample at least 15 s after admission), terminal state or cutoff. Record
    any subsequent cleanup separately.
 
+   `incomplete=setup-process-access` means the process scan was denied in
+   `start-pre` with all selector slots and the main PID still zero and no
+   tracked processes. This record contributes no sample, exit or eligibility.
+   The observer keeps the same invocation and deadline and checks again
+   at its normal cadence. A generation change or restart breaks the join.
+   Denials once the launcher is recorded, or in the requested arm, remain
+   terminal. A cutoff with only incomplete records leaves startup unknown.
+
 5. **Optional requested arm, fresh equivalent boot.** Integrate the reader
    into the seat controller itself. Follow `observe_waiter.run`'s guest
    guards and `observe_waiter.observe`'s baseline, arming and deadlines.

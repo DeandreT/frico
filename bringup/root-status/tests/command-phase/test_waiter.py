@@ -194,6 +194,70 @@ class WaiterTests(unittest.TestCase):
             self.assertTrue(emit.call_args.kwargs["trial"]["window"])
             self.assertEqual(emit.call_args.kwargs["main_exit"], "unknown")
 
+    def test_incomplete_setup_scan(self) -> None:
+        # A process access denial during an earlier setup command must not
+        # score the sample, lose the invocation or renew the deadline.
+        bus = c.c_void_p()
+        for changed in (False, True):
+            ids = ["", "", LIVE.generation, LIVE.generation, LIVE.generation]
+            ids.append("cd" * 16 if changed else LIVE.generation)
+            if not changed:
+                ids.append(LIVE.generation)
+            with (
+                patch.object(observer, "generation", side_effect=ids),
+                patch.object(
+                    observer,
+                    "scalar",
+                    side_effect=lambda _, key: {
+                        "NRestarts": 0,
+                        "TimeoutStartUSec": 90 * S,
+                        "TimeoutStopUSec": 20 * S,
+                        "SubState": "start-pre" if emit.called else "dead",
+                        "MainPID": 0,
+                        "ControlGroup": "/user.slice/steamvr.service",
+                        "Result": "success",
+                    }[key],
+                ),
+                patch.object(observer.guest, "get", return_value=list(EMPTY)),
+                patch.object(
+                    observer.Processes,
+                    "scan",
+                    side_effect=[PermissionError(), ({}, set())],
+                ) as scan,
+                patch.object(observer, "emit") as emit,
+                patch.object(observer.time, "sleep"),
+                patch.object(
+                    observer, "now", side_effect=[1, 2, 3, 4, 5, 6, 7, 141 * S, 141 * S]
+                ),
+                patch.object(Path, "exists", return_value=False),
+                patch.object(Path, "read_text", return_value="generated"),
+            ):
+                observer.observe(bus, "natural", observer.Processes())
+                events = [call.kwargs for call in emit.call_args_list]
+                self.assertIn("incomplete", events[1])
+                self.assertNotIn("trial", events[1])
+                self.assertEqual(scan.call_count, 1 if changed else 2)
+                if changed:
+                    self.assertIn("invocation_gap", events[-1])
+                else:
+                    self.assertFalse(events[2]["trial"]["admission"])
+                    self.assertIn("observer_deadline", events[-1])
+
+    def test_denial_after_launcher_is_terminal(self) -> None:
+        with (
+            patch.object(observer, "generation", return_value=LIVE.generation),
+            patch.object(
+                observer,
+                "scalar",
+                side_effect=[0, 90 * S, 20 * S, "start-pre", 0, "/group"],
+            ),
+            patch.object(observer.guest, "get", side_effect=[EARLY.pre, EMPTY, EMPTY]),
+            patch.object(observer.Processes, "scan", side_effect=PermissionError),
+            self.assertRaises(PermissionError) as caught,
+        ):
+            observer.capture(c.c_void_p(), observer.Processes())
+        self.assertNotIsInstance(caught.exception, observer.IncompleteSetup)
+
     def test_manager_capture(self) -> None:
         records = {
             "generation": [171] * 16,
