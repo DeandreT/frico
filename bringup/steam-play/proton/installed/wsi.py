@@ -44,10 +44,11 @@ def renderer(lines: list[str]) -> tuple[int, bool, int, int]:
     xid = re.fullmatch(r"runtime XID b'([1-9]\d{0,9})'", window)
     a = re.fullmatch(r"wsi-boundary first (\d{1,8})", first)
     b = re.fullmatch(r"wsi-boundary second (\d{1,8})", second)
-    if not (mapped and xid and a and b):
+    flag = mapped[1] if mapped else None
+    if not (isinstance(flag, str) and xid and a and b):
         raise ValueError
     require(int(xid[1]) < 2**32)
-    return int(xid[1]), mapped[1] == "True", int(a[1]), int(b[1])
+    return int(xid[1]), flag == "True", int(a[1]), int(b[1])
 
 
 def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:

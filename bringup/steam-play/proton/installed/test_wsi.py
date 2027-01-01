@@ -68,7 +68,9 @@ def pair(size: int, mapped: bool = True) -> list[str]:
 
 class Routing(unittest.TestCase):
     def setUp(self) -> None:
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
         self.log = self.home / "readback.log"
 
     def test_supported_paths(self) -> None:
