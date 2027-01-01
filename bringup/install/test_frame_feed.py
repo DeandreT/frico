@@ -12,6 +12,7 @@ from pathlib import Path
 import select
 import sys
 import termios
+from typing import Any
 import unittest
 from unittest.mock import Mock, patch
 
@@ -151,7 +152,7 @@ class Feed(unittest.TestCase):
             if case == "late":
                 (f.out / "records/frame.trust").touch()
 
-        def restore(fd: int, when: int, attrs: list) -> None:
+        def restore(fd: int, when: int, attrs: list[Any]) -> None:
             original_restore(fd, when, attrs)
             if case.endswith("cleanup") and attrs == self.old:
                 raise termios.error(5, "disconnected")
