@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""In-memory controls for the offline Frame launch input reader."""
+"""Generated controls for the offline Frame launch input reader."""
 
+import hashlib
 import io
+import json
 from pathlib import Path
 import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -21,10 +24,17 @@ def header(machine: int = 183, elf_class: int = 2) -> bytes:
 
 
 def check_archive(
-    *, missing: bool = False, link: bool = False, mode: int = 0o755, machine: int = 183
-) -> None:
+    *,
+    missing: bool = False,
+    link: bool = False,
+    mode: int = 0o755,
+    machine: int = 183,
+    managed: str | None = None,
+) -> bytes:
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:
+        if managed:
+            archive.addfile(tarfile.TarInfo("./" + managed))
         for name in ("linuxarm64", "steamrtarm64"):
             directory = tarfile.TarInfo(name)
             directory.type = tarfile.DIRTYPE
@@ -51,11 +61,90 @@ def check_archive(
     data.seek(0)
     with tarfile.open(fileobj=data, mode="r|*") as archive:
         launch.bootstrap(archive)
+    return data.getvalue()
 
 
 class LinuxLaunch(unittest.TestCase):
+    def test_offline_profiles(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name).resolve()
+
+        def write(name: str, data: bytes, mode: int = 0o644) -> str:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(mode)
+            return hashlib.sha256(data).hexdigest()
+
+        provider = launch.PROVIDER
+        descriptor = write(f"{provider}/graphics_provider.json", b"fixed descriptor")
+        graphics: dict[str, str] = {}
+        for arch, lib, data in (
+            ("x86_64", "lib", header(62)),
+            ("x86", "lib32", header(3, 1)),
+        ):
+            target = f"/usr/{lib}/libvulkan_freedreno.so"
+            graphics[provider + target] = write(provider + target, data)
+            icd = f"{provider}/usr/share/vulkan/icd.d/freedreno_icd.{arch}.json"
+            graphics[icd] = write(
+                icd, json.dumps({"ICD": {"library_path": target}}).encode()
+            )
+            for subdir in ("gconv", "dri"):
+                (root / provider / "usr" / lib / subdir).mkdir()
+        archive = check_archive()
+
+        def supply(version: str, name: str) -> str:
+            if name == launch.ARCHIVE:
+                return write(name, archive + version.encode())
+            return write(name, (name + version).encode(), 0o755)
+
+        names = (*launch.LAUNCHERS, launch.ARCHIVE)
+        old = {name: supply("0.3.0", name) for name in names}
+        new: dict[str, str] = {name: supply("0.5.11", name) for name in names}
+        new.update(graphics)
+        for path in root.rglob("*"):
+            if path.is_dir():
+                path.chmod(0o755)
+        with (
+            patch.dict(launch.PROFILES, {"0.3.0": old, "0.5.11": new}),
+            patch.object(launch, "DESCRIPTOR_SHA", descriptor),
+        ):
+            report = launch.inspect(root, profile="0.5.11")
+            self.assertEqual(report["installed_access"], "unknown")
+            self.assertEqual(report["managed_launch"], "unverified")
+            with self.assertRaisesRegex(ValueError, "unrecognized"):
+                launch.inspect(root)
+            with self.assertRaisesRegex(ValueError, "profile"):
+                launch.inspect(root, profile="latest")
+            for name in names:
+                supply("0.3.0", name)
+                with self.assertRaisesRegex(ValueError, "unrecognized"):
+                    launch.inspect(root, profile="0.5.11")
+                supply("0.5.11", name)
+            for name in graphics:
+                original = (root / name).read_bytes()
+                write(name, original + b" ")
+                with self.assertRaisesRegex(ValueError, "unrecognized"):
+                    launch.inspect(root, profile="0.5.11")
+                write(name, original)
+            for name in names:
+                supply("0.3.0", name)
+            self.assertEqual(
+                launch.inspect(root), launch.inspect(root, profile="0.3.0")
+            )
+            write(
+                f"{provider}/usr/share/vulkan/icd.d/freedreno_icd.x86.json",
+                b'{"ICD":{"library_path":"/usr/lib/libvulkan_freedreno.so"}}',
+            )
+            with self.assertRaisesRegex(ValueError, "ICD"):
+                launch.inspect(root)
+
     def test_managed_downloads_optional_but_arm_targets_required(self) -> None:
         check_archive()
+        for name in launch.DOWNLOADS:
+            with self.assertRaisesRegex(ValueError, "managed tool"):
+                check_archive(managed=name)
         with self.assertRaisesRegex(ValueError, "missing bootstrap"):
             check_archive(missing=True)
         with self.assertRaisesRegex(ValueError, "invalid bootstrap"):
