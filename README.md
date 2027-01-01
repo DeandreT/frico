@@ -8,7 +8,9 @@ The [stock retail bootloader](https://github.com/DeandreT/frico/issues/7) refuse
 
 **Data loss:** Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files. Writing `recovery` replaces the rescue software.
 
-If stock `boot` is in place and `userdata` is staged for Linux, changed or uncertain, **do not select START, reboot or force a restart. Android may reformat Linux `userdata`.** Keep any Fastboot connection and [assess recovery for the installed boot](bringup/README.md#installation-and-recovery). To recover saved Android data, keep Frico `boot` in place until the original `userdata` is restored and verified. This recovery remains unproven on hardware. Restoring `boot` alone cannot recover data or guarantee Android startup or decryption.
+If stock `boot` is in place and `userdata` is staged for Linux, changed or uncertain, **do not select START, reboot or force a restart. Android may reformat Linux `userdata`.** Keep any Fastboot connection and [assess recovery for the installed boot](bringup/README.md#installation-and-recovery).
+
+If the paired Frico `boot` is already installed, keep it in place until the original Android `userdata` is restored and verified. This recovery remains unproven on hardware. Restoring `boot` alone cannot recover data or guarantee Android startup or decryption.
 
 What works on a Linux host today vs. what remains unverified:
 
