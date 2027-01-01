@@ -414,6 +414,40 @@ and shutdown checks for success. Improvement suggests sensitivity to worker
 concurrency under emulation. Another timeout cannot distinguish slow execution
 from a missing signal or establish a physical PICO failure.
 
+#### Compare a live binary wait
+
+For the virtual pre-enqueue stall in [#1204](https://github.com/DeandreT/frico/issues/1204)
+and [#1567](https://github.com/DeandreT/frico/issues/1567), build with
+`--trace-sync` instead of `--trace-first`. This applies `frame_sync.patch`
+last. Use the same first-image markers, default two workers and no optional
+client for comparison with #1204. Keep the normal deadlines and scoring.
+
+The worker borrows the final Lavapipe signal targets immediately before
+command execution and withdraws them before the final flush. The presenter
+borrows binary wait zero around `vk_sync_wait`. The second arrival compares
+live `vk_sync` object identities under a diagnostic mutex. Neither side holds
+it over a driver call. At most one extra slot (kind 32) carries the present
+ordinal, queue, executing serial and equality bit. No pointer leaves the process.
+
+Read `Live binary sync` for an open single wait before enqueue:
+
+- `same`: this execution targets the waited object. Check `flush` (45) for
+  passage beyond the command loop, `signal` (46) for return from that flush
+  and `driver-done` (47) for submission return. Raster task milestones alone
+  do not establish any of these. A match cannot prove signal delivery.
+- `different`: that execution targets other objects. Identify the actual
+  producer before attributing the wait to this command buffer.
+- `unknown`: no supported overlap or insufficient evidence. The comparison
+  requires one device queue, a complete preceding submission history and
+  one to eight distinct unflagged binary targets. Missing, duplicate, stale,
+  unsupported or cut-off evidence cannot establish inequality.
+
+Generated host controls: compile `frame_sync_control.c` with `-std=gnu11
+-pthread` and assertions enabled, then run it and `python3 -B -m unittest
+test_frame_sync test_frame_first` from `xr/driver/tests`.
+
+#### First-image slot reference
+
 Read the physical slot numbers in the original 128-record log. Kinds 1–9
 alone establish creation, acquisition and presentation results. The
 additional records use the same clock and commit protocol:

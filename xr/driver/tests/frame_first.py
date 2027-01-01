@@ -55,10 +55,62 @@ WORK = dict(
 )
 
 
+def sync_relation(events: list["Event"]) -> str:
+    """Only attribute a single still-open binary wait and overlapping execution."""
+    unknown = "unknown"
+    samples = [e for e in events if e.kind == 32]
+    snapshots = [e for e in events if e.kind == 11]
+    presents = [e for e in events if e.kind == 12]
+    waits = [e for e in events if e.kind == 15]
+    if not all(
+        len(group) == 1 for group in (samples, snapshots, presents, waits)
+    ) or any(e.kind in (14, 16, 17, 31, 50) for e in events):
+        return unknown
+    sample, snap, present, wait = samples[0], snapshots[0], presents[0], waits[0]
+    if (
+        sample.chain != 1
+        or sample.call != present.call
+        or wait.call != present.call
+        or not sample.x == snap.x == present.x == wait.x
+        or sample.y <= snap.y
+        or sample.result not in (0, 1)
+        or present.result != 1
+        or wait.y != 0
+        or wait.slot >= sample.slot
+        or sample.ns < wait.ns
+    ):
+        return unknown
+    phases = [e for e in events if e.x == sample.x and 40 <= e.kind <= 47]
+    job = [e for e in phases if e.y == sample.y]
+    # The worker owns the queue from pending-wait through driver return.
+    # Other threads can enqueue while it runs. Check the tail too: a serial
+    # cannot restart after the sample, even if the original prefix was valid.
+    if (
+        len(job) < 5
+        or [e.kind for e in job] != list(range(40, 48))[: len(job)]
+        or job[4].slot >= sample.slot
+        or (len(job) > 5 and job[5].slot <= sample.slot)
+        or job[0].result != job[4].result
+        or job[4].result < 1
+        or job[4].ns > sample.ns
+        or job[0].slot >= present.slot
+        or any(
+            e.y != sample.y and e.kind != 40
+            for e in phases
+            if e.slot >= job[1].slot and (len(job) < 8 or e.slot <= job[7].slot)
+        )
+    ):
+        return unknown
+    relation = "same" if sample.result else "different"
+    return f"{relation} (queue {sample.x}, serial {sample.y})"
+
+
 def explain(events: list["Event"]) -> None:
     """Use physical slot ordinals throughout, including when workers interleave."""
     path = [e for e in events if e.kind in PATH]
     work = [e for e in events if e.kind in WORK]
+    if sum(e.kind == 32 for e in events) > 1:
+        raise ValueError("Ambiguous live binary sync: unknown")
     for rows, cutoff, limit in ((path, 31, 21), (work, 50, 17)):
         cuts = [e for e in rows if e.kind == cutoff]
         if len(rows) > limit + 1 or len(cuts) != int(len(rows) > limit):
@@ -241,6 +293,8 @@ def explain(events: list["Event"]) -> None:
     if last_commit_error and not atomic:
         errors.append(f"unrecovered atomic error {last_commit_error}")
     if focus and not returned:
+        if pending is not None:
+            print("Live binary sync:", sync_relation(events))
         print(
             "Last synchronous boundary:",
             PATH[phase],

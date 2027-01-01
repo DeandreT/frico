@@ -1,0 +1,52 @@
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -25,2 +25,3 @@
+ #include "frame_first.h"
++#include "frame_sync.h"
+
+@@ -1041,4 +1042,11 @@
+       first_path(FIRST_PENDING, first_submit, queue->first_id, i, 0);
++      const bool watch = first_submit && i == 0 &&
++                         frame_sync_selected(queue->first_id) &&
++                         submit->waits[i].sync->flags == 0;
++      if (watch)
++         frame_sync_wait(first_submit, queue->first_id, submit->waits[i].sync);
+       result = vk_sync_wait(device, submit->waits[i].sync, 0,
+                             VK_SYNC_WAIT_PENDING, UINT64_MAX);
++      if (watch)
++         frame_sync_wait(first_submit, queue->first_id, NULL);
+       first_path(FIRST_PENDING_DONE, first_submit, queue->first_id, i, result);
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1423,2 +1423,3 @@
+ #include "frame_first_impl.h"
++#include "frame_sync_impl.h"
+
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -25,2 +25,3 @@
+ #include "frame_first.h"
++#include "frame_sync.h"
+ #include "lp_texture_handle.h"
+@@ -1931,2 +1932,16 @@
+    FIRST_PHASE(vk_queue, FIRST_EXECUTE, submit->command_buffer_count);
++   struct frame_targets targets = {0};
++   const bool watch = first_worker.serial && submit->command_buffer_count &&
++                      frame_sync_selected(first_worker.queue);
++   if (watch) {
++      if (submit->signal_count <= ARRAY_SIZE(targets.sync)) {
++         targets.count = submit->signal_count;
++         for (unsigned i = 0; i < targets.count; i++) {
++            struct vk_sync *sync = submit->signals[i].sync;
++            if (sync && !sync->flags && !submit->signals[i].signal_value)
++               targets.sync[i] = sync;
++         }
++      }
++      frame_sync_execute(first_worker, &targets);
++   }
+    for (uint32_t i = 0; i < submit->command_buffer_count; i++) {
+@@ -1939,2 +1954,4 @@
++   if (watch)
++      frame_sync_execute(first_worker, NULL);
+    if (submit->command_buffer_count > 0) {
+       FIRST_PHASE(vk_queue, FIRST_FLUSH, 0);
