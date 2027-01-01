@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frico_xr_session import handoff
+from frico_xr_session import _login_0511, _volume, handoff
 from frico_xr_session.handoff import (
     RECOMMENDED_STEAMVR_USER_ENV,
     STEAMVR_USER_ENV_DROPIN_REL,
@@ -50,9 +50,14 @@ class SteamClientEnvironment(unittest.TestCase):
             self.base, self.stage, include_owner_steamvr=False
         )
 
-    def verify_unit(self, seed: Path, vendor: Path, name: str) -> list[str]:
+    def verify_unit(
+        self, seed: Path, vendor: Path, name: str, *, etc: Path | None = None
+    ) -> list[str]:
         """Load only fixture units. EnvironmentFile contents are not expanded."""
-        units = (seed / CLIENT).parent.parent
+        home = seed / "home/steamos"
+        units = home / ".config/systemd/user"
+        data = home / ".local/share/systemd/user"
+        paths = [units, data, vendor] if etc is None else [units, etc, data, vendor]
         result = subprocess.run(
             [
                 "systemd-analyze",
@@ -66,7 +71,7 @@ class SteamClientEnvironment(unittest.TestCase):
                 "HOME": str(self.tmp),
                 "XDG_RUNTIME_DIR": str(self.tmp),
                 "TMPDIR": str(self.tmp),
-                "SYSTEMD_UNIT_PATH": f"{units}:{vendor}",
+                "SYSTEMD_UNIT_PATH": ":".join(map(str, paths)),
                 "SYSTEMD_LOG_LEVEL": "debug",
                 "SYSTEMD_COLORS": "0",
                 "PATH": "/usr/bin",
@@ -77,6 +82,79 @@ class SteamClientEnvironment(unittest.TestCase):
             timeout=15,
         )
         return [line.strip() for line in (result.stdout + result.stderr).splitlines()]
+
+    @unittest.skipUnless(
+        shutil.which("systemd-analyze"), "needs offline systemd verifier"
+    )
+    def test_copied_home_on_volume_only_0511(self) -> None:
+        # Model the regular files copied by state_generation::contents. The old
+        # vendor units, image drop-ins and /run updater do not travel with home.
+        self.recovery_fixture()
+        vendor = self.tmp / "candidate/usr/lib/systemd/user"
+        vendor.mkdir(parents=True)
+        launcher = self.tmp / "candidate" / _login_0511.LAUNCHER
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/sh\nexit 1\n")
+        launcher.chmod(0o755)
+        unit = "[Unit]\nDefaultDependencies=no\n[Service]\n"
+        (vendor / "gamescope-session.service").write_text(
+            unit + f'ExecStart="{launcher}"\n'
+        )
+        (vendor / "steam.service").write_text(
+            unit + "ExecStart=/usr/bin/true\nEnvironment=STEAM_EXTRA_ARGS=\n"
+            "Environment=STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xf8\n"
+            "Environment=STEAM_DESKTOP_APP_AFFINITY_LIST=0xf8\n"
+        )
+        etc = self.tmp / "candidate/etc/systemd/user"
+        volume = etc / "steam.service.d" / _volume.NAME
+        volume.parent.mkdir(parents=True)
+        volume.write_bytes(_volume.CONTENT)
+
+        for case in ("ordinary", "generic", "recovery", "owner"):
+            with self.subTest(case=case):
+                source = self.tmp / case
+                home = source / "home/steamos"
+                if case in ("generic", "recovery"):
+                    seed_user_config(
+                        self.stage,
+                        source,
+                        base_root=self.base,
+                        steam_client_env=case == "generic",
+                        frame_recovery_steam_client_env=case == "recovery",
+                    )
+                else:
+                    (home / ".local/share/Steam/config").mkdir(parents=True)
+                if case == "owner":
+                    drop = (
+                        home / ".local/share/systemd/user/gamescope-session.service.d"
+                    )
+                    drop.mkdir(parents=True)
+                    (drop / "90-owner.conf").write_text(
+                        "[Service]\nExecStart=\nExecStart=/usr/bin/true\n"
+                    )
+                copied = self.tmp / f"generation-{case}"
+                shutil.copytree(source / "home", copied / "home", symlinks=True)
+                gamescope = self.verify_unit(
+                    copied, vendor, "gamescope-session.service", etc=etc
+                )
+                commands = [s for s in gamescope if s.startswith("Command Line: ")]
+                expected = "/usr/bin/true" if case == "owner" else str(launcher)
+                self.assertEqual(commands, [f"Command Line: {expected}"])
+                steam = self.verify_unit(copied, vendor, "steam.service", etc=etc)
+                env = dict(
+                    s.removeprefix("Environment: ").split("=", 1)
+                    for s in steam
+                    if s.startswith("Environment: ")
+                )
+                args = {
+                    "generic": "-cef-use-vulkan",
+                    "recovery": f"{SKIP} -cef-use-vulkan",
+                }
+                self.assertEqual(env["STEAM_EXTRA_ARGS"], args.get(case, ""))
+                self.assertEqual(env[_volume.KEY], "1")
+                for key in ("STEAM_LAUNCH_WRAPPER", "STEAM_DESKTOP_APP"):
+                    mask = "0xf0" if case in ("generic", "recovery") else "0xf8"
+                    self.assertEqual(env[f"{key}_AFFINITY_LIST"], mask)
 
     def recovery_fixture(self) -> Path:
         vendor = self.base / "usr/lib/systemd/user"
