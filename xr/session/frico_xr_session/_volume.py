@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import PurePosixPath
 
+from . import _login_0511
 from . import _systemd_env as env
 from ._paths import SessionAuditError, TwoLayerRoot
 from .handoff import _RECOVERY_INPUTS, check_recovery_steam, check_steam_inputs
@@ -44,32 +45,46 @@ def _check_archive(root: TwoLayerRoot) -> None:
             raise SessionAuditError("Unrecognized Frame Steam archive")
 
 
-def _reject_aliases(root: TwoLayerRoot, directories: list[str]) -> None:
+def _reject_aliases(
+    root: TwoLayerRoot, directories: list[str], units: set[str]
+) -> None:
     # systemd also loads fragments for reverse aliases. Within its unit
     # search path the destination basename matters even for a dangling link.
     seen: set[str] = set()
+    suffixes = (
+        (".service", ".target")
+        if "gamescope-session.target" in units
+        else (".service",)
+    )
     for directory in directories:
         for name in root.list_merged_dir(directory, limit=4096):
-            if not name.endswith(".service") or name in seen:
+            if not name.endswith(suffixes) or name in seen:
                 continue
             seen.add(name)
             try:
                 _, target, _ = root.lstat_link_raw(f"{directory}/{name}")
             except ValueError:
                 raise SessionAuditError("Unsupported user unit name") from None
-            if target and PurePosixPath(target).name == "steam.service":
+            if target and PurePosixPath(target).name in units:
                 raise SessionAuditError("Unsupported Steam service alias")
 
 
-def volume_fragment(root: TwoLayerRoot, profile: str = "0.3.0") -> tuple[str, bytes]:
+def volume_files(root: TwoLayerRoot, profile: str = "0.3.0") -> list[tuple[str, bytes]]:
+    files = []
+    units = {"steam.service"}
     if profile == "0.3.0":
         directories = check_recovery_steam(root, NAME)
     elif profile == "0.5.11":
+        for path in _INPUTS_0511:
+            entry = root.resolve(path)
+            if entry.layer != "base_root" or entry.symlink_chain:
+                raise SessionAuditError("Expected unshadowed Frame 0.5.11 Steam inputs")
         directories = check_steam_inputs(root, NAME, _INPUTS_0511)
+        units.update(_login_0511.UNITS)
         _check_archive(root)
     else:
         raise SessionAuditError("Unsupported Steam volume profile")
-    _reject_aliases(root, directories)
+    _reject_aliases(root, directories, units)
     # Specific fragments win over service-wide defaults of the same name.
     # Within each scope keep the first directory's copy, then sort by basename.
     fragments: dict[str, str] = {}
@@ -130,4 +145,7 @@ def volume_fragment(root: TwoLayerRoot, profile: str = "0.3.0") -> tuple[str, by
     selected = env.apply_systemd_env_ops(ops, unsets, env_file_vars=mesa)
     if KEY in control or selected != {**control, KEY: "1"}:
         raise SessionAuditError("Conflicting Steam volume policy")
-    return f"etc/systemd/user/steam.service.d/{NAME}", CONTENT
+    if profile == "0.5.11":
+        files.append(_login_0511.protected_launcher(root, directories))
+    files.append((f"etc/systemd/user/steam.service.d/{NAME}", CONTENT))
+    return files

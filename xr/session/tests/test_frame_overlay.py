@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from frico_xr_session import _volume, handoff
+from frico_xr_session import _login_0511, _volume, handoff
 from frico_xr_session.frame_overlay import ENV, LOGIN, LOGS, REMAP_DEST_PATH, build
 from frico_xr_session.handoff import render_inert_steamvr_env_dropin
 from frico_xr_session.inspector import SessionAuditError
@@ -193,6 +193,24 @@ class FrameOverlayTests(unittest.TestCase):
         )
         owner = self.pico / "etc/systemd/user/steam.service.d/90-owner.conf"
         owner.parent.mkdir(parents=True, exist_ok=True)
+        stock = self.out.parent / "stock"
+        build(self.base, self.pico, stock)
+        start = b"#!/bin/bash\n# socket setup\n"
+        finish = b'export GAMESCOPE_STATS="$stats"\nexec gamescope\n'
+        script = start + b"# Get free space of our home\n# synthetic cleanup\n" + finish
+        session_pins = {}
+        for name in _login_0511.PINS:
+            source = self.base / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            if name == _login_0511.LAUNCHER:
+                source.write_bytes(script)
+            elif name == _login_0511.VR:
+                source.write_bytes(
+                    b"[Service]\nEnvironment=STEAMVR_SUPPORTS_FAST_DECODE=1\n"
+                )
+            elif not source.exists():
+                source.write_text("# fixture\n")
+            session_pins[name] = hashlib.sha256(source.read_bytes()).hexdigest()
 
         def selected() -> None:
             build(
@@ -212,8 +230,36 @@ class FrameOverlayTests(unittest.TestCase):
         with (
             patch.object(_volume, "_INPUTS_0511", pins),
             patch.object(_volume, "_ARCHIVE_0511", expected),
+            patch.object(_login_0511, "PINS", session_pins),
+            patch.object(
+                _login_0511, "PROTECTED", hashlib.sha256(start + finish).hexdigest()
+            ),
         ):
+            with self.assertRaisesRegex(SessionAuditError, "requires"):
+                build(self.base, self.pico, self.out)
+            with (
+                patch.object(_login_0511, "PROTECTED", "0" * 64),
+                self.assertRaises(SessionAuditError),
+            ):
+                selected()
             for path, data in (
+                (self.base / _login_0511.LAUNCHER, b"old launcher"),
+                (self.base / _login_0511.VR, b"old SteamVR"),
+                (self.pico / _login_0511.LAUNCHER, script),
+                (self.pico / launcher, b"new launcher"),
+                (self.pico / _volume.UNIT, unit.read_bytes()),
+                (self.base / "usr/lib/steamos/gamescope-cleanup", b"changed"),
+                (self.pico / "etc/systemd/user/gamescope-session.service", b"override"),
+                (
+                    self.base / "etc/systemd/user/steamvr.service.d/80-disable.conf",
+                    b"[Service]\nEnvironment=STEAMVR_SUPPORTS_FAST_DECODE=0\n",
+                ),
+                (
+                    self.pico
+                    / "usr/lib/systemd/user/gamescope-.service.d/80-start.conf",
+                    b"[Service]\nExecStart=/other\n",
+                ),
+                (self.pico / _login_0511.BOARD, b"[Service]\nExecStart=/other\n"),
                 (bootstrap, b"[Service]\nEnvironment=OTHER=1\n"),
                 (self.base / launcher, b"# fixture\n"),
                 (archive, b"old archive"),
@@ -256,11 +302,12 @@ class FrameOverlayTests(unittest.TestCase):
             with self.assertRaisesRegex(SessionAuditError, "launch override"):
                 selected()
             self.assertFalse(self.out.exists())
-            # The unit-specific fragment shadows the service-wide addition.
+            # Steam can shadow this fragment, but Gamescope and VR still see it.
             unrelated = "[Unit]\nExecStartPre=/ignored\n[Service]\n# ExecStartPre=\nEnvironment=OWNER=keep\n"
             owner.write_text(unrelated)
-            stock = self.out.parent / "stock"
-            build(self.base, self.pico, stock)
+            with self.assertRaisesRegex(SessionAuditError, "login fragment"):
+                selected()
+            shared.unlink()
             selected()
 
         def contents(folder: Path) -> dict[Path, bytes]:
@@ -276,8 +323,13 @@ class FrameOverlayTests(unittest.TestCase):
             {
                 **contents(stock),
                 fragment: b"[Service]\nEnvironment=STEAM_ENABLE_VOLUME_HANDLER=1\n",
+                Path(_login_0511.LAUNCHER): start + finish,
             },
         )
+        self.assertEqual(
+            (self.out / _login_0511.LAUNCHER).stat().st_mode & 0o777, 0o755
+        )
+        self.assertEqual((self.base / _login_0511.LAUNCHER).read_bytes(), script)
         self.assertEqual(owner.read_text(), unrelated)
 
     def test_volume_alias_and_bom(self) -> None:

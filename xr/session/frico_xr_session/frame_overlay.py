@@ -10,9 +10,10 @@ from pathlib import Path
 import shutil
 from typing import cast
 
+from ._login_0511 import LAUNCHER, reject_unprotected
 from ._paths import SessionAuditError, TwoLayerRoot, read_json_vpath
 from ._steamvr import DRIVER_MONADO_PATH, REMAP_DEST_PATH, REMAP_LINK_PATH
-from ._volume import volume_fragment
+from ._volume import volume_files
 from .handoff import (
     STEAM_RECOVERY_ARGS_REL,
     STEAM_USER_ENV_DROPIN_REL,
@@ -50,6 +51,8 @@ def build(
     if steam_volume_only and frame_recovery_steam_client_env:
         raise SessionAuditError("Select only one Steam client option")
     root = TwoLayerRoot(base, pico, strict=True)
+    if steam_volume_profile != "0.5.11":
+        reject_unprotected(root)
     dest = _validate_fresh_seed_dir(output, protected_roots=[base, pico])
     contract = _load_steamvr_contract_module()
     if root.lstat_link_raw(REMAP_LINK_PATH) != (
@@ -115,7 +118,7 @@ def build(
 
     client: list[tuple[str, bytes]] = []
     if steam_volume_only:
-        client = [volume_fragment(root, steam_volume_profile)]
+        client = volume_files(root, steam_volume_profile)
     elif frame_recovery_steam_client_env:
         # Use the image's user-unit directory even before SteamOS creates home.
         directory = "etc/systemd/user/steam.service.d"
@@ -146,7 +149,7 @@ def build(
                     break
                 parent.chmod(0o755)
             path.write_bytes(data)
-            path.chmod(0o644)
+            path.chmod(0o755 if name == LAUNCHER else 0o644)
     except BaseException:
         shutil.rmtree(dest)
         raise
@@ -163,7 +166,7 @@ def main() -> None:
         nargs="?",
         const="0.3.0",
         choices=("0.3.0", "0.5.11"),
-        help="Request only the Steam volume handler (default profile: 0.3.0)",
+        help="Request Steam volume handling; 0.5.11 also protects installed games at login (default: 0.3.0)",
     )
     client.add_argument(
         "--frame-recovery-steam-client-env",

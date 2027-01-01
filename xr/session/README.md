@@ -26,7 +26,7 @@ later owner settings still win. The pinned Mesa `EnvironmentFile=` sets
 none of these five variables. Rebuild from reviewed inputs for each image.
 This option neither activates Steam nor verifies hardware behavior.
 
-For a separate volume comparison, generate the default layer above and a
+For a separate **0.3.0** volume comparison, generate the default layer above and a
 second fresh layer with **`--steam-volume-only`**. This option is mutually
 exclusive with the full client bundle. It adds only
 `/etc/systemd/user/steam.service.d/60-pico4-volume.conf` with the
@@ -41,13 +41,55 @@ With no profile argument, `--steam-volume-only` selects **0.3.0**. Keep its
 pinned Steam unit, bootstrap fragment, Mesa file, selector and launcher
 intact. Both control and selected layers retain `-skipinitialbootstrap`.
 
-For **0.5.11** (`vr/aarch64` build `20261201.6121205`), pass
-`--steam-volume-only 0.5.11`. The stock unit leaves `STEAM_EXTRA_ARGS`
+For **0.5.11** (`vr/aarch64` build `20261201.6121205`), use the explicit
+permanent PICO session selection:
+
+```bash
+PYTHONPATH=xr/session python3 -m frico_xr_session.frame_overlay \
+  --base-root "$FRAME_ROOT" --pico-overlay "$BOARD/overlay" --output "$NEW_LAYER" \
+  --steam-volume-only 0.5.11
+```
+
+The only Steam client assignment is volume handling. The stock unit leaves `STEAM_EXTRA_ARGS`
 empty. The recovery bootstrap fragment must be absent. The unit updates
 `RUNSTEAM.sh` with `cp -u`, so the profile checks the packaged launcher
 and the client archive containing the matching copy. The selector, Mesa
 file and unit match the recovery inputs. An existing home can still supply
 a newer launcher or client.
+
+**Gamescope library protection on 0.5.11.** The stock Gamescope user service
+runs `/usr/lib/steamos/gamescope-session` on each launch, including restarts.
+After creating the runtime directory, before Gamescope starts or the session
+target is selected, the script checks `df "$HOME" --output=avail -B1048576`.
+Below 500 reported MiB it visits immediate directories in
+`~/.local/share/Steam/steamapps/common` by oldest directory mtime first.
+It searches `steamapps/*.acf` for the folder basename as a literal substring
+on an `installdir` line. It takes the text before `:` from grep output as
+one path. A single input manifest normally yields no filename prefix;
+multiple matches normally yield an unusable multiline path. If the
+resulting path exists, it recursively
+removes the folder, that manifest and `steamapps/shadercache/<appid>` derived
+from the filename, then rechecks home space and continues while below 500.
+This is a text match, not reliable game ownership or last-play information.
+The script leaves `compatdata` out of the removal list, but local saves,
+mods and user files inside the game directory are exposed.
+
+The [installed home](../../bringup/full/STORAGE.md#installed-startup) shares
+the writable ext4 state volume with `upper` and `frame.btrfs`. Other writes
+can trigger pruning even if the library is on another mount: `--one-file-system`
+applies separately to each removal operand. The script checks home space,
+not space on the read-only Frame filesystem or each candidate's filesystem.
+
+The explicit profile pins the Gamescope target, service, helpers, launcher
+and fast-decode SteamVR unit together. It stages a private executable at the
+same launcher path with only the space check and deletion loop removed.
+It retains `STEAMVR_SUPPORTS_FAST_DECODE=1` from the base unit. The default
+and recovery paths refuse the recognized 0.5.11 launcher or VR unit.
+Pack the complete session overlay and verify the effective launcher is mode
+`0755`, SHA-256 `5b624cb2acff54f647f50c17f59bb405f5a212685fb8038a2171ae4aa3ecc81e`.
+Check later layers, persistent upper and user overrides separately. A reused
+0.3.0 session layer lacks this protection. Low space can still prevent login
+or updates; free space explicitly without automatic library removal.
 
 Both profiles require an unassigned volume variable in the effective
 control. They preserve the stock `0xf8` masks and graphics settings.
