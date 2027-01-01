@@ -126,6 +126,14 @@ class PicoDriverTests(unittest.TestCase):
                 with self.assertRaisesRegex(DriverSmokeError, "native provider"):
                     stage()
                 fmt.write_bytes(original)
+                fmt_target = pins[fmt.name][0]
+                for suffix in ("/", "/."):
+                    fmt.unlink()
+                    fmt.symlink_to(fmt_target + suffix)
+                    with self.assertRaisesRegex(DriverSmokeError, "native provider"):
+                        stage()
+                fmt.unlink()
+                fmt.symlink_to(fmt_target)
                 jxl = lib / "libjxl.so.0.11"
                 target = jxl.readlink()
                 jxl.unlink()

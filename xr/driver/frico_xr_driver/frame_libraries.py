@@ -5,6 +5,7 @@
 import argparse
 from dataclasses import replace
 from hashlib import sha256
+import os
 from pathlib import Path
 import stat
 
@@ -78,7 +79,7 @@ def _check_native(root: Path, manifest: DriverClosureManifest) -> None:
         member = lib / target
         if (
             not link.is_symlink()
-            or link.readlink() != Path(target)
+            or os.readlink(link) != target
             or not stat.S_ISREG(member.lstat().st_mode)
             or sha256(member.read_bytes()).hexdigest() != digest
         ):
