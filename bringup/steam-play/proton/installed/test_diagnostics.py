@@ -226,12 +226,37 @@ class Diagnostics(unittest.TestCase):
         log.write_bytes(data)
         output = self.observation(text.encode(), 0, success=True)
         self.assertIn("SWAP_DETAIL wsi override-requested\n", output)
+        report = self.verifier_report(*output.encode().splitlines(keepends=True))
+        self.assertIn("detail wsi override-requested\n", report)
+        self.assertNotIn("wsi-rejection", report)
         self.assertNotIn("SWAP_DETAIL wsi", self.observation(text.encode(), 1))
+        log.write_bytes(
+            data.replace(b"flip: true", b"flip: ????") + b"PRIVATE_CANARY\n"
+        )
+        output = self.observation(text.encode(), 0, success=True)
+        self.assertNotIn("PRIVATE_CANARY", output)
+        report = self.verifier_report(*output.encode().splitlines(keepends=True))
+        self.assertIn("detail wsi unknown\ndetail wsi-rejection swapchain\n", report)
         log.unlink()
         self.assertIn(
-            "SWAP_DETAIL wsi unknown\n",
+            "SWAP_DETAIL wsi unknown log\n",
             self.observation(text.encode(), 0, success=True),
         )
+
+    def test_wsi_rejection_transport(self) -> None:
+        self.assertNotIn("detail wsi", self.verifier_report())
+        row = b"SWAP_DETAIL wsi unknown device\r\n"
+        for records in (
+            (row, row),
+            (row.rstrip(),),
+            (row.replace(b"device", b"PRIVATE_CANARY"),),
+            (row.replace(b"unknown", b"direct"),),
+            (b"SWAP_DETAIL wsi unknown\n",),
+        ):
+            report = self.verifier_report(*records)
+            self.assertIn("detail wsi unknown\n", report)
+            self.assertNotIn("wsi-rejection", report)
+            self.assertNotIn("PRIVATE_CANARY", report)
 
     def test_primary_and_cleanup(self) -> None:
         text = self.complete_exchange().encode()

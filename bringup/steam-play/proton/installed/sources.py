@@ -129,9 +129,10 @@ def diagnostic_swap(data: bytes) -> bytes:
         ready
         + b"""
                 try:
-                    event("wsi-boundary", ready, os.fstat(log.fileno()).st_size)
+                    extent = os.fstat(log.fileno()).st_size
                 except OSError:
-                    pass""",
+                    extent = "unavailable"
+                event("wsi-boundary", ready, extent)""",
     )
 
 

@@ -13,9 +13,13 @@ PREFIX = b"[Gamescope WSI] "
 STACK = [b"<Application>", b"||", b"<Loader>", b"||"]
 
 
-def require(ok: object) -> None:
+class Rejection(ValueError):
+    """Only fixed stage names may cross the diagnostic boundary."""
+
+
+def require(ok: object, stage: str = "renderer") -> None:
     if not ok:
-        raise ValueError
+        raise Rejection(stage)
 
 
 def renderer(lines: list[str]) -> tuple[int, bool, int, int]:
@@ -28,7 +32,13 @@ def renderer(lines: list[str]) -> tuple[int, bool, int, int]:
         ):
             stamp, _, value = row.partition(" ")
             require(re.fullmatch(r"\d+\.\d+", stamp))
+            if value.startswith("wsi-boundary "):
+                require(
+                    re.fullmatch(r"wsi-boundary (first|second) \d{1,8}", value),
+                    "boundary",
+                )
             events.append(value)
+    require(len(events) == 8)
     first, one, mapping, window, second, two, other, again = events
     for fence, present in enumerate((one, two), 1):
         require(
@@ -53,10 +63,12 @@ def renderer(lines: list[str]) -> tuple[int, bool, int, int]:
 
 def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
     """Reject ambiguous wrapper-wide output, including a second Vulkan client."""
-    require(0 < a <= b <= len(data) <= LIMIT and data.endswith(b"\n"))
+    require(0 < a <= b <= len(data) <= LIMIT, "boundary")
+    require(data.endswith(b"\n"), "truncated")
     instance: list[bytes] = []
     device: list[bytes] = []
     stack = instance
+    expected = STACK
     inserted = False
     loaded = False
     surface: list[bytes] = []
@@ -66,46 +78,58 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
         offset += len(raw)
         row = raw[:-1]
         if re.search(rb"trace:loaddll:.*Loaded .*\\swap12\.exe\b", row, re.IGNORECASE):
-            require(not loaded and offset <= a)
+            require(not loaded and offset <= a, "executable")
             loaded = True
+        if (
+            b"Insert instance layer" in row
+            or b"vkCreateInstance layer callstack" in row
+        ):
+            require(loaded, "executable")
         if b"Insert instance layer" in row:
-            require(loaded and not inserted and not stack and offset <= a)
+            require(not inserted and not stack and offset <= a, "insertion")
             require(
                 re.fullmatch(
                     rb'\[Vulkan Loader\] INFO \| LAYER: +Insert instance layer "'
                     + LAYER
                     + rb'" \(.+\)',
                     row,
-                )
+                ),
+                "insertion",
             )
             inserted = True
+            expected = [*STACK, LAYER, b"||"]
         if b"vkCreateDevice layer callstack" in row:
-            require(
-                instance and instance[-1] == b"<Drivers>" and not device and offset <= a
-            )
+            require(instance == [b"instance", *expected, b"<Drivers>"], "instance")
+            require(not device and offset <= a, "device")
             require(
                 re.fullmatch(
                     rb"\[Vulkan Loader\] DRIVER: +vkCreateDevice layer callstack setup to:",
                     row,
-                )
+                ),
+                "device",
             )
             stack = device
             stack.append(b"device")
         elif b"vkCreateInstance layer callstack" in row:
-            require(loaded and not stack and offset <= a)
+            require(not stack and offset <= a, "instance")
             require(
                 re.fullmatch(
                     rb"\[Vulkan Loader\] LAYER: +vkCreateInstance layer callstack setup to:",
                     row,
-                )
+                ),
+                "instance",
             )
             stack.append(b"instance")
         elif stack and stack[-1] not in (b"<Drivers>", b"<Device>"):
+            # Mixed DRIVER | LAYER records print DRIVER. Layer metadata,
+            # names and their trailing separators are LAYER-only.
+            structural = stack is device and (
+                len(stack) <= len(STACK) or len(stack) == len(expected) + 1
+            )
+            prefix = b"DRIVER" if structural else b"LAYER"
             require(
-                offset <= a
-                and row.startswith(
-                    (b"[Vulkan Loader] LAYER: ", b"[Vulkan Loader] DRIVER: ")
-                )
+                offset <= a and row.startswith(b"[Vulkan Loader] " + prefix + b": "),
+                "device" if stack is device else "instance",
             )
             field = row.partition(b": ")[2].strip()
             if not inserted or not field.startswith(
@@ -121,19 +145,23 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
                 stack.append(field)
         if b"[Gamescope WSI]" not in row:
             continue
-        require(
-            mapped
-            and row.startswith(PREFIX)
-            and instance
-            and instance[-1] == b"<Drivers>"
-        )
+        require(instance == [b"instance", *expected, b"<Drivers>"], "instance")
+        require(mapped and inserted, "mapping")
+        require(row.startswith(PREFIX), "layer")
         msg = row[len(PREFIX) :]
         if b"Not a gamescope swapchain" in msg:
-            raise ValueError
+            raise Rejection("layer")
         if msg.startswith(b"Swapchain received new refresh cycle:"):
-            require(len(surface) == 4 and not teardown)
+            require(
+                len(surface) == 4
+                and not teardown
+                and re.fullmatch(
+                    rb"Swapchain received new refresh cycle: \d+\.\d{2}ms", msg
+                ),
+                "refresh",
+            )
         elif msg.startswith((b"Destroying swapchain:", b"Destroyed swapchain:")):
-            require(offset - len(raw) >= b and len(teardown) < 2)
+            require(offset - len(raw) >= b and len(teardown) < 2, "teardown")
             teardown.append(msg)
         elif msg.startswith(
             (
@@ -143,9 +171,9 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
                 b"Created swapchain",
             )
         ):
-            require(offset <= a and len(surface) < 4)
+            require(offset <= a and len(surface) < 4, "surface")
             if len(surface) >= 2:
-                require(device and device[-1] == b"<Device>")
+                require(device == [b"device", *expected, b"<Device>"], "device")
             surface.append(msg)
         elif msg.startswith(
             (
@@ -157,17 +185,18 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
                 b"QueuePresentKHR:",
             )
         ):
-            raise ValueError
-    require(mapped == inserted)
-    expected = [*STACK, LAYER, b"||"] if inserted else STACK
-    require(instance == [b"instance", *expected, b"<Drivers>"])
-    require(device == [b"device", *expected, b"<Device>"])
+            raise Rejection("layer")
+    require(loaded, "executable")
+    require(instance == [b"instance", *expected, b"<Drivers>"], "instance")
+    require(device == [b"device", *expected, b"<Device>"], "device")
+    require(mapped == inserted, "mapping")
     if not mapped:
         return "direct"
+    require(len(surface) == 4, "surface")
     start, made, decision, created = surface
     window = b"0x%x" % xid
-    require(start == b"Creating Gamescope surface: xid: " + window)
-    require(made == b"Made gamescope surface for xid: " + window)
+    require(start == b"Creating Gamescope surface: xid: " + window, "surface")
+    require(made == b"Made gamescope surface for xid: " + window, "surface")
     flip = re.fullmatch(
         b"Creating swapchain for xid: "
         + window
@@ -182,20 +211,21 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
         created,
     )
     if not flip or not chain:
-        raise ValueError
+        raise Rejection("swapchain")
     if teardown:
         require(
             teardown
             == [
                 b"Destroying swapchain: " + chain[1],
                 b"Destroyed swapchain: " + chain[1],
-            ]
+            ],
+            "teardown",
         )
     # DXGI supplies no matching pair of compositor timing IDs.
     return "override-requested" if flip[1] == b"true" else "fallback"
 
 
-def route(home: Path, lines: list[str]) -> str:
+def route(home: Path, lines: list[str]) -> tuple[str, str | None]:
     """Read only the caller's existing disposable file, after both drains."""
     try:
         pair = renderer(lines)
@@ -205,10 +235,15 @@ def route(home: Path, lines: list[str]) -> str:
             require(
                 stat.S_ISREG(info.st_mode)
                 and info.st_nlink == 1
-                and info.st_size <= LIMIT
+                and info.st_size <= LIMIT,
+                "log",
             )
             data = log.read(LIMIT + 1)
-            require(len(data) == info.st_size)
-        return classify(data, *pair)
-    except (OSError, ValueError):
-        return "unknown"
+            require(len(data) == info.st_size, "log")
+        return classify(data, *pair), None
+    except Rejection as exc:
+        return "unknown", str(exc)
+    except OSError:
+        return "unknown", "log"
+    except ValueError:
+        return "unknown", "renderer"

@@ -9,7 +9,7 @@ import host
 import sources
 import wsi
 
-LOAD = b"0050:trace:loaddll: Loaded C:\\swap12.exe\n"
+LOAD = b'101.234:0050:trace:loaddll:build_module Loaded L"C:\\\\swap12.exe" at 140000000: native\n'
 HEADER = b"[Vulkan Loader] LAYER:          "
 INSERT = (
     b'[Vulkan Loader] INFO | LAYER:   Insert instance layer "'
@@ -36,7 +36,15 @@ def stream(mapped: bool) -> bytes:
     ]
     if mapped:
         fields.extend(
-            [wsi.LAYER, b"Type: Implicit", b"Library: /generated/layer.so", b"||"]
+            [
+                b"   " + wsi.LAYER,
+                b"           Type: Implicit",
+                b"           Enabled By: Implicit Layer",
+                b"               Disable Env Var:  DISABLE_GAMESCOPE_WSI",
+                b"           Manifest: /generated/layer.json",
+                b"           Library:  /generated/layer.so",
+                b"     ||",
+            ]
         )
     fields.append(b"   <Drivers>")
     stack = b"".join(HEADER + field + b"\n" for field in fields)
@@ -92,7 +100,43 @@ class Routing(unittest.TestCase):
                     else b""
                 )
             )
-            self.assertEqual(wsi.route(self.home, pair(len(data), mapped)), expected)
+            self.assertEqual(
+                wsi.route(self.home, pair(len(data), mapped)), (expected, None)
+            )
+
+    def test_first_rejection(self) -> None:
+        good = stream(True)
+        for data, reason in (
+            (good.replace(LOAD, b""), "executable"),
+            (good.replace(b"INFO | LAYER:", b"INFO:"), "insertion"),
+            (
+                good.replace(
+                    HEADER + b"   <Loader>", b"[Vulkan Loader] DRIVER:   <Loader>"
+                ),
+                "instance",
+            ),
+            (
+                good.replace(b"DRIVER:             <Device>", b"LAYER:   <Device>"),
+                "device",
+            ),
+            (good.replace(SURFACE, b""), "surface"),
+            (good.replace(b"flip: true", b"flip: PRIVATE_CANARY"), "swapchain"),
+            (
+                good + wsi.PREFIX + b"Swapchain received new refresh cycle: ?\n",
+                "refresh",
+            ),
+            (good + LOAD + SURFACE, "executable"),
+            (good[:-1], "truncated"),
+        ):
+            with self.subTest(reason=reason):
+                self.log.write_bytes(data)
+                self.assertEqual(
+                    wsi.route(self.home, pair(len(data))), ("unknown", reason)
+                )
+        self.log.write_bytes(good)
+        rows = pair(len(good))
+        rows[0] = "1.0 wsi-boundary first unavailable"
+        self.assertEqual(wsi.route(self.home, rows), ("unknown", "boundary"))
 
     def test_callback_lifetime_and_timing_conflicts(self) -> None:
         refresh = b"[Gamescope WSI] Swapchain received new refresh cycle: 16.67ms\n"
@@ -105,7 +149,9 @@ class Routing(unittest.TestCase):
             for position in (before, created):
                 early = data[:position] + refresh + data[position:]
                 self.log.write_bytes(early + start + end)
-                self.assertEqual(wsi.route(self.home, pair(len(early))), "unknown")
+                self.assertEqual(
+                    wsi.route(self.home, pair(len(early))), ("unknown", "refresh")
+                )
             for suffix, verdict in (
                 (refresh + start + end, expected),
                 (start + refresh + end, "unknown"),
@@ -121,7 +167,7 @@ class Routing(unittest.TestCase):
             ):
                 with self.subTest(flip=flip, suffix=suffix):
                     self.log.write_bytes(data + suffix)
-                    self.assertEqual(wsi.route(self.home, pair(len(data))), verdict)
+                    self.assertEqual(wsi.route(self.home, pair(len(data)))[0], verdict)
 
     def test_gaps_do_not_prove_direct(self) -> None:
         for data in (
@@ -133,7 +179,7 @@ class Routing(unittest.TestCase):
             stream(False) + SURFACE,
         ):
             self.log.write_bytes(data)
-            self.assertEqual(wsi.route(self.home, pair(len(data), False)), "unknown")
+            self.assertEqual(wsi.route(self.home, pair(len(data), False))[0], "unknown")
 
     def test_reject_ambiguous_or_failed_layer(self) -> None:
         good = stream(True)
@@ -152,7 +198,7 @@ class Routing(unittest.TestCase):
             good[:-1],
         ):
             self.log.write_bytes(data)
-            self.assertEqual(wsi.route(self.home, pair(len(data))), "unknown")
+            self.assertEqual(wsi.route(self.home, pair(len(data)))[0], "unknown")
 
     def test_phase_binding(self) -> None:
         data = stream(True)
@@ -182,21 +228,21 @@ class Routing(unittest.TestCase):
                 "b'42'",
             )[i]
             bad[i] = bad[i].replace(old, value)
-            self.assertEqual(wsi.route(self.home, bad), "unknown")
-        self.assertEqual(wsi.route(self.home, rows[:-1]), "unknown")
-        self.assertEqual(wsi.route(self.home, rows * 2), "unknown")
+            self.assertEqual(wsi.route(self.home, bad)[0], "unknown")
+        self.assertEqual(wsi.route(self.home, rows[:-1]), ("unknown", "renderer"))
+        self.assertEqual(wsi.route(self.home, rows * 2), ("unknown", "renderer"))
         self.log.write_bytes(
             data
             + b"[Gamescope WSI] Destroying swapchain: 0x44\n[Gamescope WSI] Destroyed swapchain: 0x44\n"
         )
-        self.assertEqual(wsi.route(self.home, rows), "unknown")
+        self.assertEqual(wsi.route(self.home, rows), ("unknown", "teardown"))
         with self.log.open("wb") as log:
             log.truncate(wsi.LIMIT + 1)
-        self.assertEqual(wsi.route(self.home, rows), "unknown")
+        self.assertEqual(wsi.route(self.home, rows), ("unknown", "log"))
         self.log.unlink()
-        self.assertEqual(wsi.route(self.home, rows), "unknown")
+        self.assertEqual(wsi.route(self.home, rows), ("unknown", "log"))
         self.log.symlink_to("missing")
-        self.assertEqual(wsi.route(self.home, rows), "unknown")
+        self.assertEqual(wsi.route(self.home, rows), ("unknown", "log"))
 
     def test_serial_whitelist(self) -> None:
         details = host.Details()
@@ -215,5 +261,6 @@ class Routing(unittest.TestCase):
         compile(diagnostic, "seat_swap.py", "exec")
         self.assertEqual(diagnostic.count(b"VK_LOADER_DEBUG"), 1)
         self.assertEqual(diagnostic.count(b"wsi-boundary"), 1)
+        self.assertIn(b'extent = "unavailable"', diagnostic)
         with self.assertRaises(ValueError):
             sources.diagnostic_swap(original * 2)
