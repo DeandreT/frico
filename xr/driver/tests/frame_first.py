@@ -178,11 +178,14 @@ def scene_progress(events: list["Event"]) -> str:
                 return unknown
             returned = e
         elif e.kind == 52:
+            # A rank can publish late. Only constrain subsequent dispatches,
+            # using every published sample so a delayed older one can't erase progress.
             if (
                 returned
                 or e.call != len(issued) + 1
                 or e.call > 4
                 or not valid(e.result, issued[e.call - 1].result if issued else 0)
+                or any(not valid(e.result, rank.result) for rank in completed.values())
                 or e.result % 16 == 14
                 or (issued and e.ns < issued[e.call - 1].ns)
             ):

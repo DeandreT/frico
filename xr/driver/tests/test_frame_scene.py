@@ -56,6 +56,20 @@ class SceneTests(unittest.TestCase):
             "command buffer returned", progress(RETURN, ISSUE, DONE, RANK, (45, 6, 0))
         )
 
+    def test_dispatch_after_published_rank(self) -> None:
+        tail = (53, 1, 203)
+        for rows in (
+            (CURSOR, ISSUE, tail, (52, 2, 149), (53, 2, 150)),
+            (CURSOR, ISSUE, tail, (52, 2, 202), (53, 2, 203)),
+            (CURSOR, ISSUE, (52, 2, 149), (53, 2, 203), RANK, (52, 3, 165)),
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(progress(*rows), "unknown")
+        self.assertIn(
+            "scene 2 reached rank",
+            progress(CURSOR, ISSUE, (53, 1, 201), (52, 2, 202), (53, 2, 203)),
+        )
+
     def test_ambiguous_or_impossible(self) -> None:
         for rows in (
             (CURSOR, RANK),
