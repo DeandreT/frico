@@ -187,6 +187,7 @@ class Details:
         b"startup420": rb"within|over",
         b"primary": PROGRESS_PATTERN,
         b"agreement": rb"llvmpipe|lavapipe",
+        b"wsi": rb"direct|fallback|override-requested|unknown",
         b"validation": rb"passed|failed|skipped",
         b"vrquery": rb"passed|failed",
         b"gates": rb"[01]{%d}" % len(GATES),
@@ -222,6 +223,8 @@ class Details:
 
     def report(self) -> None:
         for key in self.schema:
+            if key == b"wsi" and key not in self.values:
+                continue
             if key == b"gates":
                 bits = self.values.get(key, b"unknown")
                 if bits != b"unknown":

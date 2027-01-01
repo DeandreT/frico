@@ -5,8 +5,8 @@ Disposable offline ARM64 Phoenix test only. This reconstructs the
 [corrected receipt](https://github.com/DeandreT/frico/issues/1010#issuecomment-8155284415)
 and [precedence control](https://github.com/DeandreT/frico/issues/959).
 The earlier CLI images establish base capture only. Keep overlay qualification
-independent. This fixture cannot establish active WSI, scanout, gameplay,
-physical support or Steam-managed launch.
+independent. The default fixture leaves the active WSI route unknown.
+Neither mode establishes scanout, gameplay, physical support or Steam-managed launch.
 
 ## Public sources and generated controls
 
@@ -26,7 +26,7 @@ python3 -B "$P/sources.py" "$W/deps"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$W/deps:$R/bringup/full:$R/xr/session:$R/vm:$R/native/src:$R/system/src:$R/board:$R/target/src:$R/steamframe/src:$R/src:$R"
 cd "$P"
-timeout -k 2 45 python3 -B -m unittest -v test_comparison test_diagnostics test_handback test_early.Transport
+timeout -k 2 45 python3 -B -m unittest -v test_comparison test_diagnostics test_wsi test_handback test_early.Transport
 ```
 
 These controls use generated files, including inert capture and responder
@@ -38,6 +38,33 @@ The [original receipt readers](https://github.com/DeandreT/frico/tree/707d05c97d
 and PE are retained through the pinned typed caller. The system observer
 uses the public welcome observer's account-free process, flag, mapping,
 paint-counter and seat functions. It never starts its visual worker.
+
+### Optional Proton route evidence
+
+For a separately approved diagnostic export, add `--wsi` to `sources.py`.
+Use the resulting `seat_swap.py` in both the inventory and the observer
+dependencies. Only the application wrapper receives `VK_LOADER_DEBUG=layer`.
+The runtime records the existing log length at each ready marker. After
+both drains and live qualification the observer reads only the single-link
+regular `readback.log` (at most 8 MiB). Only a route label leaves the guest.
+Missing output means unknown. This report never changes acceptance.
+
+Require one [loader instance and device chain](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.309/loader/loader.c#L4861-L4888)
+after the test executable loads and by A, the same sampled renderer,
+mapping state and focused XID at both fenced presents, and the original
+paired reader and pixel checks. `direct` means both chains went straight
+to the driver without a Gamescope mapping or layer output. It does not
+identify the driver's internal transport.
+
+For an inserted Gamescope layer require the ordered [surface, flip decision
+and successful creation](https://github.com/ValveSoftware/gamescope/blob/ea3579ed612151eaa005d526a2533e8932854f58/layer/VkLayer_FROG_gamescope_wsi.cpp#L1066-L1340)
+for that same XID by A. A different Wine child XID, extra chains, recreation,
+early destruction, refusal or incomplete evidence leaves the route unknown.
+`flip: false` identifies `fallback`; `flip: true` supports only
+`override-requested`. The DXGI client has no matching Vulkan presentation
+IDs and compositor timings for A and B. Refresh events cannot confirm
+override. Keep [native Vulkan timing evidence](../../native-wsi/README.md)
+separate.
 
 ## Preparation for a separately approved comparison
 

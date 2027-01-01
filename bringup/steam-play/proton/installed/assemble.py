@@ -181,7 +181,7 @@ def overlay(output: Path, deps: Path, client: Path, expected: str) -> None:
         "d3d12.py",
     ):
         put(output, "usr/libexec/" + name, (deps / name).read_bytes())
-    for name in ("placement.py", "system_observer.py", "evidence.py"):
+    for name in ("placement.py", "system_observer.py", "evidence.py", "wsi.py"):
         put(output, "usr/libexec/" + name, (HERE / name).read_bytes())
     put(output, "usr/libexec/seat-capture", client.read_bytes(), 0o755)
     put(output, "usr/libexec/swap.inventory", expected)
