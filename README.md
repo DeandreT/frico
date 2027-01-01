@@ -2,13 +2,15 @@
 
 Frico is an independent, MIT-licensed experimental project building an open-source subset of ARM64 SteamOS packages for the standard consumer **PICO 4** (`A8110` / `phoenix`). It does not include all of Valve's Steam Frame OS and bundles no proprietary SteamVR, Steam Client, or vendor firmware. Newly written Frico Linux kernel modules must be written in Rust.
 
-**Physical PICO 4 result:** On a standard headset with an engineering bootloader, a [RAM boot with the SteamVR CV driver files excluded](docs/pico4-stock-restore.md#visible-steam-setup-from-ram) showed the Steam logo and setup screens in the headset. This demonstrates visible output. One boot cannot tell us whether excluding CV made the difference.
+**Physical PICO 4 result:** On a standard consumer headset with an **engineering bootloader**, the [permanent installation](docs/pico4-stock-restore.md#normal-start-from-installed-boot) replaced only the `boot` prefix and kept the existing guarded Linux `userdata`. The [wearer confirmed a normal start to Steam setup](https://github.com/DeandreT/frico/issues/1493). The required update [failed with error (2)](https://github.com/DeandreT/frico/issues/1504). A successful update, completed setup, stable operation and gameplay remain unverified.
 
-[Earlier RAM boots](docs/pico4-stock-restore.md#graphical-login-from-ram) reached graphical login with dark lenses or detected the panel with DSI disabled and repeated crashes. [Retail Fastboot](https://github.com/DeandreT/frico/issues/7) previously refused RAM boot and a diagnostic write.
+The [stock retail bootloader](https://github.com/DeandreT/frico/issues/7) refused a RAM boot and a diagnostic write. The engineering bootloader also allowed [visible setup from RAM](docs/pico4-stock-restore.md#visible-steam-setup-from-ram) and [temporary launches that reused Linux state](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642).
 
-**Temporary startup can use persistent internal storage.** [Physical trials](https://github.com/DeandreT/frico/issues/688#issuecomment-8181679642) reused Linux state on `userdata` across temporary launches. This does not establish normal Frico boot or stock recovery. **Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files.** Writing `recovery` replaces the rescue software.
+**Data loss:** Replacing `userdata` or performing a factory reset erases Android apps, settings, saves and personal files. Writing `recovery` replaces the rescue software.
 
-If stock `boot` remains installed and `userdata` is staged for Linux, changed or uncertain, **do not select START, reboot or force a restart**. Android may reformat it. Keep any Fastboot connection and [assess recovery for the installed boot](bringup/README.md#installation-and-recovery). After a permanent Frico installation, restoring saved Android data requires keeping Frico `boot` in place until the original `userdata` is restored and verified. Restoring `boot` alone cannot recover data or guarantee Android startup or decryption.
+If stock `boot` is in place and `userdata` is staged for Linux, changed or uncertain, **do not select START, reboot or force a restart. Android may reformat Linux `userdata`.** Keep any Fastboot connection and [assess recovery for the installed boot](bringup/README.md#installation-and-recovery).
+
+If the paired Frico `boot` is already installed, keep it in place until the original Android `userdata` is restored and verified. This recovery remains unproven on hardware. Restoring `boot` alone cannot recover data or guarantee Android startup or decryption.
 
 What works on a Linux host today vs. what remains unverified:
 
