@@ -151,11 +151,38 @@ def observe_return(
         child_snapshot(original, "end")
 
 
-def sample_motion(done: threading.Event, original: Identities | None = None) -> None:
+def launch_env(single: bool) -> dict[str, str]:
+    return dict(
+        os.environ,
+        LD_PRELOAD="/run/sensors.so",
+        PICO4_SLAM="0",
+        LP_NUM_THREADS="1" if single else "2",
+    )
+
+
+def renderer_one_worker(exe: Path, original: Identities, maps: bytes) -> bool:
+    if not any(
+        b" r-x" in row and row.endswith(b" /usr/lib/libvulkan_lvp.so")
+        for row in maps.splitlines()
+    ):
+        return False
+    try:
+        entries = exe.with_name("environ").read_bytes().split(b"\0")
+        current = identity(exe)
+    except OSError:
+        return False
+    settings = [item for item in entries if item.startswith(b"LP_NUM_THREADS=")]
+    return settings == [b"LP_NUM_THREADS=1"] and current == original.get("vrcompositor")
+
+
+def sample_motion(
+    done: threading.Event, original: Identities | None = None, single: bool = False
+) -> None:
     # Sample only the actual compositor. An unreadable or short-lived mapping
     # is not negative evidence. Keep reporting out of the command wait path.
     samples = capped = 0
     seen = set()
+    verified = False
     while not done.wait(0.1):
         for exe in Path("/proc").glob("[0-9]*/exe"):
             if exe.parent.name in seen:
@@ -173,6 +200,8 @@ def sample_motion(done: threading.Event, original: Identities | None = None) -> 
                     continue
                 with exe.with_name("maps").open("rb") as f:
                     data = f.read(1024 * 1024)
+                if single and not verified and original is not None:
+                    verified = renderer_one_worker(exe, original, data)
             except OSError:
                 continue
             if len(data) == 1024 * 1024:
@@ -182,6 +211,9 @@ def sample_motion(done: threading.Event, original: Identities | None = None) -> 
                 seen.add(exe.parent.name)
                 print("MOTION-MAPPED", exe.parent.name, time.monotonic_ns())
     print("MOTION-SAMPLES", samples, "capped", capped)
+    if single:
+        setting = "LP_NUM_THREADS=1" if verified else "unverified"
+        print("FRAME-LVP vrcompositor", setting)
 
 
 def trace_snapshot() -> None:
@@ -276,6 +308,11 @@ def main(*, trace: bool = False) -> None:
     observe = trace and PRESTOP.exists()
     original = {} if observe and LATE.is_file() else None
     choice = motion_choice(MOTION, PACKAGE, observe=observe) if trace else None
+    single = (
+        original is not None
+        and Path("/run/frame-first").is_file()
+        and Path("/run/frame-one-worker").is_file()
+    )
     motion = None
     done = observer = None
     if choice is not None:
@@ -285,10 +322,10 @@ def main(*, trace: bool = False) -> None:
             check_package(Path("/opt/steamvr"), motion)
         done = threading.Event()
         observer = threading.Thread(
-            target=sample_motion, args=(done, original), daemon=True
+            target=sample_motion, args=(done, original, single), daemon=True
         )
         observer.start()
-    env = dict(os.environ, LD_PRELOAD="/run/sensors.so", PICO4_SLAM="0")
+    env = launch_env(single)
     lead = TRACE.with_name("pico4-display-lead-us")
     if trace:
         keys = ("PICO4_FRAMES_AHEAD", "PICO4_VSYNC_LEAD_US", "PICO4_LAZY_DEPTH_CLEAR")

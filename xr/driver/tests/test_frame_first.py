@@ -3,10 +3,14 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
+import tempfile
 import unittest
 
+from frame_kms_guest import one_worker
+from frame_selection import launch_env, renderer_one_worker
 from frame_trace import decode, report_late
-from test_frame_late import trial
+from test_frame_late import transport, trial
 
 
 def records() -> list[bytes]:
@@ -100,6 +104,55 @@ def deferred(*outcomes: int | None) -> list[bytes]:
 
 
 class FirstTests(unittest.TestCase):
+    def test_worker_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "frame-one-worker"
+            self.assertFalse(one_worker(marker, first=True))
+            marker.touch()
+            self.assertTrue(one_worker(marker, first=True))
+            with self.assertRaises(ValueError):
+                one_worker(marker, first=False)
+            marker.write_text("2")
+            with self.assertRaises(ValueError):
+                one_worker(marker, first=True)
+            marker.unlink()
+            marker.symlink_to("missing")
+            with self.assertRaises(ValueError):
+                one_worker(marker, first=True)
+        base = launch_env(False)
+        self.assertEqual(base["LP_NUM_THREADS"], "2")
+        self.assertEqual(launch_env(True), dict(base, LP_NUM_THREADS="1"))
+
+    def test_original_renderer_setting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "42"
+            proc.mkdir()
+            exe = proc / "exe"
+            original = {"vrcompositor": ("42", "2")}
+            (proc / "stat").write_text("42 (vrcompositor) S " + "0 " * 18 + "2")
+            maps = b"00-01 r-xp 0 00:00 1 /usr/lib/libvulkan_lvp.so\n"
+            key = b"LP_NUM_THREADS=1\0"
+            for setting in (b"", b"LP_NUM_THREADS=2\0", key * 2):
+                (proc / "environ").write_bytes(setting)
+                self.assertFalse(renderer_one_worker(exe, original, maps))
+            (proc / "environ").write_bytes(b"A=B\0" + key)
+            self.assertTrue(renderer_one_worker(exe, original, maps))
+            self.assertFalse(renderer_one_worker(exe, original, b""))
+            original["vrcompositor"] = ("42", "3")
+            self.assertFalse(renderer_one_worker(exe, original, maps))
+
+    def test_worker_evidence_does_not_replace_presentation(self) -> None:
+        ok = b"FRAME-LVP vrcompositor LP_NUM_THREADS=1"
+        with redirect_stdout(StringIO()):
+            transport([ok, *records()], single=True)
+            for evidence in ([], [ok, ok], [b"FRAME-LVP vrcompositor unverified"]):
+                with self.assertRaisesRegex(RuntimeError, "Unverified one-worker"):
+                    transport([*evidence, *records()], single=True)
+        with redirect_stdout(StringIO()) as out, self.assertRaises(ValueError):
+            transport([ok, *prefix(15)], single=True)
+        self.assertIn("open pending: 0", out.getvalue())
+        self.assertIn("matched cycles: 0", out.getvalue())
+
     def test_correlated(self) -> None:
         with self.assertRaises(ValueError):
             decode(records())

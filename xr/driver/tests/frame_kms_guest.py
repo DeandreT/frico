@@ -244,6 +244,24 @@ def check_selection(lines: list[bytes]) -> None:
         raise SystemExit("Incomplete selection trial; inspect private serial log")
 
 
+def one_worker(marker: Path, *, first: bool) -> bool:
+    if not os.path.lexists(marker):
+        return False
+    if (
+        not first
+        or marker.is_symlink()
+        or not marker.is_file()
+        or marker.stat().st_size
+    ):
+        raise ValueError("Expected empty regular frame-one-worker with first image")
+    return True
+
+
+def worker_verified(lines: list[bytes]) -> bool:
+    records = [line for line in lines if line.startswith(b"FRAME-LVP ")]
+    return records == [b"FRAME-LVP vrcompositor LP_NUM_THREADS=1"]
+
+
 def boot(
     inputs: Path,
     temp: Path,
@@ -263,6 +281,7 @@ def boot(
     prestop = direct == "pico-trace" and (inputs / "board/run/frame-prestop").exists()
     late = direct == "pico-trace" and (inputs / "board/run/frame-late").exists()
     first = direct == "pico-trace" and (inputs / "board/run/frame-first").exists()
+    single = one_worker(inputs / "board/run/frame-one-worker", first=first)
     probe = inputs / "board/run/vrreq"
     requirements = direct == "pico-trace" and probe.is_file()
     matched = False
@@ -372,9 +391,15 @@ def boot(
                 report = runpy.run_path(str(HERE / "frame_requirements.py"))["report"]
                 matched = report(lines)
             if late:
+                verified = not single or worker_verified(lines)
+                if single:
+                    setting = "verified" if verified else "unverified"
+                    print("One-worker compositor setting:", setting)
                 if incomplete:
                     print("Incomplete guest boot; diagnostic evidence only")
                 trace["report_late"](lines, first=first)
+                if not verified:
+                    raise RuntimeError("Unverified one-worker compositor setting")
                 if incomplete:
                     raise RuntimeError("Incomplete guest boot")
             else:
