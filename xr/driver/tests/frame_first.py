@@ -80,20 +80,24 @@ def sync_relation(events: list["Event"]) -> str:
         or sample.ns < wait.ns
     ):
         return unknown
-    phases = [
-        e
-        for e in events
-        if e.x == sample.x and 40 <= e.kind <= 47 and e.slot < sample.slot
-    ]
+    phases = [e for e in events if e.x == sample.x and 40 <= e.kind <= 47]
     job = [e for e in phases if e.y == sample.y]
+    # The worker owns the queue from pending-wait through driver return.
+    # Other threads can enqueue while it runs. Check the tail too: a serial
+    # cannot restart after the sample, even if the original prefix was valid.
     if (
-        [e.kind for e in job] != [40, 41, 42, 43, 44]
-        or job[0].result != job[-1].result
-        or job[-1].result < 1
-        or job[-1].ns > sample.ns
+        len(job) < 5
+        or [e.kind for e in job] != list(range(40, 48))[: len(job)]
+        or job[4].slot >= sample.slot
+        or (len(job) > 5 and job[5].slot <= sample.slot)
+        or job[0].result != job[4].result
+        or job[4].result < 1
+        or job[4].ns > sample.ns
         or job[0].slot >= present.slot
         or any(
-            e.y != sample.y and e.kind != 40 for e in phases if e.slot > job[-1].slot
+            e.y != sample.y and e.kind != 40
+            for e in phases
+            if e.slot >= job[1].slot and (len(job) < 8 or e.slot <= job[7].slot)
         )
     ):
         return unknown

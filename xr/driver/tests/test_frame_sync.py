@@ -37,6 +37,27 @@ class SyncTests(unittest.TestCase):
                 )
                 self.assertIn("matched cycles: 0", out.getvalue())
 
+    def test_exclusive_worker_history(self) -> None:
+        for early in (False, True):
+            events = decode(stalled(early, 0), first=True)
+            execute = next(e for e in events if e.kind == 44)
+            index = events.index(execute)
+            tail = [e._replace(slot=e.slot + 1) for e in events[index:]]
+            for kind in range(41, 48):
+                other = execute._replace(kind=kind, y=84)
+                rows = events[:index] + [other] + tail
+                self.assertEqual(sync_relation(rows), "unknown")
+            for kind in range(40, 45):
+                repeat = execute._replace(kind=kind, slot=19)
+                self.assertEqual(sync_relation([*events, repeat]), "unknown")
+            enqueue = execute._replace(kind=40, y=84)
+            rows = events[:index] + [enqueue] + tail
+            for kind in (45, 46, 47):
+                self.assertEqual(sync_relation(rows), "different (queue 1, serial 83)")
+                rows.append(execute._replace(kind=kind, slot=len(rows) + 1))
+            rows.append(enqueue._replace(kind=41, slot=len(rows) + 1))
+            self.assertEqual(sync_relation(rows), "different (queue 1, serial 83)")
+
     def test_unknown(self) -> None:
         events = decode(stalled(False, 1), first=True)
         sample = events[-1]
