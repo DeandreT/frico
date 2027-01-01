@@ -23,7 +23,9 @@ PREFIX = 9 * MIB
 END = MIB + PREFIX - len(GUARD)
 
 
-def initramfs(kernel: Path, helper: Path, spec: StateSpec) -> bytes:
+def initramfs(
+    kernel: Path, helper: Path, spec: StateSpec, *, sync_scan: bool = False
+) -> bytes:
     entries = [CpioEntry(name, stat.S_IFDIR | 0o755) for name in ("dev", "proc", "sys")]
     entries.append(CpioEntry("dev/console", stat.S_IFCHR | 0o600, b"", 5, 1))
     files = {
@@ -52,7 +54,8 @@ def initramfs(kernel: Path, helper: Path, spec: StateSpec) -> bytes:
     ):
         (module,) = (kernel / "usr/lib/modules" / VERSION).rglob(name + ".ko.xz")
         files[name + ".ko"] = lzma.decompress(module.read_bytes())
-        script.append(f"/busybox insmod /{name}.ko")
+        options = " scan=sync" if sync_scan and name == "scsi_mod" else ""
+        script.append(f"/busybox insmod /{name}.ko{options}")
     files["init"] = "\n".join([*script, "exec /check", ""]).encode()
     entries.extend(CpioEntry(k, stat.S_IFREG | 0o755, v) for k, v in files.items())
     return gzip.compress(encode_cpio_newc(entries), compresslevel=1, mtime=0)
@@ -127,7 +130,12 @@ def candidate(content: Path, files: dict[str, bytes]) -> tuple[bytes, str]:
 
 
 def exercise(
-    work: Path, kernel: Path, helper: Path, *, generation: bool = False
+    work: Path,
+    kernel: Path,
+    helper: Path,
+    *,
+    generation: bool = False,
+    admission: bool = False,
 ) -> None:
     content = work / "content"
     content.mkdir()
@@ -145,7 +153,7 @@ def exercise(
             path.chmod(0o600)
     identity = uuid.uuid4()
     spec = StateSpec(identity.hex, verity_digest(content / "frame.btrfs"), PREFIX)
-    base = initramfs(kernel, helper, spec)
+    base = initramfs(kernel, helper, spec, sync_scan=admission)
     if generation:
         # Keep the generated home traversable regardless of the host umask.
         for path in [content / "home", *(content / "home").rglob("*")]:
@@ -226,6 +234,11 @@ def exercise(
         return
 
     run("seed")
+    if admission:
+        from frame_admission_guest import exercise_target
+
+        exercise_target(work, command, base, spec, boot)
+        return
     with disk.open("r+b") as f:
         f.seek(END + 4095)
         f.write(b"X")
@@ -266,7 +279,9 @@ def exercise(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--generation", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--generation", action="store_true")
+    mode.add_argument("--admission", action="store_true")
     for arg in ("kernel", "helper", "work"):
         parser.add_argument("--" + arg, type=Path, required=True)
     args = parser.parse_args()
@@ -276,4 +291,5 @@ if __name__ == "__main__":
             args.kernel.resolve(),
             args.helper.resolve(),
             generation=args.generation,
+            admission=args.admission,
         )

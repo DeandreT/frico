@@ -12,13 +12,25 @@ mod guest {
     }
 }
 #[cfg(feature = "guest-fixture")]
+#[path = "offline_guest/admission.rs"]
+mod admission;
+#[cfg(feature = "guest-fixture")]
+#[path = "../src/frame_admission.rs"]
+mod frame_admission;
+#[cfg(feature = "guest-fixture")]
 #[path = "../src/state_generation.rs"]
 mod generation;
 #[cfg(feature = "guest-fixture")]
 #[path = "offline_guest/migration.rs"]
 mod migration;
-#[path = "../../full/src/state_spec.rs"]
-mod state_spec;
+#[allow(dead_code)]
+#[path = "../src/plan.rs"]
+mod plan;
+#[cfg(feature = "guest-fixture")]
+#[allow(dead_code)]
+#[path = "frame_wire/reader.rs"]
+mod reader;
+use plan::state_spec;
 #[path = "../tests/offline/volume.rs"]
 mod volume;
 
@@ -73,6 +85,14 @@ fn run() -> io::Result<()> {
         require(start.elapsed().as_secs() < 15, "inventory timeout")?;
         std::thread::sleep(Duration::from_millis(100));
     };
+    fs::create_dir("/state")?;
+    let mode = fs::read_to_string("/case")?;
+    #[cfg(feature = "guest-fixture")]
+    if mode.starts_with("admit-") {
+        admission::exercise(&mode)?;
+        eprintln!("OFFLINE_PASS {mode}");
+        return Ok(());
+    }
     let mut target = None;
     for (lun, role) in ["userdata", "recovery", "dtbo", "vbmeta", "boot", "other"]
         .iter()
@@ -95,7 +115,6 @@ fn run() -> io::Result<()> {
             target = Some(p);
         }
     }
-    fs::create_dir("/state")?;
     let raw = fs::read("/state.plan")?;
     let mut v = Volume {
         host: &host,
@@ -104,7 +123,6 @@ fn run() -> io::Result<()> {
         spec: state_spec::parse(&raw)?,
         size: 65536,
     };
-    let mode = fs::read_to_string("/case")?;
     match mode.as_str() {
         #[cfg(feature = "guest-fixture")]
         case if case.starts_with("generation-") => migration::exercise(&v, case)?,

@@ -43,6 +43,40 @@ The caller retains responsibility for acknowledgment provenance, placement
 and device custody. Planning cannot observe current disk state, establish
 recovery readiness or authorize a later transfer. Revalidate before use.
 
+## Read-only admission on the target
+
+`frame_admission::admit` takes the complete operation bytes, local `Trusted`
+inputs, a controller selector and a consumer. The caller authenticates the
+plan digest, candidate expectations, geometry digest, exact binding and
+installed root length before use. Obtain that length separately from the
+retained installation evidence: the wire header describes the **new** file.
+The source, installed file SHA-256, acknowledgment pin and delivery mode
+remain custody facts. The current disks cannot reconstruct those records.
+
+The isolated receiver checks the whole plan digest and parses the existing
+binding. It observes canonical geometry and concrete SCSI links under the
+single selected controller, in disk group order. It checks the userdata
+capacity and hashes the complete boot, recovery, dtbo and vbmeta partitions.
+The [offline volume](offline/README.md) checks guarded ext4, mounts it
+read-only without replay and measures the existing root at the trusted
+length. It never enables verity or streams the old root. Only after normal
+unmount, exclusive reopen and a fresh matching inventory does the consumer
+receive the verified reader factory and volume. Maintain the same quiescent
+PID 1 environment through use. Admission issues no receipt and makes no
+claim that file delivery, staging or boot succeeded.
+
+Use the [measured-state build and guest command](MEASURED-STATE.md) with
+`--admission` in place of `--generation`. Only seed setup writes the
+generated filesystem. Subsequent boots use the same small synthetic disks,
+fixed generated plans and a callback that only records entry. The host checks
+every disk byte after each case. The two delivery modes both require the
+entire boot. Cases include a swapped placement expectation with unchanged
+geometry, mismatched local context, changed chunk table, altered final boot
+byte, companion corruption and incorrect guard, identity or installed root.
+Synchronous discovery fixes the fixture's disk order. The target compares
+the actual sysfs links, never derives LUNs from disk names. This supplies
+no missing historical placement evidence for physical media.
+
 ## Generated fixtures
 
 `frame_wire` connects a Python host and a Rust example over an unnamed Unix
