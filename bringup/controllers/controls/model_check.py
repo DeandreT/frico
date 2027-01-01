@@ -6,6 +6,7 @@ from __future__ import annotations
 import ctypes as c
 import re
 import time
+from typing import cast
 
 # Only these exact property values can reach the component API. Display fixed
 # labels, including the model's own side even when the hands are swapped.
@@ -43,7 +44,9 @@ class _Reader:
         def table(name: bytes) -> c._Pointer[c.c_void_p] | None:
             error = c.c_int()
             result = api.VR_GetGenericInterface(b"FnTable:" + name, c.byref(error))
-            return None if error.value or not result else result
+            if error.value or not result:
+                return None
+            return cast("c._Pointer[c.c_void_p]", result)
 
         self.system = table(b"IVRSystem_026")
         self.overlay = table(b"IVROverlay_029")
@@ -51,7 +54,7 @@ class _Reader:
         self.models = table(b"IVRRenderModels_006")
         self.version = "UNKNOWN"
         if self.system and self.system[49]:
-            raw = c.CFUNCTYPE(c.c_char_p)(self.system[49])()
+            raw = cast(bytes | None, c.CFUNCTYPE(c.c_char_p)(self.system[49])())
             if raw and raw != b"0.0.0" and re.fullmatch(rb"\d{1,3}(\.\d{1,3}){2}", raw):
                 self.version = raw.decode("ascii")
 
@@ -76,7 +79,7 @@ class _Reader:
             or not 0 < info.index < 64
         ):
             return None
-        return info.index, handle.value
+        return cast(int, info.index), handle.value
 
     def _hand(self, device: tuple[int, int] | None) -> tuple[str, str]:
         system = self.system
