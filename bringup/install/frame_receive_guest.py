@@ -128,7 +128,7 @@ def exchange(work: Path, command: list[str], state: StateSpec, case: str) -> Non
             vm.wait()
             log = (work / "console.log").read_bytes()
             if f"OFFLINE_PASS receive-{case}".encode() not in log:
-                raise RuntimeError(log[-1024:])
+                raise RuntimeError(log[-3072:])
 
 
 def exercise_receiver(

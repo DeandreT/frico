@@ -44,6 +44,14 @@ pub(super) fn exercise(case: &str) -> io::Result<()> {
             Err(failure) => failure,
         };
         eprintln!("RECEIVE {phase:?}: {error}");
+        if mode == "ack" {
+            // Withholding the byte expires raw_tty's VTIME. read_exact
+            // sees EOF; a wrong byte would be a different failure.
+            return require(
+                phase == Phase::ReceiptOrAck && error.kind() == io::ErrorKind::UnexpectedEof,
+                "expected missing ACK",
+            );
+        }
         let (wanted, reason) = match mode {
             "dirty" => (Phase::Admission, "unclean ext4"),
             "conflict" => (Phase::Admission, "existing Frame delivery"),
@@ -51,7 +59,6 @@ pub(super) fn exercise(case: &str) -> io::Result<()> {
             "same-sha" | "same-measurement" => (Phase::Admission, "Frame matches installed root"),
             "damage" => (Phase::Staging, "Frame chunk digest"),
             "linked" => (Phase::FilePublished, "stop after link"),
-            "ack" => (Phase::ReceiptOrAck, "receipt acknowledgment"),
             _ => return Err(error),
         };
         return require(

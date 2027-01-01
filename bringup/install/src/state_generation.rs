@@ -348,7 +348,7 @@ fn settings(old: &Path, new: &Path, relative: &str, dev: u64, pass: Pass) -> io:
     Ok(())
 }
 
-fn contents(volume: &Path, stage: &Path, dev: u64, pass: Pass) -> io::Result<()> {
+fn sources(volume: &Path, dev: u64) -> io::Result<(PathBuf, PathBuf)> {
     let home = volume.join("home");
     let upper = volume.join("upper");
     require(directory(&home, dev)? && directory(&upper, dev)?)?;
@@ -363,6 +363,15 @@ fn contents(volume: &Path, stage: &Path, dev: u64, pass: Pass) -> io::Result<()>
             Ok(_) => return Err(io::Error::other("unresolved installed trial")),
         }
     }
+    Ok((home, upper))
+}
+
+fn contents(
+    (home, upper): (PathBuf, PathBuf),
+    stage: &Path,
+    dev: u64,
+    pass: Pass,
+) -> io::Result<()> {
     let fresh = stage.join("upper");
     walk(&home, &stage.join("home"), dev, Path::new(""), pass)?;
     settings(&upper, &fresh, WIFI, dev, pass)?;
@@ -370,10 +379,11 @@ fn contents(volume: &Path, stage: &Path, dev: u64, pass: Pass) -> io::Result<()>
 }
 
 pub fn inspect(volume: &Path, measurement: Measurement) -> io::Result<()> {
+    let dev = volume.metadata()?.dev();
     contents(
-        volume,
+        sources(volume, dev)?,
         &measurement.state(volume),
-        volume.metadata()?.dev(),
+        dev,
         Pass::Inspect,
     )
 }
@@ -387,7 +397,7 @@ pub fn verify(volume: &Path, measurement: Measurement) -> io::Result<()> {
             && directory(&state.join("work"), dev)?
             && fs::read_dir(state.join("work"))?.next().is_none(),
     )?;
-    contents(volume, &state, dev, Pass::Verify)
+    contents(sources(volume, dev)?, &state, dev, Pass::Verify)
 }
 
 /// Caller owns a verified, quiescent noatime mount without submounts and
@@ -397,6 +407,7 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
     let dev = parent.metadata()?.dev();
     let root = measurement.frame(volume).symlink_metadata()?;
     require(root.is_file() && root.dev() == dev && root.len() > 0)?;
+    let original = sources(volume, dev)?;
     let stage = measurement.partial(volume);
     let final_name = measurement.state(volume);
     let from = cpath(&stage)?;
@@ -407,7 +418,7 @@ pub fn prepare(volume: &Path, measurement: Measurement) -> io::Result<()> {
         fs::create_dir(&fresh)?;
         fs::set_permissions(&fresh, fs::Permissions::from_mode(0o755))?;
         fs::create_dir(stage.join("work"))?;
-        contents(volume, &stage, dev, Pass::Copy)?;
+        contents(original, &stage, dev, Pass::Copy)?;
         for dir in [&fresh, &stage.join("work"), &stage] {
             File::open(dir)?.sync_all()?;
         }
