@@ -13,7 +13,7 @@ platforms=x11
 case ${5:-} in
     '') ;;
     --multi-client) platforms=x11,wayland ;;
-    --trace-display|--trace-first|--trace-sync) ;;
+    --trace-display|--trace-first|--trace-sync|--trace-scene) ;;
     *) exit 2 ;;
 esac
 [[ $jobs =~ ^[1-9][0-9]*$ && $sys != / && $i != / ]]
@@ -34,12 +34,16 @@ if [[ $platforms == x11,wayland ]]; then
 elif [[ ${5:-} == --trace-* ]]; then
     patch -p1 --fuzz=0 <"$here/frame_trace.patch"
     cp "$here/frame_trace.h" src/vulkan/wsi/
-    if [[ $5 == --trace-first || $5 == --trace-sync ]]; then
+    if [[ $5 == --trace-first || $5 == --trace-sync || $5 == --trace-scene ]]; then
         patch -p1 --fuzz=0 <"$here/frame_first.patch"
         cp "$here"/frame_first{,_impl}.h src/
-        if [[ $5 == --trace-sync ]]; then
+        if [[ $5 == --trace-sync || $5 == --trace-scene ]]; then
             patch -p1 --fuzz=0 <"$here/frame_sync.patch"
             cp "$here"/frame_sync{,_impl}.h src/
+            if [[ $5 == --trace-scene ]]; then
+                patch -p1 --fuzz=0 <"$here/frame_scene.patch"
+                cp "$here"/frame_scene{,_impl}.h src/
+            fi
         fi
     fi
 fi

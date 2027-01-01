@@ -52,7 +52,7 @@ def decode(lines: list[bytes], *, first: bool = False) -> list[Event]:
             or not start <= e.ns <= end
             or not (
                 1 <= e.kind <= 9
-                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 50))
+                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 55))
             )
         ):
             raise ValueError("Uncommitted, misordered or unattributed event")

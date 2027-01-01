@@ -1,0 +1,112 @@
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1424,2 +1424,3 @@
+ #include "frame_sync_impl.h"
++#include "frame_scene_impl.h"
+
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -26,2 +26,3 @@
+ #include "frame_sync.h"
++#include "frame_scene.h"
+ #include "lp_texture_handle.h"
+@@ -1951,2 +1952,6 @@
++      if (watch && submit->command_buffer_count == 1)
++         scene_begin();
+       lvp_execute_cmds(device, queue, cmd_buffer);
++      if (watch && submit->command_buffer_count == 1)
++         scene_return();
+    }
+--- a/src/gallium/frontends/lavapipe/lvp_execute.c
++++ b/src/gallium/frontends/lavapipe/lvp_execute.c
+@@ -26,2 +26,3 @@
+ #include "lvp_private.h"
++#include "frame_scene.h"
+ #include "lvp_acceleration_structure.h"
+@@ -348,9 +349,13 @@
+
++   scene_phase_set(scene_tail ? SCENE_TAIL_FLUSH : SCENE_FLUSH);
+    state->pctx->flush(state->pctx, &handle, 0);
+
++   scene_phase_set(scene_tail ? SCENE_TAIL_FINISH : SCENE_FINISH);
+    state->pctx->screen->fence_finish(state->pctx->screen,
+                                      NULL,
+                                      handle, OS_TIMEOUT_INFINITE);
++   scene_phase_set(scene_tail ? SCENE_TAIL_RELEASE : SCENE_RELEASE);
+    state->pctx->screen->fence_reference(state->pctx->screen,
+                                         &handle, NULL);
++   scene_phase_set(scene_tail ? SCENE_CLEANUP : SCENE_RESUME);
+ }
+@@ -3220,2 +3225,3 @@
+    finish_fence(state);
++   scene_phase_set(SCENE_EVENTS);
+    for (unsigned i = 0; i < cmd->u.wait_events2.event_count; i++) {
+@@ -5545,2 +5551,9 @@
+    LIST_FOR_EACH_ENTRY(cmd, cmds, cmd_link) {
++      if (scene_cursor) {
++         scene_commands++;
++         scene_phase_set(cmd->type == VK_CMD_PIPELINE_BARRIER2 ? SCENE_BARRIER :
++                         cmd->type == VK_CMD_DRAW ||
++                         cmd->type == VK_CMD_DRAW_INDEXED ? SCENE_DRAW :
++                         SCENE_COMMAND);
++      }
+       if (cmd->type >= VK_CMD_TYPE_COUNT) {
+@@ -6095,2 +6108,3 @@
+    lvp_execute_cmd_buffer(&cmd_buffer->vk.cmd_queue.cmds, state, device->print_cmds);
++   scene_phase_set(SCENE_UNBIND);
+
+@@ -6106,3 +6120,5 @@
+
++   scene_tail = 1;
+    finish_fence(state);
++   scene_tail = 0;
+
+--- a/src/gallium/drivers/llvmpipe/lp_scene.h
++++ b/src/gallium/drivers/llvmpipe/lp_scene.h
+@@ -145,2 +145,3 @@
+    uint64_t first_queue, first_serial;
++   unsigned scene_ticket;
+    struct pipe_context *pipe;
+--- a/src/gallium/drivers/llvmpipe/lp_rast.c
++++ b/src/gallium/drivers/llvmpipe/lp_rast.c
+@@ -29,2 +29,3 @@
+ #include "frame_first.h"
++#include "frame_scene.h"
+ #include "util/u_memory.h"
+@@ -1105,3 +1106,5 @@
+       first_work(FIRST_SCENE_DONE, job, bins);
+-      lp_fence_signal(scene->fence);
++      unsigned ticket = scene->scene_ticket;
++      if (lp_fence_signal(scene->fence))
++         scene_complete(ticket);
+    }
+@@ -1124,2 +1127,3 @@
+    scene->first_serial = first_worker.serial;
++   scene->scene_ticket = scene_issue();
+    lp_fence_reference(&rast->last_fence, scene->fence);
+--- a/src/gallium/drivers/llvmpipe/lp_fence.h
++++ b/src/gallium/drivers/llvmpipe/lp_fence.h
+@@ -67,3 +67,3 @@
+
+-void
++bool
+ lp_fence_signal(struct lp_fence *fence);
+--- a/src/gallium/drivers/llvmpipe/lp_fence.c
++++ b/src/gallium/drivers/llvmpipe/lp_fence.c
+@@ -146,3 +146,3 @@
+  */
+-void
++bool
+ lp_fence_signal(struct lp_fence *fence)
+@@ -156,2 +156,3 @@
+       fence->count++;
++      const bool complete = fence->count == fence->rank;
+       assert(fence->count <= fence->rank);
+@@ -167,2 +168,3 @@
+       mtx_unlock(&fence->mutex);
++      return complete;
+    }
+@@ -172,2 +174,3 @@
+     */
++   return false;
+ }

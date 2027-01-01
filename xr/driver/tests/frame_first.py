@@ -105,6 +105,116 @@ def sync_relation(events: list["Event"]) -> str:
     return f"{relation} (queue {sample.x}, serial {sample.y})"
 
 
+SCENE_PHASES = (
+    "invalid",
+    "setup",
+    "command",
+    "draw",
+    "barrier",
+    "internal flush",
+    "internal fence_finish",
+    "internal fence release",
+    "command resumed",
+    "list returned/unbind",
+    "tail flush",
+    "tail fence_finish",
+    "tail fence release",
+    "cleanup",
+    "command buffer returned",
+    "event wait loop",
+)
+
+
+def scene_progress(events: list["Event"]) -> str:
+    """Kind 51 has a final cursor, but its slot/time mark reservation only."""
+    unknown = "unknown"
+    rows = [e for e in events if 51 <= e.kind <= 55]
+    if not rows or rows[0].kind != 51 or not sync_relation(events).startswith("same "):
+        return unknown
+    cursor = rows[0]
+    sample = next(e for e in events if e.kind == 32)
+    job = [e for e in events if (e.x, e.y) == (sample.x, sample.y)]
+    execute = next(e for e in job if e.kind == 44)
+    if (
+        execute.result != 1
+        or cursor.call != execute.call
+        or cursor.slot <= execute.slot
+        or cursor.ns < execute.ns
+        or any(e.chain != 1 or e not in job for e in rows)
+    ):
+        return unknown
+    count, phase = divmod(cursor.result, 16)
+
+    def valid(value: int, previous: int = 0) -> bool:
+        n, p = divmod(value, 16)
+        before, stage = divmod(previous, 16)
+        if (
+            not before <= n <= count
+            or not p
+            or (p == 1 and n)
+            or (not n and p in (2, 3, 4, 5, 6, 7, 8, 15))
+            or (9 <= stage <= 14 and not stage <= p <= 14)
+        ):
+            return False
+        # Once traversal ends the ordinal freezes through cleanup and return.
+        return not 9 <= p <= 14 or (n == count and p <= phase <= 14)
+
+    if not valid(cursor.result):
+        return unknown
+    issued = {}
+    completed = {}
+    returned = None
+    for e in rows[1:]:
+        if e.ns < cursor.ns:
+            return unknown
+        if e.kind == 54:
+            if (
+                returned
+                or e.call != cursor.call
+                or e.result != count
+                or phase != 14
+                or e.slot <= sample.slot
+            ):
+                return unknown
+            returned = e
+        elif e.kind == 52:
+            if (
+                returned
+                or e.call != len(issued) + 1
+                or e.call > 4
+                or not valid(e.result, issued[e.call - 1].result if issued else 0)
+                or e.result % 16 == 14
+                or (issued and e.ns < issued[e.call - 1].ns)
+            ):
+                return unknown
+            issued[e.call] = e
+        elif e.kind == 53:
+            start = issued.get(e.call)
+            if (
+                not start
+                or e.call in completed
+                or not valid(e.result, start.result)
+                or e.ns < start.ns
+            ):
+                return unknown
+            completed[e.call] = e
+        else:
+            return unknown
+    if (phase == 14) != bool(returned) or any(
+        e.kind == 45 and (not returned or e.slot <= returned.slot) for e in job
+    ):
+        return unknown
+    summary = f"command ordinal {count}, {SCENE_PHASES[phase]}"
+    last = len(issued)
+    if last not in completed:
+        return summary + "; last scene completion unknown"
+    then, stage = divmod(completed[last].result, 16)
+    progress = (
+        "later commands observed" if count > then else "no later ordinal observed"
+    )
+    return f"{summary}; scene {last} reached rank, sampled at {then} ({SCENE_PHASES[stage]}); {progress}"
+
+
 def explain(events: list["Event"]) -> None:
     """Use physical slot ordinals throughout, including when workers interleave."""
     path = [e for e in events if e.kind in PATH]
@@ -295,6 +405,8 @@ def explain(events: list["Event"]) -> None:
     if focus and not returned:
         if pending is not None:
             print("Live binary sync:", sync_relation(events))
+            if any(51 <= e.kind <= 55 for e in events):
+                print("Execution:", scene_progress(events))
         print(
             "Last synchronous boundary:",
             PATH[phase],
