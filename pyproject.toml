@@ -189,6 +189,10 @@ roots = ["bringup/root-status", "bringup/full", "bringup/root-status/late_trial"
 include = ["bringup/steam-play/native-wsi/**/*.py"]
 roots = ["bringup/steam-play/native-wsi"]
 
+[tool.frico.python-quality.groups.bringup-xcpu]
+include = ["bringup/xcpu-observer/*.py"]
+roots = ["bringup/xcpu-observer"]
+
 [tool.frico.python-quality.groups.bringup-volume-route]
 include = ["bringup/volume-route/**/*.py"]
 roots = ["bringup/volume-route"]

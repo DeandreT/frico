@@ -1,5 +1,68 @@
 # Local compositor SIGXCPU observation
 
+## Ordinary-user startup CPU
+
+For a manual engineering start, run this standalone Python script from an
+independent terminal as the existing session user (UID 1000), outside
+`steamvr.service`, before its normal activation. It can also attach late.
+It does not start or restart anything in the session. No image integration,
+root, tracing, new client, display device open or configuration is required.
+
+```sh
+python3 -IB bringup/xcpu-observer/startup_cpu.py
+```
+
+The script prints local categories and relative times. It samples for up
+to 45 seconds, with at most two observed compositor lifetimes and ten
+windows per lifetime. An in-flight read or closing manager query can finish
+later. Each query has a 500 ms timeout. No output file is created.
+
+* A user-manager `systemctl show` brackets discovery and sampling. Each
+  accepted window needs matching nonzero invocation IDs, the exact pinned
+  service cgroup and an active or activating unit. `start-pre` means both
+  boundaries reported that phase. `transition` means the phases differed.
+  Ordinals describe observations only: a second compositor can appear in
+  the same invocation. Discarded windows carry no CPU evidence.
+* The observer selects the packaged compositor by executable in that leaf.
+  Open proc directories pin the process and individual tasks. Each window
+  samples up to nine times with 50 ms pauses. The row reports the largest
+  combined user and system CPU delta **for one thread between adjacent
+  samples**, its voluntary switch delta and the relative time interval.
+  Other rows may select different threads. Never sum rows. CPU is quantized
+  in `SC_CLK_TCK` units; two rounded counters can exceed elapsed time.
+  Reads are sequential, so switches near an endpoint can fall on either
+  side. Sweeps over 15 ms and pairs over 100 ms break coverage.
+* `MSM advanced` means at least one matching compositor DRM client accrued
+  [retired GPU work](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/msm/msm_gpu.c#L818-L846)
+  between the same two sweeps. It uses `drm-engine-gpu` in proc `fdinfo`.
+  `unchanged` includes idle clients and work still in flight. The counters
+  are client-wide, potentially shared, and can lag submission. Missing or
+  changed client sets, regressions or excessive descriptor counts give
+  `unavailable`. Reading [fdinfo](https://github.com/overpressure/linux/blob/dc26a086d9744a3fbc6f0adedd0927ea4422a67f/drivers/gpu/drm/msm/msm_drv.c#L832-L843)
+  also walks buffer accounting; the observer limits reads to four DRM
+  descriptors and checks at most 512 entries per sweep.
+
+Coverage is partial even with zero detected gaps. Discovery, manager
+queries, interruptions and the window caps can miss starts, threads or
+exits. More than 128 members or tasks, access restrictions, overlapping
+compositors and short service lifetimes can prevent a result. A surviving
+process is not sampled again after its window budget. Use a trusted unified
+cgroup hierarchy with ordinary service membership; endpoint checks cannot
+exclude transient migration or re-exec. A busy interval without observed
+voluntary switches does not establish uninterrupted execution, scheduling
+policy, callback activity, a present, scanout, a watchdog crossing, signal
+generation or delivery. The log forwarder and historical application files
+do not identify that thread interval. Missing coverage is inconclusive.
+
+Generated controls and a short child-process accounting check:
+
+```sh
+cd bringup/xcpu-observer
+python3 -B -m unittest test_startup_cpu
+```
+
+## Separate signal observer
+
 This standalone Rust library is for a trusted ARM64 Linux engineering
 caller. It has no executable, service, default build integration, storage or
 transport. `steamvr.service` can launch the compositor during `ExecStartPre`;
