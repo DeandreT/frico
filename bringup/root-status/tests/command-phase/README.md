@@ -133,11 +133,19 @@ the output private. There is no service controller in the observer.
 
    `incomplete=setup-process-access` means the process scan was denied in
    `start-pre` with all selector slots and the main PID still zero and no
-   tracked processes. This record contributes no sample, exit or eligibility.
-   The observer keeps the same invocation and deadline and checks again
-   at its normal cadence. A generation change or restart breaks the join.
-   Denials once the launcher is recorded, or in the requested arm, remain
-   terminal. A cutoff with only incomplete records leaves startup unknown.
+   tracked processes. `incomplete=launcher-exe-access` means the selected
+   launcher was in progress and a member's first executable lookup was
+   denied. The latter requires empty main and stop slots, no main PID,
+   and no tracked role before or during the scan, in either member order.
+   Neither record establishes absence, an exit, a live pair or eligibility.
+   A fresh complete sample must witness the pair during that same launcher
+   before a later running sample can admit the waiter.
+
+   The natural observer keeps the original invocation and deadline and
+   checks again at its normal cadence. A changed launcher, generation or
+   restart breaks the join. Once a role is pinned, any denied scan is
+   terminal. Requested observations never retry a denied scan. A cutoff
+   with only incomplete records leaves startup unknown.
 
 5. **Optional requested arm, fresh equivalent boot.** Integrate the reader
    into the seat controller itself. Follow `observe_waiter.run`'s guest

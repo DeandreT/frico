@@ -29,8 +29,17 @@ class ChangedInvocation(ValueError):
     """Discard a torn sample without joining a subsequent activation."""
 
 
+class FirstLookupDenied(PermissionError):
+    """A member could not be classified by its initial executable link."""
+
+
 class IncompleteSetup(PermissionError):
-    """Process scan denied before the selected launcher has started."""
+    """Keep the selector for consistency checks only, never scoring."""
+
+    def __init__(self, pre: Row, begin: int) -> None:
+        super().__init__()
+        self.pre = pre
+        self.begin = begin
 
 
 def now() -> int:
@@ -78,13 +87,22 @@ class Processes:
                 )
             except FileNotFoundError:
                 pids = []
-            for pid in set(pids):
+            denied = False
+            saw_role = False
+            for pid in dict.fromkeys(pids):
                 proc = Path("/proc") / pid
                 try:
-                    target = (proc / "exe").readlink()
+                    try:
+                        target = (proc / "exe").readlink()
+                    except PermissionError:
+                        # Still check the other members for roles. A partially
+                        # pinned scan must fail regardless of enumeration order.
+                        denied = True
+                        continue
                     name = target.name
                     if name not in ROLES or target != BIN / name:
                         continue
+                    saw_role = True
                     stamp = birth(proc)
                     fd = os.pidfd_open(int(pid))
                     try:
@@ -117,6 +135,11 @@ class Processes:
                             os.close(fd)
                 except (FileNotFoundError, ProcessLookupError):
                     continue
+            if denied:
+                if saw_role and not self.handles:
+                    # A recognized role vanished during verification.
+                    raise ValueError
+                raise FirstLookupDenied
         dead = set()
         for name, (_, fd) in self.handles.items():
             poll = select.poll()
@@ -164,12 +187,14 @@ def capture(bus: c.c_void_p, processes: Processes, expected: str = "") -> Sample
     try:
         live, dead = processes.scan(group, first)
     except PermissionError as error:
-        if state != "start-pre" or any(pre + main + stop) or pid or processes.handles:
+        if state != "start-pre" or any(main + stop) or pid or processes.handles:
+            raise
+        if any(pre) and (not isinstance(error, FirstLookupDenied) or pre.end):
             raise
         check_restarts(bus)
         if generation(bus) != first:
             raise ChangedInvocation from error
-        raise IncompleteSetup from error
+        raise IncompleteSetup(pre, begin) from error
     result = str(scalar(bus, "Result"))
     final = str(scalar(bus, "SubState"))
     check_restarts(bus)
@@ -213,6 +238,8 @@ def observe(bus: c.c_void_p, arm: str, processes: Processes) -> None:
     trial = Trial()
     deadline = armed + 140_000_000
     expected = baseline
+    pending = None
+    gap_end = 0
     while now() < deadline:
         if expected == baseline:
             expected = generation(bus, idle=not baseline)
@@ -222,10 +249,28 @@ def observe(bus: c.c_void_p, arm: str, processes: Processes) -> None:
             continue
         try:
             sample = capture(bus, processes, expected)
-        except IncompleteSetup:
-            if arm != "natural" or trial.pre.start or REQUEST.exists():
+        except IncompleteSetup as gap:
+            if (
+                arm != "natural"
+                or trial.originals
+                or trial.admission
+                or REQUEST.exists()
+            ):
                 raise
-            emit(incomplete="setup-process-access", observed=expected, at=now())
+            at = now()
+            if (
+                not max(armed, trial.last, gap_end) <= gap.begin <= at
+                or not gap.pre.valid(at)
+                or (gap.pre.start and gap.pre.start < armed)
+                or (trial.pre.start and trial.pre != gap.pre)
+                or (pending and pending != gap.pre)
+                or any(trial.main + trial.stop)
+            ):
+                raise ValueError from gap
+            gap_end = at
+            pending = gap.pre if gap.pre.start else None
+            kind = "launcher-exe-access" if pending else "setup-process-access"
+            emit(incomplete=kind, observed=expected, at=at)
             time.sleep(0.05)
             continue
         except ChangedInvocation:
@@ -238,6 +283,11 @@ def observe(bus: c.c_void_p, arm: str, processes: Processes) -> None:
                 remaining_commands="unknown",
             )
             return
+        if sample.begin < gap_end or (
+            pending and (sample.pre[:2] != pending[:2] or sample.pre.pid != pending.pid)
+        ):
+            raise ValueError
+        pending = None
         request = 0
         if REQUEST.exists():
             request = int(REQUEST.read_text())
