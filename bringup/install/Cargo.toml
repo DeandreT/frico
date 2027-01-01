@@ -5,10 +5,17 @@ edition = "2024"
 version = "0.1.0"
 license = "MIT"
 publish = false
+default-run = "phoenix-install"
 
 [features]
 guest-fixture = []
 wire-fixture = ["guest-fixture"]
+frame-maintenance = []
+
+[[bin]]
+name = "phoenix-frame-receive"
+path = "src/frame_init.rs"
+required-features = ["frame-maintenance"]
 
 [[example]]
 name = "frame_stage_guest"

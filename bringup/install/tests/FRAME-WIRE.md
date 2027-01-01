@@ -81,7 +81,8 @@ no missing historical placement evidence for physical media.
 ## Receiving into guarded state
 
 `frame_receive::receive` joins the [single-use sender](FRAME-SENDER.md)
-to the offline volume. Only the generated PID 1 example calls it. The
+to the offline volume. The [maintenance PID 1](#file-only-maintenance-pid-1)
+and the generated offline example call it. The
 caller supplies the trusted context, key, controller and connection factory.
 Before connecting, the receiver rejects a match on either installed digest,
 occupied file, state or partial names (including dangling links), and
@@ -114,6 +115,56 @@ sender and inspects detached disks. This exercises a 4 KiB file, synthetic
 dirty flags, conflicts, unsupported state, bad data, a controlled error
 after the link, lost ACK and success. It does not simulate a power cut,
 prove available space for a full image or establish physical placement.
+
+## File-only maintenance PID 1
+
+Select `--features frame-maintenance --bin phoenix-frame-receive` for
+the static ARM64 installer target. Its marker is `FRICO_FRAME_RECEIVE_V1`.
+The QEMU build also enables `guest-fixture` and has only the fixture marker
+`FRICO_FRAME_FIXTURE_V1`. The shared transport greeting does not identify
+an installer role. Verify the binary and complete initramfs through the
+trusted packaging process; a marker alone cannot authenticate an image.
+The default `phoenix-install` remains the separate raw installer.
+
+Provide `/dev`, `/sys` and `/proc` mountpoints in the isolated RAM root.
+Leave `/state` absent. The receiver creates it. Provide three single-link
+regular files owned by UID/GID 0, mode `0400`, without symlinks:
+
+- `/frame.plan`: exact reviewed `FRICOF01` bytes (at most 83,000 bytes).
+- `/frame.key`: fresh private 32-byte binary session key shared with the
+  sender. Never use an all-zero or fixture key.
+- `/frame.trust`: concatenate the following, without separators or padding.
+  The fixed 152-byte header uses Python `struct` format
+  `<8sQQ32s32s32s32s`. The complete record is bounded at 1,024 bytes.
+
+  1. ASCII `FRICOT01`, installed root length from retained `root.spec`,
+     then candidate length, both in bytes as little-endian `u64` multiples
+     of 4096.
+  2. Four binary digests: reviewed plan SHA-256, candidate file SHA-256,
+     candidate Linux fs-verity measurement, canonical geometry SHA-256.
+  3. Exact binding through EOF: seven binary SHA-256 pins (source
+     provenance, installed file, acknowledged final plan, complete boot,
+     recovery, dtbo, vbmeta), userdata capacity in bytes as little-endian
+     `u64`, six single-byte LUNs in geometry disk order, one recorded
+     stock-suffix byte (`0` or `1`), then the existing guarded `state.spec`
+     bytes including installed measurement and identity.
+
+Build the trust record from reviewed operation and independent selection
+and paired evidence. Copying expectations out of an untrusted plan would
+defeat that check. The receiver rejects `/install.plan` or `/install.key`;
+the raw installer rejects any of the three Frame files. Neither consumes
+an operation from the connection. After the single attempt the installer
+stops cooling and battery monitoring and powers off. Emergency shutdown
+does not wait for I/O or send a success report.
+
+For the generated check, build both binaries and `--example offline_guest`
+with `--features frame-maintenance,guest-fixture --bins` using the
+[measured-state flags](MEASURED-STATE.md). Use the paired Python environment
+and replace `--generation` with `--maintenance /absolute/path/to/phoenix-frame-receive`
+beside the guest `phoenix-install`. The example only seeds generated disks.
+The fixture loads QEMU modules and execs each selected binary as PID 1.
+It checks cross-role refusals, malformed records, readback and lost ACK
+over virtconsole. It does not exercise Phoenix hardware or packaging.
 
 ## Generated fixtures
 

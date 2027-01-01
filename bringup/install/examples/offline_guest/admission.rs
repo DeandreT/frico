@@ -37,7 +37,12 @@ pub(super) fn exercise(case: &str) -> io::Result<()> {
                 Ok(tty)
             },
             &hash(b"Frame wire fixture only"),
-            || require(mode != "linked", "stop after link"),
+            |phase| {
+                require(
+                    *phase != Phase::FilePublished || mode != "linked",
+                    "stop after link",
+                )
+            },
         );
         let (phase, error) = match result {
             Ok(()) => return require(mode == "ok", "unexpected delivery"),

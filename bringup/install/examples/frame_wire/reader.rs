@@ -56,12 +56,15 @@ impl<'a> Frame<'a> {
             (4096..=MAX).contains(&size)
                 && size.is_multiple_of(4096)
                 && size == expected.size
+                && expected.sha256 != [0; 32]
+                && expected.measurement != [0; 32]
                 && expected.sha256 != expected.measurement,
             "Frame expectations",
         )?;
         let end = HEADER + size.div_ceil(BLOCK as u64) as usize * 32;
         require(
             (CONTEXT + 1..=CONTEXT + 256).contains(&binding.len())
+                && binding[..PINS].chunks_exact(32).all(|pin| pin != [0; 32])
                 && raw.len() == end + 64 + binding.len()
                 && raw[end..end + 32] == expected.sha256
                 && raw[end + 32..end + 64] == expected.measurement
