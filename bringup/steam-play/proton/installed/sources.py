@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Export only public, pinned source files into an empty private directory."""
 
+import argparse
 from pathlib import Path
 import subprocess
-import sys
 
 HERE = Path(__file__).resolve().parent
 PROTON = HERE.parent
@@ -116,7 +116,26 @@ def diagnostic_client(data: bytes) -> bytes:
     return text.encode()
 
 
-def export(dest: Path) -> None:
+def diagnostic_swap(data: bytes) -> bytes:
+    """Opt in only the application wrapper; mark existing log extents at A/B."""
+    launch = b"target], stdout=log, stderr=log"
+    ready = b'                event("ready", ready)'
+    if data.count(launch) != 1 or data.count(ready) != 1:
+        raise ValueError("unexpected swap caller")
+    return data.replace(
+        launch, launch + b', env={**os.environ, "VK_LOADER_DEBUG": "layer"}'
+    ).replace(
+        ready,
+        ready
+        + b"""
+                try:
+                    event("wsi-boundary", ready, os.fstat(log.fileno()).st_size)
+                except OSError:
+                    pass""",
+    )
+
+
+def export(dest: Path, *, wsi: bool = False) -> None:
     dest.mkdir(mode=0o700)
     for revision, directory, names in (
         (REPAIR, "steam-repair", ("stage.py", "repair.py")),
@@ -162,8 +181,14 @@ def export(dest: Path) -> None:
             )
             if name == "client.py":
                 (dest / "installed_client.py").write_bytes(diagnostic_client(data))
+            if wsi and name == "seat_swap.py":
+                data = diagnostic_swap(data)
             (dest / Path(name).name).write_bytes(data)
 
 
 if __name__ == "__main__":
-    export(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("dest", type=Path)
+    parser.add_argument("--wsi", action="store_true")
+    args = parser.parse_args()
+    export(args.dest, wsi=args.wsi)

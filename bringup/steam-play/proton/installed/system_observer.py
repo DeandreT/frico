@@ -28,6 +28,7 @@ import seat_identity
 from seat_memory import drained, shared_pair
 import state_refs
 import welcome_observer as base
+import wsi
 
 USER = base.USER
 HOME = base.HOME
@@ -466,6 +467,8 @@ def run() -> int:
         require(not expired and accepted(app_rc, result, wine), "application evidence")
         progress.step = "passed"
         observer = 0
+        if "wsi-boundary" in text:
+            detail("wsi", wsi.route(HOME, lines))
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - report only class and line before cleanup
         assert exc.__traceback__ is not None
         log("observer-failure", type(exc).__name__, exc.__traceback__.tb_lineno)

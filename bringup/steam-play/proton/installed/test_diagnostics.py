@@ -18,6 +18,7 @@ import host
 import seat_identity
 import seat_swap
 import system_observer as observer
+from test_wsi import pair, stream
 
 
 class Diagnostics(unittest.TestCase):
@@ -210,6 +211,27 @@ class Diagnostics(unittest.TestCase):
             ]
         )
         return "\n".join(rows) + "\n"
+
+    def test_optional_route_after_qualification(self) -> None:
+        data = stream(True)
+        rows = pair(len(data))
+        text = self.complete_exchange()
+        for index in (0, 4):
+            present = rows[index + 1].partition(" ")[2]
+            line = next(row for row in text.splitlines() if row.endswith(present))
+            text = text.replace(
+                line, "\n".join([rows[index], line, *rows[index + 2 : index + 4]])
+            )
+        log = self.tmp / "readback.log"
+        log.write_bytes(data)
+        output = self.observation(text.encode(), 0, success=True)
+        self.assertIn("SWAP_DETAIL wsi override-requested\n", output)
+        self.assertNotIn("SWAP_DETAIL wsi", self.observation(text.encode(), 1))
+        log.unlink()
+        self.assertIn(
+            "SWAP_DETAIL wsi unknown\n",
+            self.observation(text.encode(), 0, success=True),
+        )
 
     def test_primary_and_cleanup(self) -> None:
         text = self.complete_exchange().encode()
