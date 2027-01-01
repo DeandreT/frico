@@ -476,6 +476,38 @@ fifth scene emits cutoff 55; the entire extension uses at most eleven slots.
 Run `test_frame_scene` alongside the first-image controls and compile
 `frame_scene_control.c` with `-pthread` and assertions enabled.
 
+#### Time direct draws in the virtual fixture
+
+`--trace-draw` layers a submit-worker timing window on `--trace-scene`.
+Use the same first-image markers, two workers and clocks. Read `Draw
+timing` after the original compositor exits. The header gives the monotonic
+origin in ns. Each entry is `command ordinal:phase@elapsed microseconds`.
+Subtract paired timestamps on the same ordinal. An open phase has unknown
+duration; compositor reap is not its return. Compare timestamps with the
+scene rank publication and watchdog separately.
+
+- `progress` samples every sixteenth command entry outside direct draws.
+  `draw` / `indexed` precedes state emission; `state-ready` follows it.
+  `submit` and `submit-done` surround the actual Gallium `draw_vbo` call.
+  `draw-return` marks handler return. Inside submission, `derived` and
+  `geometry` bracket llvmpipe state updates and geometry processing with
+  their `-done` partners. Geometry return does not establish raster completion.
+- `fragment`, `setup` and `vertex` start synchronous variant callbacks.
+  `variant` follows any context lock. `LLVM` through `LLVM-done` includes
+  module preparation and function lookup (ORC may compile on lookup), plus
+  the fragment variant's linear check where applicable. `variant-done`
+  follows unlock. These are inclusive wall times, not CPU or pure compiler
+  times. Other threads, indirect draws and other shader stages are outside
+  this attribution. A missing callback cannot establish a cache hit.
+
+Kind 56 counts transitions. Up to 32 kind 57 slots retain the latest
+transitions as atomic words. Slot timestamps only record allocation.
+Read complete sequences from a retained command boundary; a clipped
+prefix cannot supply an entry time. Invalid clocks, sequence loss, phase
+conflicts, missing reap or unsupported sync/scene evidence give `unknown`.
+The recorder disables itself on clock failure or range exhaustion.
+`test_frame_draw` exercises the native recorder with a generated clock.
+
 #### First-image slot reference
 
 Read the physical slot numbers in the original 128-record log. Kinds 1–9
