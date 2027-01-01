@@ -151,16 +151,9 @@ def _plan(
     return encode(candidate.expected, chunks, geometry, identity, binding)
 
 
-def prepare(
-    path: Path,
-    candidate: Candidate,
-    *,
-    images: Path,
-    media: Path,
-    frame: Path,
-    pins: Predecessor,
-) -> bytes:
-    """Return only plan bytes. `frame` is the existing paired root, `path` the selection."""
+def _inputs(
+    path: Path, images: Path, media: Path, frame: Path
+) -> dict[Path, tuple[int, int, int, int]]:
     inputs = {
         p: stamp(p)
         for p in (
@@ -183,6 +176,20 @@ def prepare(
     if any(selected[:2] == value[:2] for value in inputs.values()):
         raise ValueError("expected separate Frame candidate")
     inputs[path] = selected
+    return inputs
+
+
+def prepare(
+    path: Path,
+    candidate: Candidate,
+    *,
+    images: Path,
+    media: Path,
+    frame: Path,
+    pins: Predecessor,
+) -> bytes:
+    """Return only plan bytes. `frame` is the existing paired root, `path` the selection."""
+    inputs = _inputs(path, images, media, frame)
     # The paired verifier checks the embedded root.spec against this same file,
     # the guarded measurement, complete capture and mode-specific final receipt.
     paired = measure.paired_references(
