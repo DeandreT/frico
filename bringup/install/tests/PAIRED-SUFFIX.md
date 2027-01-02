@@ -47,10 +47,14 @@ Use the same observer and command above with either exact test filter:
 
 - `test(=whole::paired_suffix::switches::repack)` keeps the legacy root
   and changes the kernel length. Both full writes use fresh-image inspection.
-- `test(=whole::paired_suffix::switches::measured)` binds a generated root
-  to the original guarded layout, then reselects the canonical original.
-  It requires the measured binding, boot inspector and boot-only host selection.
-  Neither selected media directory contains a state image.
+- `test(=whole::paired_suffix::switches::measured)` first installs A with
+  the full stock suffix. `GeneratedPack` runs the permanent packer for B
+  with an 8 KiB fixture profile, inert board, init and kernel inputs, and
+  a stub CV guest. The host verifies the rebound state pin and measured
+  boot, then reselects the retained canonical A. Both writes cover all of
+  boot. Neither selected media directory contains a state image. The two
+  full A installations have the same plan digest, so completion requires
+  separate authenticated sessions and ACKs.
 
 The file sender and native Frame reader exchange one generated file and
 verify a closed-file readback and ACK. The fixture models publication with
@@ -59,8 +63,12 @@ state, run the init or establish that the selected root exists on userdata.
 
 Each switch checks the complete boot partition against the canonical image
 and captured stock suffix, including the bytes displaced by the longer
-repack. Userdata must match the used baseline throughout. The host checks
-paired Linux backup references and a new protected observation, rejecting
-the file receipt, stale installation records, crossed reports and wrong
-delivery modes. Android return runs on a separate copy after each switch.
+repack. Userdata, including the guard and original tail, must match the
+used baseline throughout. The local observer also runs the capture protocol
+with a fresh recipient for each Linux backup. Each backup must match the
+baseline and fail verification against the original Android manifest.
+The host rejects the file receipt as a boot record, mismatched installation
+records, crossed reports and wrong delivery modes. On each disposable copy,
+a damaged guard must stop boot delivery before the sink gets any bytes.
+After repairing that fixture byte, Android return restores userdata first.
 Final boot must refuse the used volume and accept the restored userdata.

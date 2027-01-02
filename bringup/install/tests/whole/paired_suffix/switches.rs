@@ -50,12 +50,43 @@ fn file_delivery(dir: &Path, mode: &str) -> io::Result<()> {
     Ok(())
 }
 
+// Replay the checked payload into an empty sink with a corrupt guard on
+// the disposable return copy. Admission must fail before the first write.
+fn refuse_guard(dir: &Path, copy: &Path) -> io::Result<()> {
+    let raw = fs::read(dir.join("full.plan"))?;
+    let plan = Plan::parse(&raw)?;
+    let payload = File::open(dir.join("full.payload"))?;
+    let state = File::options()
+        .read(true)
+        .write(true)
+        .open(copy.join("userdata"))?;
+    plan.check_state(&state)?;
+    state.write_all_at(b"!", END as u64)?;
+    let mut sink = Vec::new();
+    let error = plan
+        .deliver_checked(
+            &mut sink,
+            |at, data| payload.read_exact_at(data, at),
+            |_| plan.check_state(&state),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "state guard mismatch");
+    assert!(sink.is_empty());
+    state.write_all_at(b"G", END as u64)?;
+    plan.check_state(&state)
+}
+
 fn compare(mode: &str) -> io::Result<()> {
     let tmp = used_media("used")?;
     let dir = tmp.path();
     let read = |name: &str| fs::read(dir.join(name));
     let stock = read("images/boot.img")?;
     let original = read("boot")?;
+    if mode == "measured" {
+        update(dir, client(dir, "update"), &original)?;
+        fs::rename(dir.join("full.receipt"), dir.join("initial.receipt"))?;
+        assert_ne!(read("initial.receipt")?, read("boot.receipt")?);
+    }
     file_delivery(dir, mode)?;
     assert!(read("boot")? == original && read("userdata")? == read("baseline")?);
     for generation in ["B", "A"] {
@@ -70,11 +101,17 @@ fn compare(mode: &str) -> io::Result<()> {
         assert!((expected == original) == (generation == "A"));
         update(dir, command("update"), &expected)?;
         assert!(command("compare").status()?.success());
+        let live = read("userdata")?;
+        assert!(live[END..SIZE] == [b'G'; 4096]);
+        assert!(live[SIZE..] == read("preserved/userdata.img")?[SIZE..]);
+        assert!(read(&format!("linux-{generation}/preserved/userdata.img"))? == live);
+        drop(live);
         // Only the native target writes to this copy. Keep the live pair for rollback.
         let copy = tempfile::tempdir()?;
         for role in NAMES {
             fs::copy(dir.join(role), copy.path().join(role))?;
         }
+        refuse_guard(dir, copy.path())?;
         restore(dir, copy.path(), command)?;
         assert!(read("boot")? == expected && read("userdata")? == read("baseline")?);
     }

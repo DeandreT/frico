@@ -2,12 +2,13 @@
 """Generated local peers for the native paired boot and return comparison."""
 
 from argparse import Namespace
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
-import gzip
 import os
 from pathlib import Path
 import shutil
-import stat
+import socket
+import subprocess
 import sys
 from unittest import TestCase
 from unittest.mock import patch
@@ -18,13 +19,13 @@ import final_boot
 import frame_plan
 import frame_sender
 from frame_wire import Expected
-from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 from installer import sha
 import measure
 from pack import wrap_boot
 import paired_suffix as suffix
 import preserve
 from provision import file_hash
+import receive
 import return_reader_guest as f
 from storage import verity_digest
 import whole_peer as w
@@ -47,7 +48,7 @@ def send_file(old: whole_return.Operation) -> None:
         old.final,
         file_hash(f.FRAME),
         LINKS,
-        False,
+        old.stock_suffix,
     )
     images = f.IMAGES.resolve()
     raw = frame_plan.prepare(
@@ -62,9 +63,9 @@ def send_file(old: whole_return.Operation) -> None:
         frame=f.FRAME,
         pins=pins,
     )
-    _, _, installed = frame_plan._binding(
-        pins, *measure.paired_references(suffix.args(old))
-    )
+    previous = suffix.args(old)
+    previous.stock_suffix = old.stock_suffix
+    _, _, installed = frame_plan._binding(pins, *measure.paired_references(previous))
     Path("binding").write_bytes(SOURCE + installed)
     Path("verity").write_bytes(expected.measurement)
     Path("file.plan").write_bytes(raw)
@@ -80,6 +81,31 @@ def send_file(old: whole_return.Operation) -> None:
 
 
 def prepare(media: Path, measured: bool, old: whole_return.Operation) -> None:
+    if measured and media.name == "B":
+        from measured_root import MeasuredRoot, bind
+        from test_measured_pack import GeneratedPack
+
+        selected = MeasuredRoot(8192, file_hash(CANDIDATE), verity_digest(CANDIDATE))
+        state = Path("state.spec")
+        bound = bind(state.read_bytes(), old.spec, selected)
+        with ExitStack() as stack:
+            GeneratedPack(
+                stack,
+                CANDIDATE,
+                selected,
+                state,
+                old.spec,
+                kernel=b"K" * 16384,
+                dtb=b"dt",
+            ).write(media)
+        assert file_hash(state) == old.spec
+        assert (media / "state.spec").read_bytes() == bound.state_spec
+        assert (media / "state.spec.sha256").read_text() == sha(
+            bound.state_spec
+        ).hex() + "\n"
+        assert (media / "root.sha256").read_text() == selected.sha256 + "\n"
+        assert not (media / "state.ext4").exists()
+        return
     media.mkdir()
     if media.name == "A":
         for name in ("boot.img", "initramfs.gz", "state.spec"):
@@ -87,24 +113,6 @@ def prepare(media: Path, measured: bool, old: whole_return.Operation) -> None:
         Path("ordinary-recipient").rename("first-recipient")
         suffix.FULL.rename("B.measurement")
         Path("full.receipt").rename("B.receipt")
-    elif measured:
-        from measured_root import MeasuredRoot, bind
-
-        # Only the canonical binding is needed here. The generated init is inert.
-        selected = MeasuredRoot(8192, file_hash(CANDIDATE), verity_digest(CANDIDATE))
-        bound = bind(Path("state.spec").read_bytes(), old.spec, selected)
-        entries = {
-            "init": b"FRICO_STATE_V2 guard verified\nFRICO_MEASURED_ROOT_V1 selected",
-            "state.spec": bound.state_spec,
-            "root.spec": bound.root_spec,
-            "measured-root.spec": bound.measured_spec,
-        }
-        for name in ("state.spec", "measured-root.spec"):
-            (media / name).write_bytes(entries[name])
-        data = encode_cpio_newc(
-            [CpioEntry(k, stat.S_IFREG | 0o755, v) for k, v in entries.items()]
-        )
-        (media / "initramfs.gz").write_bytes(gzip.compress(data, mtime=0))
     else:
         for name in ("state.spec", "initramfs.gz"):
             shutil.copyfile(name, media / name)
@@ -120,9 +128,10 @@ def update(a: Namespace, measured: bool, old: whole_return.Operation) -> None:
     a.state_spec_sha256 = a.spec_sha256
     a.boot_sha256 = file_hash(a.media / "boot.img")
     if measured:
-        a.original_mode = "canonical"
+        a.original_mode = "stock-suffix"
         a.original_receipt = old.final
         a.selection = "original"
+        assert not (a.media / "state.ext4").exists()
         if a.media.name == "B":
             a.selection = "delivered"
             a.original_media = w.HERE
@@ -137,8 +146,52 @@ def update(a: Namespace, measured: bool, old: whole_return.Operation) -> None:
             a.published_plan_sha256 = Path("file.receipt").read_bytes().hex()
             # The generated file peer models the publication boundary only.
             a.confirmed_publication = True
+            for field, wrong in (
+                ("published_plan_sha256", old.final),
+                ("state_spec_sha256", old.spec),
+                ("root_verity", a.root_sha256),
+                ("confirmed_publication", False),
+            ):
+                with patch.object(a, field, wrong), check.assertRaises(ValueError):
+                    boot_update.delivery(a)
+        with (
+            patch.object(a, "original_mode", "canonical"),
+            check.assertRaises(ValueError),
+        ):
+            boot_update.delivery(a)
+        with (
+            patch.object(
+                a, "original_receipt", Path("file.receipt").read_bytes().hex()
+            ),
+            check.assertRaises(ValueError),
+        ):
+            boot_update.delivery(a)
     payload, plan = boot_update.delivery(a)
     suffix.send_update(payload, plan, a.spec_sha256)
+
+
+def capture_linux(root: Path, geometry: bytes, pins: bytes) -> None:
+    root.mkdir(mode=0o700)
+    receive.prepare(root)
+    plan = os.urandom(16) + pins
+    (root / "backup.plan").write_bytes(plan)
+    local, remote = socket.socketpair()
+    with (
+        local,
+        remote,
+        subprocess.Popen(
+            [os.environ["RETURN_OBSERVER"], root.name], stdin=remote.fileno()
+        ) as child,
+    ):
+        remote.close()
+        result = backup.capture(
+            root, geometry, plan, lambda: nullcontext(local.fileno())
+        )
+        assert result.receipt_queued and child.wait(timeout=10) == 0
+    saved = root / "preserved"
+    assert file_hash(saved / "manifest.json") == result.manifest_pin
+    assert file_hash(saved / "userdata.img") == file_hash(Path("baseline"))
+    assert file_hash(f.DATA) != file_hash(saved / "userdata.img")
 
 
 def compare(
@@ -148,13 +201,21 @@ def compare(
     geometry, pins, state = measure.paired_references(a)
     assert state.encode() == (a.media / "state.spec").read_bytes()
     assert pins[8:40] == sha(Path("boot").read_bytes())
-    linux = Namespace(**vars(a), paired_linux=True, root=Path("linux-backup"))
+    linux = Namespace(
+        **vars(a), paired_linux=True, root=w.HERE / f"linux-{a.media.name}"
+    )
     saved_geometry, saved_pins, binding = backup._references(linux)
     assert (saved_geometry, saved_pins) == (geometry, pins)
     assert binding == sha(
         b"\x01" + bytes.fromhex(op.geometry + op.installed + op.spec + op.final)
     )
-    stale = [old.final, Path("file.receipt").read_bytes().hex()]
+    stale = [w.operation().final, Path("file.receipt").read_bytes().hex()]
+    if old.stock_suffix:
+        if a.media.name == "B":
+            stale.append(old.final)
+        else:
+            # Reinstalling identical A bytes in the same mode repeats the plan ID.
+            assert old.final == op.final
     reports = [w.REPORT]
     if a.media.name == "A":
         stale.append(Path("B.receipt").read_text())
@@ -178,11 +239,30 @@ def compare(
             whole_return.prepare(
                 a.images, f.SAVED, a.media, a.frame, path, replace(op, measurement=pin)
             )
+    capture_linux(linux.root, geometry, saved_pins)
+    with check.assertRaises(ValueError):
+        final_boot.prepare(
+            a.images,
+            linux.root / "preserved",
+            a.media,
+            a.frame,
+            final_boot.Evidence(
+                op.geometry,
+                op.installed,
+                op.manifest,
+                op.spec,
+                op.final,
+                op.links,
+                True,
+            ),
+        )
 
 
 def run(mode: str, generation: str, action: str) -> None:
     old = w.operation()
     measured = mode == "measured"
+    if measured:
+        old = replace(old, final=Path("initial.receipt").read_text(), stock_suffix=True)
     media = w.HERE / generation
     if action == "file":
         return send_file(old)
@@ -192,6 +272,8 @@ def run(mode: str, generation: str, action: str) -> None:
     a.media = media
     a.frame = Path("delivered") if measured and generation == "B" else f.FRAME
     a.spec_sha256 = file_hash(media / "state.spec")
+    if measured and generation == "B":
+        assert a.spec_sha256 == (media / "state.spec.sha256").read_text().strip()
     assert (a.spec_sha256 != old.spec) == (measured and generation == "B")
     if action == "update":
         return update(a, measured, old)
