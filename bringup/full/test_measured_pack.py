@@ -2,6 +2,7 @@
 """Generated host round trip with the measured loader API and a stub CV guest."""
 
 from contextlib import ExitStack, nullcontext
+import gzip
 from pathlib import Path
 import stat
 import tempfile
@@ -85,7 +86,7 @@ class GeneratedPack:
             self.root,
             options.pop("kind", "btrfs"),
             output,
-            False,
+            options.pop("raw", False),
             options.pop("overlays", []),
             **options,
         )
@@ -123,6 +124,89 @@ class MeasuredPack(unittest.TestCase):
         output = self.base / f"result-{len(list(self.base.iterdir()))}"
         self.fixture.write(output, **changes)
         return output
+
+    def test_compat_input_selection(self) -> None:
+        import compat_kernel
+
+        stock = self.run_pack()
+        bundle = self.base / "candidate"
+        pin = "c" * 64
+        dtb = b"dtb-fixture"
+        kernel = gzip.compress(b"candidate")
+        files = {
+            "Image.gz": kernel,
+            compat_kernel.candidate.DT_NAME: dtb,
+            "config": b"generated",
+        }
+        drivers = {"all_required_pico4_drivers_builtin": True}
+        with (
+            patch.object(
+                compat_kernel.candidate, "pinned_payloads", return_value=files
+            ) as audit,
+            patch.object(compat_kernel.candidate, "audit_config"),
+            patch.object(compat_kernel, "parse_dtb_bytes"),
+            patch.object(compat_kernel, "audit_board"),
+            patch.object(
+                compat_kernel,
+                "analyze_kernel_drivers_and_modules",
+                return_value=drivers,
+            ),
+            patch.object(compat_kernel, "audit_kernel_config") as frame,
+        ):
+            frame.return_value.userspace_prereqs_met = True
+            result = self.run_pack(
+                compat_input_bundle=bundle, compat_input_manifest_sha256=pin
+            )
+            audit.assert_called_once_with(bundle, pin)
+            media = (result / "boot.img").read_bytes()
+            self.assertEqual(media[4096 : 4096 + len(kernel)], kernel)
+            self.assertEqual(media[-4096:][: len(dtb)], dtb)
+            self.assertEqual(
+                (stock / "boot.img").read_bytes()[4096:4110], b"kernel-fixture"
+            )
+            self.assertEqual(
+                (stock / "initramfs.gz").read_bytes(),
+                (result / "initramfs.gz").read_bytes(),
+            )
+            self.assertEqual(measured_root.inspect_boot(result)[0], self.bound)
+            with self.assertRaisesRegex(ValueError, "DTB"):
+                compat_kernel.verified_kernel(bundle, pin, b"substitute")
+            frame.return_value.userspace_prereqs_met = False
+            with self.assertRaisesRegex(ValueError, "prerequisites"):
+                compat_kernel.verified_kernel(bundle, pin, dtb)
+            drivers["all_required_pico4_drivers_builtin"] = False
+            with self.assertRaisesRegex(ValueError, "drivers"):
+                compat_kernel.verified_kernel(bundle, pin, dtb)
+
+    def test_compat_input_requires_complete_guarded_measured_selection(self) -> None:
+        self.fixture.options.update(
+            compat_input_bundle=self.base, compat_input_manifest_sha256="a" * 64
+        )
+        for changes in (
+            {"compat_input_bundle": None},
+            {"compat_input_manifest_sha256": None},
+            {"compat_input_manifest_sha256": ""},
+            {"raw": True},
+            {
+                "measured_root_bytes": None,
+                "measured_root_sha256": None,
+                "measured_root_verity": None,
+                "measured_init_sha256": None,
+            },
+            {"permanent_return": False},
+            {"installed_trial": True},
+            {"stock_ram_trial": True},
+            {"state_spec_sha256": None},
+            {"cv_kernel": None},
+            {"cv_excluded": True},
+            {"state_gib": 2},
+            {"display_test": self.base},
+            {"kind": "ext4"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.run_pack(**changes)
+        self.guest.assert_not_called()
+        self.wrap.assert_not_called()
 
     def test_release_epoch_is_explicit_and_reproducible(self) -> None:
         with self.assertRaisesRegex(ValueError, "compatible measured init"):

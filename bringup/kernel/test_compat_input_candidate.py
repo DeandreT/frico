@@ -200,6 +200,30 @@ class CandidatePayloadAndBundleTests(unittest.TestCase):
         )
         return bundle
 
+    def test_pinned_snapshot_binds_exact_receipt_and_payloads(self) -> None:
+        bundle = self._write_bundle(
+            Path(self.enterContext(tempfile.TemporaryDirectory()))
+        )
+        receipt = bundle / candidate.RECORD
+        pin = production.digest(receipt.read_bytes())
+        snapshot = candidate.pinned_payloads(bundle, pin)
+        for wrong in ("", "0" * 64, pin.upper(), production.digest(self.image_gz)):
+            with (
+                self.subTest(wrong=wrong),
+                self.assertRaisesRegex(ValueError, "manifest"),
+            ):
+                candidate.pinned_payloads(bundle, wrong)
+        original = receipt.read_bytes()
+        receipt.write_bytes(original + b" ")
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            candidate.pinned_payloads(bundle, pin)
+        receipt.write_bytes(original)
+        # A second valid gzip encoding still differs from the approved release.
+        (bundle / "Image.gz").write_bytes(gzip.compress(self.image, mtime=1))
+        with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+            candidate.pinned_payloads(bundle, pin)
+        self.assertEqual(snapshot, self.files)
+
     def test_valid_bundle_round_trip(self) -> None:
         with tempfile.TemporaryDirectory(prefix="compat-bundle-test-") as directory:
             bundle = self._write_bundle(Path(directory))

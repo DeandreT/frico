@@ -388,17 +388,38 @@ def verify_payloads(
 
 def audit_bundle_fd(directory_fd: int) -> CandidateAuditReport:
     """Verify a caller-held candidate bundle directory without reopening its path."""
+    return _audit_snapshot(directory_fd, None)[0]
+
+
+def _audit_snapshot(
+    directory_fd: int, manifest_sha256: str | None
+) -> tuple[CandidateAuditReport, dict[str, bytes]]:
     with os.scandir(directory_fd) as entries:
         members = {entry.name for entry in itertools.islice(entries, len(LIMITS) + 1)}
     require(members == set(LIMITS), "unexpected candidate bundle members")
     files = {
         name: read_member(directory_fd, name, limit) for name, limit in LIMITS.items()
     }
-    record = json.loads(files.pop(RECORD))
+    receipt = files.pop(RECORD)
+    if manifest_sha256 is not None:
+        require(
+            digest(receipt) == manifest_sha256, "candidate manifest SHA-256 mismatch"
+        )
+    record = json.loads(receipt)
     require(isinstance(record, dict), "invalid candidate receipt")
     report = verify_payloads(files)
     require(record == report, "candidate receipt mismatch")
-    return report
+    return report, files
+
+
+def pinned_payloads(bundle: Path, manifest_sha256: str) -> dict[str, bytes]:
+    """Return the exact payloads audited against an independent receipt pin."""
+    require(bool(manifest_sha256), "missing candidate manifest SHA-256")
+    fd = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        return _audit_snapshot(fd, manifest_sha256)[1]
+    finally:
+        os.close(fd)
 
 
 def audit_bundle(bundle: Path) -> CandidateAuditReport:
