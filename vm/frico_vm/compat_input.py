@@ -372,7 +372,11 @@ def _run_qemu_capture(
             if proc.poll() is not None and not events:
                 break
         if timed_out:
-            rc = proc.returncode if proc.returncode is not None else -signal.SIGKILL
+            rc = (
+                proc.returncode
+                if isinstance(proc.returncode, int)
+                else -int(signal.SIGKILL)
+            )
         else:
             wait_timeout = max(0.0, min(5.0, deadline - time.monotonic()))
             try:
@@ -380,7 +384,11 @@ def _run_qemu_capture(
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _terminate_process_group(proc)
-                rc = proc.returncode if proc.returncode is not None else -signal.SIGKILL
+                rc = (
+                    proc.returncode
+                    if isinstance(proc.returncode, int)
+                    else -int(signal.SIGKILL)
+                )
     except OSError as exc:
         _terminate_process_group(proc)
         raise CompatInputError(f"Failed reading QEMU console output: {exc}") from exc

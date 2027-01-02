@@ -8,7 +8,9 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -761,6 +763,15 @@ class CompatInputTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2.0)
 
     def test_popen_wait_timeout_after_eof_cleans_up_without_hanging(self) -> None:
+        # Normal exit preserves output and zero return code.
+        ok_text, ok_rc, ok_timed_out, ok_truncated = _run_qemu_capture(
+            [sys.executable, "-c", "print('ok')"], timeout_seconds=5.0
+        )
+        self.assertEqual(ok_rc, 0)
+        self.assertFalse(ok_timed_out)
+        self.assertFalse(ok_truncated)
+        self.assertIn("ok", ok_text)
+
         # Child closes stdout/stderr immediately (triggering EOF) and then sleeps.
         cmd = [
             sys.executable,
@@ -768,12 +779,83 @@ class CompatInputTests(unittest.TestCase):
             "import os, time; os.write(1, b'hello\\n'); os.close(1); os.close(2); time.sleep(30)",
         ]
         start = time.monotonic()
-        text, _rc, timed_out, truncated = _run_qemu_capture(cmd, timeout_seconds=0.35)
+        text, rc, timed_out, truncated = _run_qemu_capture(cmd, timeout_seconds=0.35)
         elapsed = time.monotonic() - start
         self.assertTrue(timed_out)
         self.assertFalse(truncated)
+        self.assertLess(rc, 0)
         self.assertIn("hello", text)
         self.assertLess(elapsed, 6.0)
+
+        # Timeout branches preserve an explicit zero returncode instead of falling back.
+        for label, script in (
+            (
+                "loop_timeout_zero",
+                (
+                    "import signal, sys, time; "
+                    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); "
+                    "sys.stdout.write('ready\\n'); sys.stdout.flush(); time.sleep(30)"
+                ),
+            ),
+            (
+                "eof_timeout_zero",
+                (
+                    "import os, signal, sys, time; "
+                    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); "
+                    "os.write(1, b'eof\\n'); os.close(1); os.close(2); time.sleep(30)"
+                ),
+            ),
+        ):
+            with self.subTest(case=label):
+                out, exit_rc, did_timeout, did_trunc = _run_qemu_capture(
+                    [sys.executable, "-c", script], timeout_seconds=0.5
+                )
+                self.assertTrue(did_timeout)
+                self.assertFalse(did_trunc)
+                self.assertEqual(exit_rc, 0)
+                self.assertTrue(out)
+
+        # When returncode remains None after termination, both branches fall back to -SIGKILL.
+        class _UnreapedProc:
+            def __init__(self, r_fd: int) -> None:
+                self.pid = 1
+                self.returncode: int | None = None
+                self.stdout = os.fdopen(r_fd, "rb")
+
+            def poll(self) -> int | None:
+                return self.returncode
+
+            def wait(self, timeout: float | None = None) -> int:
+                raise subprocess.TimeoutExpired(["fake"], timeout or 0.0)
+
+        for label, close_writer in (
+            ("loop_timeout_none_fallback", False),
+            ("eof_timeout_none_fallback", True),
+        ):
+            with self.subTest(case=label):
+                r_fd, w_fd = os.pipe()
+                try:
+                    os.write(w_fd, b"stub\n")
+                    if close_writer:
+                        os.close(w_fd)
+                        w_fd = -1
+                    fake = _UnreapedProc(r_fd)
+                    with (
+                        patch(
+                            "frico_vm.compat_input.subprocess.Popen", return_value=fake
+                        ),
+                        patch("frico_vm.compat_input._terminate_process_group"),
+                    ):
+                        out, exit_rc, did_timeout, did_trunc = _run_qemu_capture(
+                            ["fake"], timeout_seconds=0.05
+                        )
+                    self.assertTrue(did_timeout)
+                    self.assertFalse(did_trunc)
+                    self.assertEqual(exit_rc, -int(signal.SIGKILL))
+                    self.assertIn("stub", out)
+                finally:
+                    if w_fd >= 0:
+                        os.close(w_fd)
 
         with self.assertRaises(CompatInputError):
             _run_qemu_capture(["/nonexistent/frico-qemu-bin"], timeout_seconds=1.0)
