@@ -1,5 +1,9 @@
 # File-only Frame receiver packing inputs
 
+**Before preparing the first Frame file delivery, save a working internet
+connection on the current installation.** Steam may need internet access
+before it can show Wi-Fi setup. Migrated profiles cannot guarantee connectivity.
+
 Use `frame_package.prepare` in the [paired planner environment](FRAME-WIRE.md#host-operation).
 The calling application authenticates the candidate provenance and associated
 expectations, retained installation pins, placement, acknowledged delivery

@@ -142,11 +142,20 @@ def run(a: argparse.Namespace) -> None:
     )
 
 
+DELIVERED_ADVICE = (
+    "For --selection delivered: Changes to the old generation after publication, "
+    "including Wi-Fi settings, won't copy to the new generation automatically. "
+    "Migrated profiles cannot guarantee connectivity. Steam may need internet "
+    "access before it can show Wi-Fi setup. If an online update fails, restore "
+    "connectivity before retrying."
+)
+
+
 def main() -> None:
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__)
     actions = cli.add_subparsers(dest="command", required=True)
-    prepare = actions.add_parser("prepare", allow_abbrev=False)
+    prepare = actions.add_parser("prepare", allow_abbrev=False, epilog=DELIVERED_ADVICE)
     feed = actions.add_parser("feed", allow_abbrev=False)
     for cmd in (prepare, feed):
         boot_selection.options(cmd)
@@ -158,7 +167,10 @@ def main() -> None:
     prepare.add_argument("--init", type=Path, required=True)
     feed.add_argument("--replace-boot", action="store_true", required=True)
     feed.add_argument("--acm", required=True, help="selected path or - after preflight")
-    run(cli.parse_args())
+    args = cli.parse_args()
+    if args.command == "prepare" and args.selection == "delivered":
+        print(DELIVERED_ADVICE, file=sys.stderr)
+    run(args)
 
 
 if __name__ == "__main__":

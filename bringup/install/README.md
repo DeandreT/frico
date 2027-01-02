@@ -277,6 +277,14 @@ No interim stock boot is needed. Power loss can still leave a partial boot.
 
 ### Select a published Frame generation or return to the original
 
+Save a working internet connection on the current installation before
+[preparing the first Frame file delivery](tests/FRAME-PACKAGE.md).
+When you run `prepare --selection delivered`, the new generation is already published.
+Later changes to the old generation, including Wi-Fi settings, won't copy
+over automatically. Migrated profiles cannot guarantee connectivity. Steam
+may need internet access before it can show Wi-Fi setup. If an online update
+fails, restore connectivity before retrying.
+
 Use the same `boot_update.py` inputs for `prepare` and `feed`. With either
 explicit selection, supply the selected canonical media, root, boot SHA-256
 and state specification SHA-256. Neither selection reads or sends `state.ext4`.
