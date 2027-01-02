@@ -147,7 +147,9 @@ def exercise(
     admission: bool = False,
     receive: bool = False,
     maintenance: Path | None = None,
+    inspect: Path | None = None,
 ) -> None:
+    generation = generation or inspect is not None
     receive = receive or maintenance is not None
     content = work / "content"
     content.mkdir()
@@ -171,7 +173,12 @@ def exercise(
             path.chmod(0o600)
     identity = uuid.uuid4()
     spec = StateSpec(identity.hex, verity_digest(content / "frame.btrfs"), PREFIX)
-    base = initramfs(kernel, helper, spec, sync_scan=admission or receive)
+    base = initramfs(
+        kernel, helper, spec, sync_scan=admission or receive or inspect is not None
+    )
+    if inspect is not None:
+        (content / f"frame-{digest}.btrfs").chmod(0o400)
+        os.setxattr(content / "home/keep", "user.fixture", b"one\0two")
     if generation:
         # Keep the generated home traversable regardless of the host umask.
         for path in [content / "home", *(content / "home").rglob("*")]:
@@ -230,6 +237,20 @@ def exercise(
             if actual != data:
                 raise RuntimeError(f"{snapshot.name}: /{name} mismatch")
         print(snapshot.name, "files match", flush=True)
+
+    if inspect is not None:
+        from frame_inspect_guest import exercise_inspection
+
+        for phase in ("seed", "enable", "migrate"):
+            run("generation-" + phase)
+        exercise_inspection(
+            work,
+            command,
+            initramfs(kernel, inspect, spec, sync_scan=True, installer=True),
+            spec,
+            digest,
+        )
+        return
 
     if generation:
         for phase in (
@@ -326,6 +347,7 @@ if __name__ == "__main__":
     mode.add_argument("--generation", action="store_true")
     mode.add_argument("--admission", action="store_true")
     mode.add_argument("--receive", action="store_true")
+    mode.add_argument("--inspect", type=Path, help="guest frame_inspect PID 1")
     mode.add_argument(
         "--maintenance",
         type=Path,
@@ -343,4 +365,5 @@ if __name__ == "__main__":
             admission=args.admission,
             receive=args.receive,
             maintenance=args.maintenance,
+            inspect=args.inspect,
         )

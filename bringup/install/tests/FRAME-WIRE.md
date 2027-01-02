@@ -106,6 +106,8 @@ preserve the original and the [delivery claim](FRAME-SENDER.md#deferred-maintena
 Inspect both names, partials and filesystem cleanliness. If journal recovery
 is needed, run it only on an independent copy. Never select a partial,
 remove conflicts, retry automatically or resend based on apparent absence.
+The separate [offline inspection](FRAME-INSPECT.md) compares a clean
+observation with the expected file and freshly migrated state.
 
 `ReceiptOrAck` means both publications passed readback; the peer may already
 have the receipt. Only target success confirms it consumed the ACK. Neither
