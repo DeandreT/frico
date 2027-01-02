@@ -4,7 +4,7 @@ set -eu
 if [ "$#" != 3 ]; then
     [ "$#" = 4 ] || exit 2
     case "$4" in
-        --permanent-maintenance|--observe-init|--observe-startup-cpu) ;;
+        --permanent-maintenance|--observe-init|--observe-startup-cpu|--observe-rtc) ;;
         *) exit 2 ;;
     esac
 fi
@@ -23,7 +23,11 @@ elif [ "$#" = 4 ]; then
     install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$here/steam_update.py" "$here/setup_report.py" "$here/wifi.py" "$here/wifi_panel.py" "$bin/"
     sed -i 's/^from panel import Panel$/from wifi_panel import WifiPanel as Panel/' "$bin/dashboard.py"
     grep -qx 'from wifi_panel import WifiPanel as Panel' "$bin/dashboard.py"
-    if [ "$4" = --observe-startup-cpu ]; then
+    if [ "$4" = --observe-rtc ]; then
+        install -m644 "$here/rtc_panel.py" "$bin/"
+        sed -i 's/^from wifi_panel import WifiPanel as Panel$/from rtc_panel import RtcPanel as Panel/' "$bin/dashboard.py"
+        grep -qx 'from rtc_panel import RtcPanel as Panel' "$bin/dashboard.py"
+    elif [ "$4" = --observe-startup-cpu ]; then
         observer=$here/../../xcpu-observer
         install -m644 "$observer/startup_cpu.py" "$here/startup_panel.py" "$bin/"
         sed -i 's/^from wifi_panel import WifiPanel as Panel$/from startup_panel import StartupPanel as Panel/' "$bin/dashboard.py"

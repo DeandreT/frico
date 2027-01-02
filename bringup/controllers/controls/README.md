@@ -346,3 +346,33 @@ the loader boundary. Run `cargo +nightly nextest run --locked --offline
 --lib --features observe-init` here, and omit the feature for the ordinary
 entry point. The Python suite above checks staging, table forwarding,
 attempt boundaries and shutdown with generated inputs.
+
+### Optional early RTC evidence
+
+For a **future permanent engineering installation only**, pair the
+[early init sample](../../full/PERMANENT-RETURN.md#optional-early-rtc-observation)
+with `--observe-rtc` after the Controls build directory argument. This is a
+separate Maintenance profile with the same boot safety requirements. Select
+`--observe-startup-cpu` instead for the existing CPU page. Include the
+[local report command](../../root-status/report/README.md) to expose Setup
+Report. The RTC page reads only the current boot's volatile file, without a
+journal query. It cannot recover an earlier boot.
+
+1. Open **Maintenance → Setup Report**. Record a trusted independent UTC
+   reading L immediately before selecting **Early RTC**, then U as soon as
+   the page appears. Include the reference clock's uncertainty in L and U.
+2. The page freezes boottime at opening. **Back → Early RTC** refreshes it
+   against the same early sample. For displayed age A to B milliseconds,
+   the sample UTC interval is **L minus B through U minus A**, using the
+   same units. Age includes suspend and allows for millisecond rounding.
+   Widen the interval for possible boottime drift over long delays.
+3. Compare RTC seconds (allow one second for resolution) and Linux realtime
+   milliseconds separately with this interval. `HCTOSYS 1` records kernel
+   selection at startup. Zero does not explain why it was not selected.
+   An unsupported driver or unavailable sample gives no usable comparison.
+
+These observations cannot establish synchronization, timezone, accuracy or
+retention by themselves. To investigate retention, repeat on the same unit
+across a known powered-off interval. Compare the counter change with the
+elapsed independent UTC bounds between samples, including both running
+portions. A restart alone does not test powered-off retention.
