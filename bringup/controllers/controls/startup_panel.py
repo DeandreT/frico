@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 import stat
 
-from maintenance_panel import MaintenancePanel
 from setup_report import Page
+from wifi_panel import WifiPanel
 
 DIRECTORY = Path("/run/user/1000/frico-startup-cpu")
 LIMIT = 160
@@ -84,7 +84,7 @@ def read_summary() -> list[Page]:
     return [("STARTUP CPU PEAKS", lines)]
 
 
-class StartupPanel(MaintenancePanel):
+class StartupPanel(WifiPanel):
     def _scope(self) -> None:
         super()._scope()
         self.buttons += ("STARTUP CPU",)

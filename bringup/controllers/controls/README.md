@@ -110,6 +110,30 @@ holds the fan/driver UART lock per transaction. One panel instance and
 one operation at a time are allowed. Do not use another motor client
 concurrently.
 
+## Wi-Fi on a permanent installation
+
+Open **PICO Controls → Wi-Fi** with the usual head aim and Volume Up
+or controller trigger. This needs the SteamVR dashboard, but no Steam
+login, desktop or Steam keyboard. The permanent options below include
+Wi-Fi. Ordinary and initialization-only builds omit it.
+
+If disconnected, choose a visible WPA2-Personal network. **Refresh**
+requests a scan. Check the exact name, including case. The panel accepts
+printable ASCII names without leading or trailing spaces. Hidden names,
+open, enterprise and WPA3-only networks are unsupported.
+
+Enter 8–63 printable ASCII characters. **ABC** changes case, **#+=**
+opens punctuation, **Space** adds one space and **Delete** removes the
+last character. **Review** shows the network again. **Cancel** or hiding
+the tab discards entry. A matching saved WPA-PSK profile skips entry.
+Only **Connect** requests activation. Leaving afterward does not undo it.
+
+NetworkManager saves a new profile after activation and manages future
+autoconnection. Controls cannot replace a saved password or switch away
+from an active link. **Connected** confirms Wi-Fi only. Check status
+again if the result is uncertain; Controls blocks further attempts in
+that dashboard process. Connecting never starts Steam.
+
 ## Maintenance (optional)
 
 **Only enable this on a working permanent Frico boot. Never enable it
