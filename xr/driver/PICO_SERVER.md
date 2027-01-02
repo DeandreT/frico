@@ -161,7 +161,9 @@ frame follows from this background client.
 
 For a standalone comparison of the head filter's response to visual
 outliers after a gap, use the [head recovery control](tests/head_gap.md).
-Keep its experimental source patch separate from this guest's plugin.
+For delayed visual poses, hold decay on recovery, and moving startup at
+1,024 Hz IMU cadence, use the [delayed visual control](tests/head_delay.md).
+Keep experimental source patches separate from this guest's plugin.
 
 Use a separate moving guest for this discriminator. It exercises the
 driver's real fusion, pose adapter and native application path with known
