@@ -260,17 +260,112 @@ class MeasuredRootSpecTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid Frame size limit"):
                 verity_digest(sparse, max_bytes=MEASURED_MAX_ROOT_BYTES + BLOCK)
 
-    def test_cpio_rejects_duplicate_and_trailing_entries(self) -> None:
+    def test_cpio_normalization_duplicates_and_newc_headers(self) -> None:
         entry = CpioEntry("measured-root.spec", stat.S_IFREG | 0o400, b"a")
-        dup = gzip.compress(
-            encode_cpio_newc(
-                [entry, CpioEntry("./measured-root.spec", stat.S_IFREG | 0o400, b"b")]
-            ),
-            compresslevel=1,
-            mtime=0,
+
+        # Valid canonical, leading '/' and './', uppercase hex, and 512-byte NUL padding.
+        valid_raw = encode_cpio_newc(
+            [
+                CpioEntry("init", stat.S_IFREG | 0o755, b"bin"),
+                CpioEntry("./root.spec", stat.S_IFREG | 0o400, b"r"),
+                CpioEntry("/state.spec", stat.S_IFREG | 0o400, b"s"),
+                CpioEntry("/./measured-root.spec", stat.S_IFREG | 0o400, b"m"),
+                CpioEntry(".//private/etc/home.mount", stat.S_IFREG | 0o644, b"h"),
+            ]
         )
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            read_cpio_entries(dup)
+        # Uppercase hex header digits are valid SVR4 newc.
+        upper_raw = b"070701" + valid_raw[6:110].upper() + valid_raw[110:] + bytes(512)
+        parsed = read_cpio_entries(gzip.compress(upper_raw, compresslevel=1, mtime=0))
+        self.assertEqual(
+            sorted(parsed),
+            [
+                "init",
+                "measured-root.spec",
+                "private/etc/home.mount",
+                "root.spec",
+                "state.spec",
+            ],
+        )
+        self.assertTrue(
+            measured_root.has_cpio_entry(
+                gzip.compress(upper_raw, compresslevel=1, mtime=0),
+                "/./measured-root.spec",
+            )
+        )
+
+        # Duplicates across any leading '/' and './' combination must be caught.
+        for first, second in (
+            ("measured-root.spec", "./measured-root.spec"),
+            ("measured-root.spec", "/measured-root.spec"),
+            ("measured-root.spec", "/./measured-root.spec"),
+            ("/measured-root.spec", ".//measured-root.spec"),
+            ("./private/a", "/./private/a"),
+        ):
+            with self.subTest(dup=(first, second)):
+                dup = gzip.compress(
+                    encode_cpio_newc(
+                        [
+                            CpioEntry(first, stat.S_IFREG | 0o400, b"a"),
+                            CpioEntry(second, stat.S_IFREG | 0o400, b"b"),
+                        ]
+                    ),
+                    compresslevel=1,
+                    mtime=0,
+                )
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    read_cpio_entries(dup)
+
+        # Unsupported dot, parent, empty internal/trailing, NUL, and fake trailer names.
+        for bad_name in (
+            "",
+            ".",
+            "./",
+            "/",
+            "/.",
+            "/./",
+            "..",
+            "../measured-root.spec",
+            "/../measured-root.spec",
+            "./../measured-root.spec",
+            "dir/../measured-root.spec",
+            "dir/./measured-root.spec",
+            "dir//file",
+            "measured-root.spec/",
+            "dir/.",
+            "dir/..",
+            "a\x00b",
+            "./TRAILER!!!",
+            "/TRAILER!!!",
+        ):
+            with self.subTest(bad_name=bad_name):
+                bad_stream = gzip.compress(
+                    encode_cpio_newc([CpioEntry(bad_name, stat.S_IFREG | 0o400, b"a")]),
+                    compresslevel=1,
+                    mtime=0,
+                )
+                with self.assertRaisesRegex(ValueError, "invalid initramfs entry"):
+                    read_cpio_entries(bad_stream)
+
+        # Non-fixed-width ASCII hex numeric fields (signs, 0x, spaces, underscores) fail.
+        base_cpio = encode_cpio_newc([entry])
+        # Field 6 (filesize) occupies header bytes [54:62] (6 + 6 * 8 = 54).
+        for bad_field in (
+            b"-0000001",
+            b"+0000001",
+            b"0x000001",
+            b"0X000001",
+            b"  000001",
+            b"000001  ",
+            b"0000_001",
+            b"0000000g",
+        ):
+            with self.subTest(bad_field=bad_field):
+                mutated = base_cpio[:54] + bad_field + base_cpio[62:]
+                with self.assertRaisesRegex(
+                    ValueError, "malformed initramfs cpio header"
+                ):
+                    read_cpio_entries(gzip.compress(mutated, compresslevel=1, mtime=0))
+
         trailing = gzip.compress(
             encode_cpio_newc([entry]) + b"garbage", compresslevel=1, mtime=0
         )
@@ -466,6 +561,16 @@ class MeasuredRootInspectionTests(unittest.TestCase):
                 "ambiguous measured state",
             ),
             (
+                "newline-entry-in-state",
+                lambda c, m: (c / m.state_dir / "weird\nname").write_bytes(b"nl"),
+                "unparseable debugfs ls row",
+            ),
+            (
+                "cr-entry-in-state",
+                lambda c, m: (c / m.state_dir / "weird\rname").write_bytes(b"cr"),
+                "unparseable debugfs ls row",
+            ),
+            (
                 "symlink-state-home",
                 lambda c, m: (
                     (c / m.home_dir).rmdir(),
@@ -558,6 +663,195 @@ class MeasuredRootInspectionTests(unittest.TestCase):
             with patch("measured_root._debugfs_stat", side_effect=with_verity):
                 report = inspect(media, target, 0, root=new_root)
             self.assertEqual(report["root_verity_flag"], True)
+
+    def test_legacy_inspector_accepts_valid_legacy_and_refuses_aliases_or_malformed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            prefix = 16 * MIB
+            identity = uuid.uuid4()
+            old_root = work / "old.btrfs"
+            old_root.write_bytes(b"\x11" * (256 * 1024))
+            old_sha = hashlib.sha256(old_root.read_bytes()).hexdigest()
+            old_verity = verity_digest(old_root)
+            old_state = StateSpec(identity.hex, old_verity, prefix).encode()
+            old_root_spec = f"btrfs\n{old_root.stat().st_size}\n{old_sha}\n5\n".encode()
+
+            content = work / "content"
+            content.mkdir()
+            (content / "frame.btrfs").write_bytes(old_root.read_bytes())
+            for legacy in ("home", "upper", "work"):
+                (content / legacy).mkdir()
+            media = work / "media"
+            media.mkdir()
+            _make_guarded_ext4(content, media / "state.ext4", identity, prefix)
+            target = Layout(64 * MIB, prefix + MIB, "generated")
+
+            # Valid legacy media (no measured-root.spec) passes provision.inspect.
+            _write_boot_media(
+                media,
+                init=INIT_BYTES,
+                root_spec=old_root_spec,
+                state_spec=old_state,
+                measured_spec=None,
+            )
+            legacy_report = inspect_legacy(media, old_root, target, 0)
+            self.assertEqual(legacy_report["root_sha256"], old_sha)
+
+            # Leading '/' / './' measured-root.spec aliases without sidecar must be refused.
+            measured_bytes = MeasuredRoot(
+                old_root.stat().st_size, old_sha, old_verity
+            ).encode()
+            for alias in (
+                "/measured-root.spec",
+                "./measured-root.spec",
+                "/./measured-root.spec",
+                ".//measured-root.spec",
+            ):
+                with self.subTest(alias=alias):
+                    _write_boot_media(
+                        media,
+                        init=INIT_BYTES,
+                        root_spec=old_root_spec,
+                        state_spec=old_state,
+                        measured_spec=None,
+                        extra_entries=[
+                            CpioEntry(alias, stat.S_IFREG | 0o400, measured_bytes)
+                        ],
+                    )
+                    with self.assertRaisesRegex(ValueError, "measured_root.inspect"):
+                        inspect_legacy(media, old_root, target, 0)
+
+            # Malformed/ambiguous paths, duplicates, and bad hex headers also fail legacy inspect.
+            for label, extra, pattern in (
+                (
+                    "parent-escape",
+                    [
+                        CpioEntry(
+                            "dir/../measured-root.spec", stat.S_IFREG | 0o400, b"x"
+                        )
+                    ],
+                    "invalid initramfs entry",
+                ),
+                (
+                    "dup-alias",
+                    [CpioEntry("/./init", stat.S_IFREG | 0o755, INIT_BYTES)],
+                    "duplicate initramfs entry",
+                ),
+            ):
+                with self.subTest(case=label):
+                    _write_boot_media(
+                        media,
+                        init=INIT_BYTES,
+                        root_spec=old_root_spec,
+                        state_spec=old_state,
+                        measured_spec=None,
+                        extra_entries=extra,
+                    )
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        inspect_legacy(media, old_root, target, 0)
+
+            # Malformed newc hex header in legacy archive is refused consistently.
+            good_raw = encode_cpio_newc(
+                [
+                    CpioEntry("init", stat.S_IFREG | 0o755, INIT_BYTES),
+                    CpioEntry("root.spec", stat.S_IFREG | 0o400, old_root_spec),
+                    CpioEntry("state.spec", stat.S_IFREG | 0o400, old_state),
+                ]
+            )
+            bad_hex_ramdisk = gzip.compress(
+                good_raw[:6] + b"0x000001" + good_raw[14:], compresslevel=1, mtime=0
+            )
+            (media / "initramfs.gz").write_bytes(bad_hex_ramdisk)
+            wrap_boot(media, b"kernel-fixture", b"dtb-fixture", bad_hex_ramdisk)
+            with self.assertRaisesRegex(ValueError, "malformed initramfs cpio header"):
+                inspect_legacy(media, old_root, target, 0)
+
+    def test_debugfs_ls_preserves_dot_and_inode_zero_and_rejects_malformed(
+        self,
+    ) -> None:
+        fake_disk = Path("unused.ext4")
+
+        def run_with(stdout: str) -> list[str]:
+            completed = subprocess.CompletedProcess(
+                args=["debugfs"],
+                returncode=0,
+                stdout=stdout,
+                stderr="debugfs 1.47.4 (6-Mar-2025)\n",
+            )
+            with patch("measured_root.subprocess.run", return_value=completed):
+                return measured_root._debugfs_ls(fake_disk, "/state-test")
+
+        # Valid directory rows with '.', '..', inode-0 deleted entries, and trailing blank line.
+        valid_out = (
+            "/12/040700/0/0/.//\n"
+            "/2/040755/0/0/..//\n"
+            "/0/000000/0/0/deleted/0/\n"
+            "/0/000000/0/0/deleted2//\n"
+            "/13/040755/0/0/home//\n"
+            "/14/040755/0/0/upper//\n"
+            "/15/040755/0/0/work//\n\n"
+        )
+        self.assertEqual(run_with(valid_out), ["home", "upper", "work"])
+
+        # Malformed, split, blank-internal, extra-slash, or incomplete rows must raise.
+        for label, bad_stdout in (
+            (
+                "split-newline-row",
+                (
+                    "/12/040700/0/0/.//\n/2/040755/0/0/..//\n"
+                    "/13/040755/0/0/home//\n/14/040755/0/0/upper//\n"
+                    "/15/040755/0/0/work//\n/16/100644/0/0/weird\nname/2/\n\n"
+                ),
+            ),
+            (
+                "unslashed-garbage",
+                "/12/040700/0/0/.//\n/2/040755/0/0/..//\ngarbage\n\n",
+            ),
+            (
+                "whitespace-line",
+                "/12/040700/0/0/.//\n/2/040755/0/0/..//\n   \n\n",
+            ),
+            (
+                "internal-blank-line",
+                "/12/040700/0/0/.//\n\n/2/040755/0/0/..//\n\n",
+            ),
+            (
+                "extra-slash-in-name",
+                "/12/040700/0/0/.//\n/2/040755/0/0/..//\n/13/100644/0/0/a/b/1/\n\n",
+            ),
+            (
+                "dir-with-size",
+                "/12/040700/0/0/.//\n/2/040755/0/0/..//\n/13/040755/0/0/home/4096/\n\n",
+            ),
+            (
+                "file-without-size",
+                "/12/040700/0/0/.//\n/2/040755/0/0/..//\n/13/100644/0/0/file//\n\n",
+            ),
+            (
+                "missing-dotdot",
+                "/12/040700/0/0/.//\n/13/040755/0/0/home//\n\n",
+            ),
+            (
+                "inode-zero-dot-only",
+                "/0/000000/0/0/.//\n/2/040755/0/0/..//\n/13/040755/0/0/home//\n\n",
+            ),
+            (
+                "duplicate-dot",
+                "/12/040700/0/0/.//\n/12/040700/0/0/.//\n/2/040755/0/0/..//\n\n",
+            ),
+            (
+                "empty-output",
+                "\n",
+            ),
+            (
+                "missing-trailing-newline",
+                "/12/040700/0/0/.//\n/2/040755/0/0/..//",
+            ),
+        ):
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                run_with(bad_stdout)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,11 @@ MAX_MEASURED_SPEC = 256
 EXT4_VERITY_FL = 0x100000
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _UINT = re.compile(r"[1-9][0-9]*")
+_CPIO_HEX_FIELDS = re.compile(rb"[0-9a-fA-F]{104}")
 _DEBUGFS_BANNER = re.compile(r"debugfs [0-9]+\.[0-9]+.*")
+_LS_ROW = re.compile(
+    r"^/(0|[1-9][0-9]*)/([0-7]{6})/(-?[0-9]+)/(-?[0-9]+)/([^/\r\n]+)/((?:0|[1-9][0-9]*)?)/$"
+)
 _STAT_HEADER = re.compile(
     r"^Inode:\s+([0-9]+)\s+Type:\s+(\S+)\s+Mode:\s+\S+\s+Flags:\s+0x([0-9a-fA-F]+)\b"
 )
@@ -325,11 +329,20 @@ def _read_bounded_regular(path: Path, limit: int) -> bytes:
 
 
 def _normalize_cpio_name(raw_name: str) -> str:
+    if not raw_name or "\x00" in raw_name:
+        raise ValueError(f"invalid initramfs entry: {raw_name!r}")
     name = raw_name
-    while name.startswith("./"):
-        name = name[2:]
-    name = name.lstrip("/")
-    if not name or "\x00" in name:
+    while True:
+        if name.startswith("/"):
+            name = name[1:]
+        elif name.startswith("./"):
+            name = name[2:]
+        else:
+            break
+    if not name or name == "TRAILER!!!":
+        raise ValueError(f"invalid initramfs entry: {raw_name!r}")
+    parts = name.split("/")
+    if any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"invalid initramfs entry: {raw_name!r}")
     return name
 
@@ -347,13 +360,9 @@ def read_cpio_entries(ramdisk_gz: bytes) -> dict[str, tuple[int, bytes]]:
         header = raw[pos : pos + 110]
         if header[:6] != b"070701":
             raise ValueError("unexpected initramfs cpio format")
-        try:
-            fields = [
-                int(header[6 + i * 8 : 14 + i * 8].decode("ascii"), 16)
-                for i in range(13)
-            ]
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise ValueError("malformed initramfs cpio header") from exc
+        if _CPIO_HEX_FIELDS.fullmatch(header[6:110]) is None:
+            raise ValueError("malformed initramfs cpio header")
+        fields = [int(header[6 + i * 8 : 14 + i * 8], 16) for i in range(13)]
         mode = fields[1]
         filesize = fields[6]
         namesize = fields[11]
@@ -390,7 +399,7 @@ def read_cpio_entries(ramdisk_gz: bytes) -> dict[str, tuple[int, bytes]]:
 
 
 def has_cpio_entry(ramdisk_gz: bytes, name: str) -> bool:
-    return name in read_cpio_entries(ramdisk_gz)
+    return _normalize_cpio_name(name) in read_cpio_entries(ramdisk_gz)
 
 
 def _read_boot_ramdisk(media: Path) -> tuple[bytes, int, str]:
@@ -532,18 +541,41 @@ def _debugfs_ls(disk: Path, target: str) -> list[str]:
     errors = _debugfs_errors(proc.stderr)
     if proc.returncode != 0 or errors:
         raise ValueError(f"debugfs ls failed for {target}")
+    raw = proc.stdout
+    if not raw.endswith("\n"):
+        raise ValueError(f"unparseable debugfs ls output for {target}")
+    # debugfs ls -p terminates its listing with one trailing blank line (\n\n).
+    trimmed = raw[:-1].removesuffix("\n")
+    if not trimmed:
+        raise ValueError(f"empty debugfs ls output for {target}")
     names: list[str] = []
-    for line in proc.stdout.splitlines():
-        if not line.startswith("/") or not line.endswith("/"):
-            continue
-        parts = line.split("/")
-        if len(parts) < 7:
+    saw_dot = False
+    saw_dotdot = False
+    for line in trimmed.split("\n"):
+        match = _LS_ROW.fullmatch(line)
+        if match is None:
             raise ValueError(f"unparseable debugfs ls row for {target}")
-        ino = parts[1]
-        name = parts[5]
-        if ino == "0" or name in (".", ".."):
+        ino, mode, _uid, _gid, name, size = match.groups()
+        if ino == "0":
+            continue
+        is_dir = stat.S_ISDIR(int(mode, 8))
+        if is_dir and size:
+            raise ValueError(f"unparseable debugfs ls row for {target}")
+        if not is_dir and not size:
+            raise ValueError(f"unparseable debugfs ls row for {target}")
+        if name == ".":
+            if not is_dir or saw_dot:
+                raise ValueError(f"unparseable debugfs ls row for {target}")
+            saw_dot = True
+            continue
+        if name == "..":
+            if not is_dir or saw_dotdot:
+                raise ValueError(f"unparseable debugfs ls row for {target}")
+            saw_dotdot = True
             continue
         names.append(name)
+    if not (saw_dot and saw_dotdot):
+        raise ValueError(f"incomplete debugfs ls output for {target}")
     names.sort()
     return names
 
