@@ -275,6 +275,49 @@ and cleanup failures. Retain the authenticated result with the canonical
 pair and record **`--stock-suffix`** for [both return commands](RESTORE.md#prepare-privately-and-return-boot).
 No interim stock boot is needed. Power loss can still leave a partial boot.
 
+### Select a published Frame generation or return to the original
+
+Save a working internet connection on the current installation before
+[preparing the first Frame file delivery](tests/FRAME-PACKAGE.md).
+When you run `prepare --selection delivered`, the new generation is already published.
+Later changes to the old generation, including Wi-Fi settings, won't copy
+over automatically. Migrated profiles cannot guarantee connectivity. Steam
+may need internet access before it can show Wi-Fi setup. If an online update
+fails, restore connectivity before retrying.
+
+Use the same `boot_update.py` inputs for `prepare` and `feed`. With either
+explicit selection, supply the selected canonical media, root, boot SHA-256
+and state specification SHA-256. Neither selection reads or sends `state.ext4`.
+Keep the original capture and geometry pins. Supply `--original-receipt` from
+the acknowledged original installation and `--original-mode canonical` or
+`--original-mode stock-suffix` according to that installation's actual plan.
+Without `--selection`, the fresh-image inspection above still applies.
+
+* `--selection delivered`: include `measured-root.spec` with the selected
+  media. Add `bringup/ufs` to the host import path and use the paired
+  measurement host dependencies. Supply retained `--original-media`,
+  `--original-root`, `--original-spec-sha256`, `--original-root-sha256` and
+  `--placement` (six `disk:LUN` arguments in geometry order). Supply the
+  approved `--provenance-sha256`, `--root-bytes`, whole-file `--root-sha256`
+  and kernel fs-verity `--root-verity`. Use `--published-plan-sha256` from
+  the authenticated Frame file delivery. Use `--confirmed-publication` only
+  after separately confirming file and writable generation publication.
+  Rebuilding the file plan checks the record's binding. Its digest alone
+  cannot prove completion or ACK consumption.
+  The file receiver checks the predecessor at `/state/frame.btrfs`.
+  A measured selection supports paired recovery but cannot serve as the
+  predecessor for another file delivery.
+* `--selection original`: use the retained original canonical media and root
+  as the selected inputs. Omit all delivered-only options. This switches
+  back to the original writable directories without copying newer changes.
+
+Establish the live predecessor, companions and selected files independently
+before each switch. Stop on unknown outcomes. Retain each new authenticated
+**boot** result after readback and ACK, with its canonical inputs (including
+the measured sidecar when present). Use `--stock-suffix` and a fresh observation
+for [paired measurement and return](tests/PAIRED-SUFFIX.md). Preserve Linux
+separately before returning Android userdata.
+
 ## Transfer and failure semantics
 
 The plan fixes the canonical #429 geometry digest, operation, image length,

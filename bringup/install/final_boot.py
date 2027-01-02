@@ -121,6 +121,9 @@ def prepare(
             *(media / n for n in ("state.spec", "boot.img", "initramfs.gz")),
         )
     }
+    selection = media / "measured-root.spec"
+    if os.path.lexists(selection):
+        inputs[selection] = stamp(selection)
     verify_backup.verify(
         images,
         saved,
