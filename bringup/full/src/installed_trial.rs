@@ -19,9 +19,14 @@ pub(super) fn admit(state: &str, marker: &[u8], board: &[u8]) -> io::Result<()> 
 }
 
 // /ram is the admitted ext4 mount. Check while both staging paths still exist.
-pub(super) fn check_backing(root: &Path) -> io::Result<()> {
+pub(super) fn check_backing(root: &Path, upper: &Path, home: &Path) -> io::Result<()> {
     let device = fs::metadata(root.join("ram"))?.dev();
-    for path in ["ram/upper", "ram/home", "run/frico-home", "sysroot/home"] {
+    for path in [
+        upper,
+        home,
+        Path::new("run/frico-home"),
+        Path::new("sysroot/home"),
+    ] {
         let meta = fs::symlink_metadata(root.join(path))?;
         require(
             meta.is_dir() && meta.dev() == device,
@@ -82,10 +87,20 @@ mod tests {
         for path in ["ram/upper", "ram/home", "run/frico-home", "sysroot/home"] {
             fs::create_dir_all(root.join(path)).unwrap();
         }
-        check_backing(&root).unwrap();
+        check_backing(&root, Path::new("ram/upper"), Path::new("ram/home")).unwrap();
+        let measured = format!("ram/state-{}", "b".repeat(64));
+        for child in ["upper", "home"] {
+            fs::create_dir_all(root.join(&measured).join(child)).unwrap();
+        }
+        check_backing(
+            &root,
+            &Path::new(&measured).join("upper"),
+            &Path::new(&measured).join("home"),
+        )
+        .unwrap();
         fs::remove_dir(root.join("ram/home")).unwrap();
         std::os::unix::fs::symlink("upper", root.join("ram/home")).unwrap();
-        assert!(check_backing(&root).is_err());
+        assert!(check_backing(&root, Path::new("ram/upper"), Path::new("ram/home")).is_err());
         let run = root.join("run");
         let marker = run.join("frico-state.spec");
         assert!(handoff(&run, b"", false, || panic!("bound without mode")).is_err());

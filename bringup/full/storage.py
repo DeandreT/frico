@@ -19,11 +19,13 @@ def require_guarded_init(binary: bytes) -> None:
         raise ValueError("guarded state requires a compatible Phoenix init")
 
 
-def verity_digest(image: Path) -> str:
+def verity_digest(image: Path, *, max_bytes: int = 6 << 30) -> str:
     """Linux fs-verity v1, SHA-256, no salt, 4 KiB blocks (aligned input)."""
     block = 4096
+    if not 0 < max_bytes <= 10 << 30 or max_bytes % block:
+        raise ValueError("invalid Frame size limit")
     size = image.stat().st_size
-    if not 0 < size <= 6 << 30 or size % block:
+    if not 0 < size <= max_bytes or size % block:
         raise ValueError("expected aligned Frame filesystem")
     level = bytearray()
     with image.open("rb") as source:
