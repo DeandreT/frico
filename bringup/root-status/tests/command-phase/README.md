@@ -156,6 +156,16 @@ the output private. There is no service controller in the observer.
    break the join. Requested observations never retry a denied scan. A
    cutoff with only incomplete records leaves startup unknown.
 
+   `unknown=CandidateFailure` ends the observation without scoring the
+   scan. Each record gives the role, failed check, candidate pidfd state
+   at diagnosis and whether its initial PID and birth ticks matched a
+   pre-scan pin (`same`, `different` or `untracked`). An empty environment
+   read can occur across either exec or exit. It proves neither. Require
+   one matching invocation entry in a terminated environment, stable
+   waiter arguments and a final executable and birth check. A manager
+   main PID can still be running the selector. A later basename or
+   invocation match cannot repair an earlier read.
+
    `unknown=RoleConflict` ends the observation without scoring the scan.
    For each affected role, `duplicate` means multiple validated candidates
    appeared in one enumeration, even if one differed from a prior pin.

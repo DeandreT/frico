@@ -53,6 +53,53 @@ def original_state(fd: int) -> str:
     return "unknown"
 
 
+class CandidateFailure(ValueError):
+    """Categorical evidence only; never return a partial sample."""
+
+    def __init__(self, conditions: list[dict[str, str]]) -> None:
+        super().__init__()
+        self.conditions = conditions
+
+
+def candidate_condition(
+    proc: Path, target: Path, stamp: int, group: str, generation: str
+) -> str:
+    if (proc / "exe").readlink() != target or birth(proc) != stamp:
+        return "identity-changed"
+    if (proc / "cgroup").read_text().strip() != "0::" + group:
+        return "group-mismatch"
+    if proc.stat().st_uid != 1000:
+        return "owner-mismatch"
+    raw = (proc / "environ").read_bytes()
+    if not raw:
+        return "environment-empty"
+    key = b"INVOCATION_ID="
+    entries = [entry for entry in raw.split(b"\0") if entry.startswith(key)]
+    if not entries:
+        return "invocation-missing"
+    if len(entries) != 1:
+        return "invocation-duplicate"
+    if entries[0] != key + generation.encode():
+        return "invocation-mismatch"
+    if not raw.endswith(b"\0"):
+        return "environment-truncated"
+    if target.name == "vrcmd":
+        argv = (proc / "cmdline").read_bytes()
+        if not argv:
+            return "argv-empty"
+        if argv.split(b"\0")[1:] != [b"--background", b"--waitforquit", b""]:
+            return "argv-mismatch"
+        if (proc / "cmdline").read_bytes() != argv:
+            return "argv-changed"
+    # An exec can preserve both the pidfd and birth ticks across these reads.
+    try:
+        if (proc / "exe").readlink() != target or birth(proc) != stamp:
+            return "identity-changed"
+    except (FileNotFoundError, ProcessLookupError):
+        return "identity-vanished"
+    return ""
+
+
 class FirstLookupDenied(PermissionError):
     """A member could not be classified by its initial executable link."""
 
@@ -104,6 +151,7 @@ class Processes:
         pinned = set(self.handles)
         duplicates: set[str] = set()
         changed: set[str] = set()
+        failures: list[dict[str, str]] = []
         denied = False
         vanished = False
         if group:
@@ -139,22 +187,27 @@ class Processes:
                     stamp = birth(proc)
                     fd = os.pidfd_open(int(pid))
                     try:
-                        if (proc / "exe").readlink() != target or birth(proc) != stamp:
-                            raise ValueError
-                        if (
-                            (proc / "cgroup").read_text().strip() != "0::" + group
-                            or proc.stat().st_uid != 1000
-                        ):
-                            raise ValueError
-                        if ("INVOCATION_ID=" + generation).encode() not in (
-                            proc / "environ"
-                        ).read_bytes().split(b"\0"):
-                            raise ValueError
-                        if name == "vrcmd" and (proc / "cmdline").read_bytes().split(
-                            b"\0"
-                        )[1:] != [b"--background", b"--waitforquit", b""]:
-                            raise ValueError
                         identity = (int(pid), stamp)
+                        condition = candidate_condition(
+                            proc, target, stamp, group, generation
+                        )
+                        if condition:
+                            pin = "untracked"
+                            if name in pinned:
+                                pin = (
+                                    "same"
+                                    if self.handles[name][0] == identity
+                                    else "different"
+                                )
+                            failures.append(
+                                {
+                                    "role": name,
+                                    "condition": condition,
+                                    "candidate": original_state(fd),
+                                    "pin": pin,
+                                }
+                            )
+                            continue
                         # Classify the whole enumeration. Seeing a different
                         # candidate first must not mask a later duplicate.
                         if name in live:
@@ -171,6 +224,13 @@ class Processes:
                 except (FileNotFoundError, ProcessLookupError):
                     vanished |= recognized
                     continue
+                except PermissionError as error:
+                    if failures:
+                        raise CandidateFailure(failures) from error
+                    raise
+            if failures:
+                failures.sort(key=lambda item: tuple(item.values()))
+                raise CandidateFailure(failures)
             if denied and vanished and not self.handles:
                 raise ValueError
         if duplicates or changed:
@@ -426,6 +486,9 @@ def main() -> None:
         run()
     except RoleConflict as error:
         emit(unknown="RoleConflict", conflicts=error.conflicts)
+        sys.exit(1)
+    except CandidateFailure as error:
+        emit(unknown="CandidateFailure", conditions=error.conditions)
         sys.exit(1)
     except (OSError, ValueError, AssertionError) as error:
         emit(unknown=type(error).__name__)
