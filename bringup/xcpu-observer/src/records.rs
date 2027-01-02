@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::{EXE, Frame, RtSender, Summary};
+use crate::{EXE, Frame, Refusal, RtSender, Summary};
 use std::fs::Metadata;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
@@ -52,57 +52,64 @@ pub(super) fn read(
     meta: &Metadata,
     sender: Option<&RtSender>,
     events: &mut Vec<Record>,
-) -> Option<()> {
+) -> Result<(), Refusal> {
+    use Refusal::Decode;
     while !data.is_empty() {
-        let tag = word(data, 0)?;
-        let header = word(data, 4)?;
+        let tag = word(data, 0).ok_or(Decode)?;
+        let header = word(data, 4).ok_or(Decode)?;
         let len = (header >> 16) as usize;
-        if len < 24 || !len.is_multiple_of(8) || events.len() >= 4096 {
-            return None;
+        if len < 24 || !len.is_multiple_of(8) {
+            return Err(Decode);
         }
-        let body = data.get(8..len)?;
+        if events.len() >= 4096 {
+            return Err(Refusal::Capacity);
+        }
+        let body = data.get(8..len).ok_or(Decode)?;
         data = &data[len..];
-        let pid = word(body, 0)?;
+        let pid = word(body, 0).ok_or(Decode)?;
         if tag == 9 {
-            events.push(sample(body, delivery, leaf, sender)?);
+            events.push(sample(body, delivery, leaf, sender).ok_or(Decode)?);
             continue;
         }
         // sample_id_all appends TID and TIME to sideband records.
         let (b, suffix) = body.split_at(body.len() - 16);
-        let at = wide(suffix, 8)?;
-        let mut tid = word(b, 4)?;
+        let at = wide(suffix, 8).ok_or(Decode)?;
+        let mut tid = word(b, 4).ok_or(Decode)?;
         let kind = match tag {
             3 => {
                 if header & (1 << 13) == 0 {
                     continue;
                 }
-                Kind::Exec(name(b.get(8..)?)? == b"vrcompositor")
+                Kind::Exec(name(b.get(8..).ok_or(Decode)?).ok_or(Decode)? == b"vrcompositor")
             }
             4 | 7 => {
-                tid = word(b, 8)?;
-                wide(b, 16)?;
+                tid = word(b, 8).ok_or(Decode)?;
+                wide(b, 16).ok_or(Decode)?;
                 if tag == 4 { Kind::Exit } else { Kind::Fork }
             }
             10 if header & (1 << 14) == 0 => {
-                let start = wide(b, 8)?;
-                let end = start.checked_add(wide(b, 16)?)?;
-                let exact = name(b.get(64..)?)? == EXE.as_bytes()
-                    && word(b, 32)? == libc::major(meta.dev())
-                    && word(b, 36)? == libc::minor(meta.dev())
-                    && wide(b, 40)? == meta.ino()
-                    && word(b, 56)? & libc::PROT_EXEC as u32 != 0;
+                let start = wide(b, 8).ok_or(Decode)?;
+                let end = start
+                    .checked_add(wide(b, 16).ok_or(Decode)?)
+                    .ok_or(Decode)?;
+                let exact = name(b.get(64..).ok_or(Decode)?).ok_or(Decode)? == EXE.as_bytes()
+                    && word(b, 32).ok_or(Decode)? == libc::major(meta.dev())
+                    && word(b, 36).ok_or(Decode)? == libc::minor(meta.dev())
+                    && wide(b, 40).ok_or(Decode)? == meta.ino()
+                    && word(b, 56).ok_or(Decode)? & libc::PROT_EXEC as u32 != 0;
                 Kind::Map {
                     memory: start..end,
-                    offset: wide(b, 24)?,
+                    offset: wide(b, 24).ok_or(Decode)?,
                     exact,
                 }
             }
-            // Includes LOST, LOST_SAMPLES, THROTTLE and unknown formats.
-            _ => return None,
+            2 | 13 => return Err(Refusal::Loss), // LOST, LOST_SAMPLES
+            5 | 6 => return Err(Refusal::Coverage), // THROTTLE, UNTHROTTLE
+            _ => return Err(Decode),
         };
         events.push(Record { pid, tid, at, kind });
     }
-    Some(())
+    Ok(())
 }
 
 fn sample(b: &[u8], delivery: bool, leaf: u64, sender: Option<&RtSender>) -> Option<Record> {
@@ -177,11 +184,19 @@ fn only(mut iter: impl Iterator<Item = u64>) -> Option<u64> {
 }
 
 // Join by monotonic time, never by read order across the per-CPU rings.
-pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> Option<Summary> {
+pub(super) fn resolve(
+    all: &[Record],
+    window: Range<u64>,
+    site: &Range<u64>,
+) -> Result<Summary, Refusal> {
+    use Refusal::{Lifetime, Mapping, SignalPair};
     let mut signals = all
         .iter()
         .filter(|e| matches!(e.kind, Kind::Generate { .. } | Kind::Deliver(_)));
-    let (a, b) = (signals.next()?, signals.next()?);
+    let (a, b) = (
+        signals.next().ok_or(SignalPair)?,
+        signals.next().ok_or(SignalPair)?,
+    );
     let (g, d) = if a.at < b.at { (a, b) } else { (b, a) };
     let (
         Kind::Generate {
@@ -193,19 +208,20 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
         Kind::Deliver(received),
     ) = (&g.kind, &d.kind)
     else {
-        return None;
+        return Err(SignalPair);
     };
     if signals.next().is_some() || code != received || g.pid != d.pid || g.at >= d.at {
-        return None;
+        return Err(SignalPair);
     }
     let process = || all.iter().filter(|e| e.pid == g.pid);
     let exec = only(
         process()
             .filter(|e| matches!(e.kind, Kind::Exec(_)))
             .map(|e| e.at),
-    )?;
+    )
+    .ok_or(Lifetime)?;
     if !process().any(|e| e.tid == g.pid && matches!(e.kind, Kind::Exec(true))) {
-        return None;
+        return Err(Lifetime);
     }
     let mut leader_exit = None;
     for tid in [g.pid, g.tid, d.tid] {
@@ -214,12 +230,14 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
             thread()
                 .filter(|e| matches!(e.kind, Kind::Fork))
                 .map(|e| e.at),
-        )?;
+        )
+        .ok_or(Lifetime)?;
         let exit = only(
             thread()
                 .filter(|e| matches!(e.kind, Kind::Exit))
                 .map(|e| e.at),
-        )?;
+        )
+        .ok_or(Lifetime)?;
         if tid == g.pid {
             leader_exit = Some(exit);
         }
@@ -237,16 +255,16 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
             || (tid == g.pid && born >= exec)
             || (tid != g.pid && born <= exec)
         {
-            return None;
+            return Err(Lifetime);
         }
     }
     let mut maps = process().filter(|e| matches!(e.kind, Kind::Map { exact: true, .. }));
-    let mapping = maps.next()?;
+    let mapping = maps.next().ok_or(Mapping)?;
     if maps.next().is_some() || mapping.at <= exec || mapping.at >= g.at {
-        return None;
+        return Err(Mapping);
     }
     let Kind::Map { memory, offset, .. } = &mapping.kind else {
-        return None;
+        return Err(Mapping);
     };
     for record in process() {
         if let Kind::Map {
@@ -259,7 +277,7 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
             && other.start < memory.end
             && memory.start < other.end
         {
-            return None;
+            return Err(Mapping);
         }
     }
     let mut frame = Frame::Unknown;
@@ -269,16 +287,20 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
             break;
         }
         // AArch64 caller entries are return PCs; match the BL instruction.
-        let address = if index == 0 { *pc } else { pc.checked_sub(4)? };
+        let address = if index == 0 {
+            *pc
+        } else {
+            pc.checked_sub(4).ok_or(Mapping)?
+        };
         if address % 4 == 0
             && memory.contains(&address)
-            && site.contains(&offset.checked_add(address - memory.start)?)
+            && site.contains(&offset.checked_add(address - memory.start).ok_or(Mapping)?)
         {
             frame = if index == 0 { Frame::Pc } else { Frame::Caller };
             break;
         }
     }
-    Some(Summary {
+    Ok(Summary {
         pid: g.pid,
         timing: crate::Timing {
             cpu_soft: *cpu,
@@ -286,7 +308,7 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
             exec,
             generated: g.at,
             delivered: d.at,
-            leader_exit: leader_exit?,
+            leader_exit: leader_exit.ok_or(Lifetime)?,
             closed: window.end,
         },
         restart: false,

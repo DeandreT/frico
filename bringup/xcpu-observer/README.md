@@ -217,6 +217,40 @@ removal. A synthetic stop can leave time for the closing query; the real
 selector offers no such guarantee. Keep the packaged service, scheduling,
 limits, watchdogs and application unchanged in the measured control.
 
+### Local refusal diagnostics
+
+For a private engineering caller, enable the `diagnostics` Cargo feature
+and call `Series::diagnose_until_exit` **instead of**
+`observe_until_exit`. Both use the same checks. On `Ok`, apply the same
+`timing_for` identity check. On `Err`, keep just the first `Refusal`
+category locally and treat the observation as unavailable. Do not try
+another capture to recover a reason. The ordinary API and `xcpu1` format
+carry no refusal detail.
+
+* `Setup`: unsupported caller or exhausted series, initial leaf, file,
+  CPU set, tracepoint, ring setup, enable or initial clock failure.
+* `ManagerOpen` or `ManagerClose`: missing manager response, repeated
+  invocation at entry or mismatched closing identity. After a successful
+  opening query, the closing query runs only if capture and resolution
+  succeed.
+* `Coverage`: changed or unverifiable leaf, CPU set or capture interval,
+  disable failure or throttle record. `RingRead` means the final counter
+  read failed or was short. `Capacity` means the ring reserve or decoded
+  record bound was reached. `Loss` requires a reported loss count or record.
+* `Decode`: malformed, unsupported or rejected record or sample.
+  `SignalPair`: missing, extra or incompatible generation and delivery.
+  `Lifetime`: missing, ambiguous or out-of-window process or thread evidence.
+  `Mapping`: missing, ambiguous or unusable executable mapping or address.
+
+These describe where the reader stopped. They cannot establish whether
+a signal occurred. A later failed `timing_for` join remains separate.
+
+For interpreting live limits, [Linux 6.12.117 `check_thread_timers`](https://github.com/gregkh/linux/blob/v6.12.117/kernel/time/posix-cpu-timers.c#L925-L961)
+checks RT hard expiry first. On soft expiry it sends SIGXCPU and increments
+the soft limit by one million microseconds without clamping it to hard.
+The resulting soft value can exceed hard. A matching change between
+samples cannot identify the writer, the signal recipient or delivery time.
+
 ## Scope and interpretation
 
 Use only existing access to cgroup v2, tracefs event descriptions and
@@ -258,7 +292,8 @@ an independent trusted exit match before reducing evidence to local categories.
 ## Verification
 
 Run `cargo +nightly nextest run --manifest-path bringup/xcpu-observer/Cargo.toml --locked --offline --target host-tuple`
-for generated decoder and identity tests. These tests open no perf events.
+for generated decoder and identity tests. Repeat with `--features diagnostics`
+to exercise the private entry point. These tests open no perf events.
 
 For live qualification use a disposable disconnected ARM64 systemd guest
 with synthetic inputs only. Provide a synthetic user manager at the expected

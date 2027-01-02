@@ -10,6 +10,29 @@ mod leaf;
 mod perf;
 mod records;
 
+mod diagnostic {
+    /// First failed check only. No event data, IDs or operating system errors.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Refusal {
+        Setup,
+        ManagerOpen,
+        ManagerClose,
+        Coverage,
+        RingRead,
+        Capacity,
+        Loss,
+        Decode,
+        SignalPair,
+        Lifetime,
+        Mapping,
+    }
+}
+
+#[cfg(not(feature = "diagnostics"))]
+use diagnostic::Refusal;
+#[cfg(feature = "diagnostics")]
+pub use diagnostic::Refusal;
+
 use std::fs::File;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -189,6 +212,7 @@ impl Series {
         }
         let leaf = leaf::Leaf::open()?;
         self.observe_leaf(leaf, site, duration, manager, || false)
+            .ok()
     }
 
     /// Managed stop only. Arm independently at leaf discovery. Close promptly
@@ -200,11 +224,32 @@ impl Series {
         manager: impl FnMut() -> Option<Invocation>,
         exited: impl FnMut() -> bool,
     ) -> Option<Summary> {
+        self.managed(site, manager, exited).ok()
+    }
+
+    /// Private engineering alternative to `observe_until_exit`. Use once,
+    /// in place of that call, never as a retry on the same observation.
+    #[cfg(feature = "diagnostics")]
+    pub fn diagnose_until_exit(
+        &mut self,
+        site: &Site,
+        manager: impl FnMut() -> Option<Invocation>,
+        exited: impl FnMut() -> bool,
+    ) -> Result<Summary, Refusal> {
+        self.managed(site, manager, exited)
+    }
+
+    fn managed(
+        &mut self,
+        site: &Site,
+        manager: impl FnMut() -> Option<Invocation>,
+        exited: impl FnMut() -> bool,
+    ) -> Result<Summary, Refusal> {
         if self.done || !cfg!(target_arch = "aarch64") {
-            return None;
+            return Err(Refusal::Setup);
         }
         self.observe_leaf(
-            leaf::Leaf::open()?,
+            leaf::Leaf::open().ok_or(Refusal::Setup)?,
             site,
             Duration::from_secs(60),
             manager,
@@ -217,16 +262,29 @@ impl Series {
         leaf: leaf::Leaf,
         site: &Site,
         duration: Duration,
-        mut manager: impl FnMut() -> Option<Invocation>,
+        manager: impl FnMut() -> Option<Invocation>,
         exited: impl FnMut() -> bool,
-    ) -> Option<Summary> {
-        let before = manager()?;
+    ) -> Result<Summary, Refusal> {
+        self.bracket(
+            manager,
+            || capture(&leaf, site, duration, exited),
+            || leaf.current(),
+        )
+    }
+
+    fn bracket(
+        &mut self,
+        mut manager: impl FnMut() -> Option<Invocation>,
+        record: impl FnOnce() -> Result<Summary, Refusal>,
+        current: impl FnOnce() -> bool,
+    ) -> Result<Summary, Refusal> {
+        let before = manager().ok_or(Refusal::ManagerOpen)?;
         if self.first.as_ref() == Some(&before) {
-            return None;
+            return Err(Refusal::ManagerOpen);
         }
-        let summary = capture(&leaf, site, duration, exited)?;
-        let after = manager()?;
-        self.accept(before, after, leaf.current(), summary)
+        let summary = record()?;
+        let after = manager().ok_or(Refusal::ManagerClose)?;
+        self.accept(before, after, current(), summary)
     }
 
     fn accept(
@@ -235,14 +293,17 @@ impl Series {
         after: Invocation,
         same_leaf: bool,
         mut summary: Summary,
-    ) -> Option<Summary> {
-        if self.done || self.first.as_ref() == Some(&before) || after != before || !same_leaf {
-            return None;
+    ) -> Result<Summary, Refusal> {
+        if self.done || self.first.as_ref() == Some(&before) || after != before {
+            return Err(Refusal::ManagerClose);
+        }
+        if !same_leaf {
+            return Err(Refusal::Coverage);
         }
         summary.restart = self.first.is_some();
         self.done = summary.restart;
         self.first = Some(before);
-        Some(summary)
+        Ok(summary)
     }
 }
 
@@ -283,7 +344,8 @@ impl Startup {
                 self.previous = Some(leaf.id);
                 return self
                     .series
-                    .observe_leaf(leaf, site, window, manager, || false);
+                    .observe_leaf(leaf, site, window, manager, || false)
+                    .ok();
             }
             std::thread::sleep(Duration::from_millis(3));
         }
@@ -296,39 +358,43 @@ fn capture(
     site: &Site,
     duration: Duration,
     mut exited: impl FnMut() -> bool,
-) -> Option<Summary> {
-    let meta = site.file.metadata().ok()?;
-    let cpus = leaf::cpus()?;
-    let ids = [perf::event(false)?, perf::event(true)?];
+) -> Result<Summary, Refusal> {
+    use Refusal::{Coverage, Setup};
+    let meta = site.file.metadata().map_err(|_| Setup)?;
+    let cpus = leaf::cpus().ok_or(Setup)?;
+    let ids = [
+        perf::event(false).ok_or(Setup)?,
+        perf::event(true).ok_or(Setup)?,
+    ];
     let mut rings = Vec::new();
     for cpu in &cpus {
         for (index, id) in ids.iter().enumerate() {
             if !leaf.current() {
-                return None;
+                return Err(Coverage);
             }
-            rings.push(perf::Ring::new(leaf, *cpu, *id, index == 1)?);
+            rings.push(perf::Ring::new(leaf, *cpu, *id, index == 1).ok_or(Setup)?);
         }
     }
     for ring in &rings {
-        ring.enable()?;
+        ring.enable().ok_or(Setup)?;
     }
-    let start = perf::clock()?;
+    let start = perf::clock().ok_or(Setup)?;
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline && !exited() {
-        if !leaf.current() || leaf::cpus()? != cpus {
-            return None;
+        if !leaf.current() || leaf::cpus().ok_or(Coverage)? != cpus {
+            return Err(Coverage);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let end = perf::clock()?;
+    let end = perf::clock().ok_or(Coverage)?;
     for ring in &rings {
-        ring.disable()?;
+        ring.disable().ok_or(Coverage)?;
     }
-    if u128::from(end.checked_sub(start)?) > duration.as_nanos() + 250_000_000
+    if u128::from(end.checked_sub(start).ok_or(Coverage)?) > duration.as_nanos() + 250_000_000
         || !leaf.current()
-        || leaf::cpus()? != cpus
+        || leaf::cpus().ok_or(Coverage)? != cpus
     {
-        return None;
+        return Err(Coverage);
     }
     let mut events = Vec::new();
     for ring in rings {
@@ -342,6 +408,50 @@ fn capture(
         )?;
     }
     records::resolve(&events, start..end, &site.range)
+}
+
+#[test]
+#[cfg(feature = "diagnostics")]
+fn exhausted_series_has_the_same_public_verdict() {
+    let site = Site::new(File::open("Cargo.toml").unwrap(), 0..4).unwrap();
+    let mut series = Series {
+        done: true,
+        first: None,
+    };
+    let ordinary = series.observe_until_exit(&site, || unreachable!(), || unreachable!());
+    let diagnostic = series.diagnose_until_exit(&site, || unreachable!(), || unreachable!());
+    assert_eq!(diagnostic.as_ref().err(), Some(&Refusal::Setup));
+    assert_eq!(Summary::local(ordinary), Summary::local(diagnostic.ok()));
+}
+
+#[test]
+fn failed_capture_preserves_first_reason_without_closing_query() {
+    let mut series = Series::default();
+    assert_eq!(
+        series
+            .bracket(|| None, || unreachable!(), || unreachable!())
+            .err(),
+        Some(Refusal::ManagerOpen)
+    );
+    for reason in [
+        Refusal::Setup,
+        Refusal::Loss,
+        Refusal::Decode,
+        Refusal::Lifetime,
+    ] {
+        let mut queries = 0;
+        let result = series.bracket(
+            || {
+                queries += 1;
+                Invocation::new(UNIT, [1; 16])
+            },
+            || Err(reason),
+            || unreachable!(),
+        );
+        assert_eq!(result.err(), Some(reason));
+        assert_eq!(queries, 1);
+        assert!(series.first.is_none());
+    }
 }
 
 #[test]
@@ -365,10 +475,32 @@ fn require_matching_manager_and_leaf_for_each_distinct_result() {
         rt: false,
         frame: Frame::Unknown,
     };
-    assert!(series.accept(id(1), id(2), true, sample()).is_none());
-    assert!(series.accept(id(1), id(1), false, sample()).is_none());
-    assert!(!series.accept(id(1), id(1), true, sample()).unwrap().restart);
-    assert!(series.accept(id(1), id(1), true, sample()).is_none());
+    assert_eq!(
+        series.accept(id(1), id(2), true, sample()).err(),
+        Some(Refusal::ManagerClose)
+    );
+    assert_eq!(
+        series.accept(id(1), id(1), false, sample()).err(),
+        Some(Refusal::Coverage)
+    );
+    let mut missing = [Some(id(1)), None].into_iter();
+    assert_eq!(
+        series
+            .bracket(
+                || missing.next().unwrap(),
+                || Ok(sample()),
+                || unreachable!()
+            )
+            .err(),
+        Some(Refusal::ManagerClose)
+    );
+    assert!(
+        !series
+            .bracket(|| Some(id(1)), || Ok(sample()), || true)
+            .unwrap()
+            .restart
+    );
+    assert!(series.accept(id(1), id(1), true, sample()).is_err());
     assert!(series.accept(id(2), id(2), true, sample()).unwrap().restart);
-    assert!(series.accept(id(3), id(3), true, sample()).is_none());
+    assert!(series.accept(id(3), id(3), true, sample()).is_err());
 }

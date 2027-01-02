@@ -67,7 +67,7 @@ fn local_only() {
     let mut events = fixture();
     let summary = resolve(&events, 0..9, &(120..124));
     assert_eq!(
-        Summary::local(summary),
+        Summary::local(summary.ok()),
         "xcpu1 invocation=first threads=different signal=kernel site=caller rt=unknown exit=unknown"
     );
     events[6].kind = Kind::Generate {
@@ -99,7 +99,7 @@ fn terminal_zero_stops_site_search_and_preserves_signal_evidence() {
             frames,
         };
         assert_eq!(
-            Summary::local(resolve(&events, 0..9, &(120..124))),
+            Summary::local(resolve(&events, 0..9, &(120..124)).ok()),
             "xcpu1 invocation=first threads=different signal=kernel site=unknown rt=soft exit=unknown"
         );
     }
@@ -119,25 +119,40 @@ fn group_sender_can_exit_after_generation_before_delivery() {
     events[4].at = 7;
     events[7].at = 6;
     assert_eq!(
-        Summary::local(resolve(&events, 0..9, &(120..124))),
+        Summary::local(resolve(&events, 0..9, &(120..124)).ok()),
         "xcpu1 invocation=first threads=different signal=user site=caller rt=unknown exit=unknown"
     );
     for (index, time) in [(7, 5), (7, 4), (5, 6), (5, 7)] {
         let old = events[index].at;
         events[index].at = time;
-        assert!(resolve(&events, 0..9, &(120..124)).is_none());
+        assert_eq!(
+            resolve(&events, 0..9, &(120..124)).err(),
+            Some(Refusal::Lifetime)
+        );
         events[index].at = old;
     }
     events[4].tid = 2;
-    assert!(resolve(&events, 0..9, &(120..124)).is_none());
+    assert_eq!(
+        resolve(&events, 0..9, &(120..124)).err(),
+        Some(Refusal::Lifetime)
+    );
 }
 
 #[test]
 fn ambiguous_lifetimes_and_mappings() {
     for i in 0..8 {
         let mut events = fixture();
-        events.remove(i);
-        assert!(resolve(&events, 0..9, &(120..124)).is_none());
+        let missing = events.remove(i);
+        let expected = match missing.kind {
+            Kind::Map { .. } => Refusal::Mapping,
+            Kind::Generate { .. } | Kind::Deliver(_) => Refusal::SignalPair,
+            _ => Refusal::Lifetime,
+        };
+        let refused = resolve(&events, 0..9, &(120..124));
+        assert_eq!(refused.as_ref().err(), Some(&expected));
+        assert_eq!(Summary::local(refused.ok()), "xcpu1 unavailable");
+        events.insert(i, missing);
+        assert!(resolve(&events, 0..9, &(120..124)).is_ok());
     }
     for kind in [
         Kind::Exec(true),
@@ -156,12 +171,18 @@ fn ambiguous_lifetimes_and_mappings() {
             at: 4,
             kind,
         });
-        assert!(resolve(&events, 0..9, &(120..124)).is_none());
+        assert!(resolve(&events, 0..9, &(120..124)).is_err());
     }
     let mut events = fixture();
-    assert!(resolve(&events, 2..9, &(120..124)).is_none());
+    assert_eq!(
+        resolve(&events, 2..9, &(120..124)).err(),
+        Some(Refusal::Lifetime)
+    );
     events[4].at = 5;
-    assert!(resolve(&events, 0..9, &(120..124)).is_none());
+    assert_eq!(
+        resolve(&events, 0..9, &(120..124)).err(),
+        Some(Refusal::SignalPair)
+    );
 }
 
 #[test]
@@ -171,10 +192,36 @@ fn reject_loss_truncation_and_throttling() {
         let mut b = [0u8; 40];
         b[..4].copy_from_slice(&tag.to_le_bytes());
         b[6] = 40;
-        for n in 1..=40 {
-            assert!(read(&b[..n], false, 1, &meta, None, &mut Vec::new()).is_none());
+        for n in 1..40 {
+            assert_eq!(
+                read(&b[..n], false, 1, &meta, None, &mut Vec::new()),
+                Err(Refusal::Decode)
+            );
         }
+        let expected = match tag {
+            2 | 13 => Refusal::Loss,
+            5 | 6 => Refusal::Coverage,
+            _ => Refusal::Decode,
+        };
+        assert_eq!(
+            read(&b, false, 1, &meta, None, &mut Vec::new()),
+            Err(expected)
+        );
     }
+}
+
+#[test]
+fn record_capacity_is_distinct_from_reported_loss() {
+    let meta = std::fs::metadata("Cargo.toml").unwrap();
+    let mut fork = [0u8; 48];
+    fork[0] = 7;
+    fork[6] = 48;
+    let mut events = Vec::new();
+    read(&fork.repeat(4096), false, 1, &meta, None, &mut events).unwrap();
+    assert_eq!(
+        read(&fork, false, 1, &meta, None, &mut events),
+        Err(Refusal::Capacity)
+    );
 }
 
 #[test]
