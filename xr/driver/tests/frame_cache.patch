@@ -1,0 +1,60 @@
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.h
+@@ -66,2 +66,5 @@
+    void *jit_obj_cache;
++   bool frame_carried;
++   unsigned frame_delivered;
++   bool frame_compiled;
+ };
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -309,2 +309,3 @@
+       has_object = true;
++      cache_out->frame_compiled = true;
+       cache_out->data_size = Obj.getBufferSize();
+@@ -316,3 +317,6 @@
+       if (cache_out->data_size) {
+-         return llvm::MemoryBuffer::getMemBuffer(llvm::StringRef((const char *)cache_out->data, cache_out->data_size), "", false);
++         auto object = llvm::MemoryBuffer::getMemBuffer(llvm::StringRef((const char *)cache_out->data, cache_out->data_size), "", false);
++         if (object)
++            cache_out->frame_delivered = cache_out->frame_carried ? 2 : 1;
++         return object;
+       }
+--- a/src/gallium/drivers/llvmpipe/lp_screen.c
++++ b/src/gallium/drivers/llvmpipe/lp_screen.c
+@@ -42,2 +42,4 @@
+ #include "util/disk_cache.h"
++#include "util/disk_cache_os.h"
++#include <sys/stat.h>
+ #include "util/hex.h"
+@@ -960,2 +962,14 @@
+    cache->data = buffer;
++   /* Only restored multi-file entries have a second, private seed link. */
++   const char prefix[] = "/run/frame-cache/mesa_shader_cache/";
++   char *live = disk_cache_get_cache_filename(screen->disk_shader_cache, blake3);
++   char seed[128];
++   struct stat a, b;
++   if (live && !strncmp(live, prefix, sizeof(prefix) - 1)) {
++      snprintf(seed, sizeof(seed), "/run/frame-seed/mesa_shader_cache/%s", live + sizeof(prefix) - 1);
++      cache->frame_carried = !lstat(live, &a) && !lstat(seed, &b) &&
++                             S_ISREG(a.st_mode) && a.st_nlink == 2 &&
++                             a.st_dev == b.st_dev && a.st_ino == b.st_ino;
++   }
++   free(live);
+ }
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -4056,4 +4056,5 @@
+    }
+    frame_draw_nested(FD_LLVM_DONE);
++   frame_cache_sample(0, cached.frame_delivered, cached.frame_compiled);
+
+    if (needs_caching) {
+--- a/src/gallium/auxiliary/draw/draw_llvm.c
++++ b/src/gallium/auxiliary/draw/draw_llvm.c
+@@ -566,4 +566,5 @@
+          gallivm_jit_function(variant->gallivm, variant->function, variant->function_name);
+    frame_draw_nested(FD_LLVM_DONE);
++   frame_cache_sample(1, cached.frame_delivered, cached.frame_compiled);
+
+    if (needs_caching)

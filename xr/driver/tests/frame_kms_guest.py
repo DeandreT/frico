@@ -85,6 +85,7 @@ def initramfs(
     actions: bool = False,
     pico: bool = False,
     haptics: bool = False,
+    cache_arm: str | None = None,
 ) -> Path:
     if haptics and not pico:
         raise ValueError("Inert haptics require the synthetic PICO guest")
@@ -92,7 +93,9 @@ def initramfs(
     tree.mkdir()
     for path in ("dev", "proc", "sys", "base", "guest", "modules", "bin"):
         (tree / path).mkdir()
-    modules(inputs / "kernel", tree / "modules", steamrt, pico)
+    modules(inputs / "kernel", tree / "modules", steamrt or bool(cache_arm), pico)
+    if cache_arm:
+        (tree / "cache-arm").write_text(cache_arm)
     (tree / "epoch").write_text(str(int(time.time())))
     (tree / "frico-virt-initrd").touch()
     selection = direct in ("pico-selection", "pico-trace")
@@ -272,6 +275,7 @@ def boot(
     actions: bool = False,
     pico: bool = False,
     haptics: bool = False,
+    cache_arm: str | None = None,
 ) -> None:
     disk = inputs / "rootfs-A"
     if not disk.is_file() or "," in str(inputs):
@@ -293,7 +297,20 @@ def boot(
         raise ValueError("First-image trace requires late observation")
     if late and not prestop:
         raise ValueError("Late observation requires pre-stop mode")
-    archive = initramfs(inputs, temp, server, direct, steamrt, actions, pico, haptics)
+    if cache_arm and (
+        cache_arm not in ("cold", "warm")
+        or not first
+        or single
+        or requirements
+        or server
+        or steamrt
+        or pico
+        or "," in str(temp)
+    ):
+        raise ValueError("Cache comparison requires the two-worker first-image fixture")
+    archive = initramfs(
+        inputs, temp, server, direct, steamrt, actions, pico, haptics, cache_arm
+    )
     cmd = [
         "qemu-system-aarch64",
         "-machine",
@@ -353,6 +370,16 @@ def boot(
                 "virtio-blk-pci,drive=home",
             ]
         )
+    if cache_arm:
+        image = temp.parent / "cache.ext4"
+        cmd.extend(
+            [
+                "-drive",
+                f"file={image},if=none,format=raw,id=cache",
+                "-device",
+                "virtio-blk-pci,drive=cache",
+            ]
+        )
     colors = [] if server else ["red", "blue"]
     if direct in ("pico-selection", "pico-trace"):
         colors = []
@@ -382,6 +409,8 @@ def boot(
             if child.poll() is None:
                 child.terminate()
     lines = log.read_bytes().splitlines()
+    if cache_arm and not incomplete:
+        (temp / "transport-complete").touch()
     if direct in ("pico-selection", "pico-trace"):
         if direct == "pico-trace":
             import runpy

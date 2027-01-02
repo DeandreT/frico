@@ -52,7 +52,7 @@ def decode(lines: list[bytes], *, first: bool = False) -> list[Event]:
             or not start <= e.ns <= end
             or not (
                 1 <= e.kind <= 9
-                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 57))
+                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 58))
             )
         ):
             raise ValueError("Uncommitted, misordered or unattributed event")
@@ -374,7 +374,7 @@ def report(lines: list[bytes], *, first: bool = False) -> None:
         "queue-return position={x} result={result}",
     )
     for e in events:
-        if e.kind in (56, 57):
+        if e.kind in (56, 57, 58):
             continue  # Rolling words carry reservation times, not marker times.
         if e.kind > 9:
             print(
