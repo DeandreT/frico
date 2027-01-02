@@ -9,7 +9,10 @@ import tempfile
 import unittest
 
 from frame_draw import describe
-from frame_trace import decode, report_late
+from frame_kms_guest import codegen_mode
+from frame_selection import cold_codegen
+from frame_trace import codegen_verified, decode, report_late
+from test_frame_cache import DRAW, rows
 from test_frame_first import prefix
 from test_frame_scene import trace
 
@@ -41,6 +44,66 @@ def timing(lines: list[bytes]) -> str:
 
 
 class DrawTests(unittest.TestCase):
+    def test_engine_after_wrap(self) -> None:
+        # Reuse physical slot order; replace the object journal with the
+        # one engine observation that would precede LLVM_DONE.
+        lines = rows("cold", [(7, 1, 3)], DRAW * 3)
+        pos = next(
+            i
+            for i, s in enumerate(lines)
+            if s.startswith(b"TRACE-SLOT ") and s.split()[2] == b"58"
+        )
+        lines[pos] = b" ".join([*lines[pos].split()[:2], b"59 7210 42 1 6 1 83 192"])
+        with redirect_stdout(StringIO()):
+            self.assertTrue(codegen_verified(lines, "nopt"))
+
+    def test_cold_launch(self) -> None:
+        for mode in ("default", "nopt"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                marker = root / "frame-codegen"
+                self.assertIsNone(codegen_mode(root, False))
+                marker.write_text(mode + "\n")
+                self.assertEqual(codegen_mode(root, True), mode)
+                with self.assertRaises(ValueError):
+                    codegen_mode(root, False)
+                env = {"LP_NUM_THREADS": "2"}
+                cold_codegen(env, marker, root)
+                self.assertEqual(
+                    env.get("GALLIVM_PERF"), None if mode == "default" else mode
+                )
+                self.assertEqual(env["LP_NUM_THREADS"], "2")
+                self.assertFalse(list(Path(env["MESA_SHADER_CACHE_DIR"]).iterdir()))
+                with self.assertRaises(FileExistsError):
+                    cold_codegen({}, marker, root)
+                with self.assertRaises(ValueError):
+                    cold_codegen({"GALLIVM_PERF": "nopt"}, marker, root)
+                marker.write_text("other\n")
+                with self.assertRaises(ValueError):
+                    codegen_mode(root, True)
+
+    def test_engine_argument(self) -> None:
+        for stage in (12, 13, 14):
+            base = samples(3, 4, 5, 6, stage, 15, 16)
+            with redirect_stdout(StringIO()):
+                self.assertFalse(codegen_verified(base, "default"))
+                for level, mode in ((0, "nopt"), (2, "default")):
+                    lines = base.copy()
+                    end = lines.index(b"TRACE-END 27")
+                    lines[3] = lines[3].replace(b"SLOTS 27", b"SLOTS 28")
+                    lines[end : end + 1] = [
+                        f"TRACE-SLOT 28 59 7200 42 1 6 1 83 {stage * 16 + level}".encode(),
+                        b"TRACE-END 28",
+                    ]
+                    self.assertTrue(codegen_verified(lines, mode))
+                    self.assertFalse(
+                        codegen_verified(lines, "default" if not level else "nopt")
+                    )
+                    with self.assertRaises(ValueError):
+                        report_late(lines, first=True)
+                    lines[end] = lines[end].replace(b" 83 ", b" 84 ")
+                    self.assertFalse(codegen_verified(lines, mode))
+
     def test_wrapped_native_words(self) -> None:
         here = Path(__file__).parent
         with tempfile.TemporaryDirectory() as tmp:

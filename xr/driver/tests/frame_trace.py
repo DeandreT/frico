@@ -52,7 +52,7 @@ def decode(lines: list[bytes], *, first: bool = False) -> list[Event]:
             or not start <= e.ns <= end
             or not (
                 1 <= e.kind <= 9
-                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 58))
+                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 59))
             )
         ):
             raise ValueError("Uncommitted, misordered or unattributed event")
@@ -79,6 +79,48 @@ def decode(lines: list[bytes], *, first: bool = False) -> list[Event]:
             if e.kind == 8:
                 pending[key] = 9
     return records
+
+
+def codegen_verified(lines: list[bytes], mode: str) -> bool:
+    """Report the engine argument independently of the first-image verdict."""
+    try:
+        events = decode(lines, first=True)
+        cursor, header, sample = (e for e in events if e.kind in (51, 56, 59))
+        job = (header.call, header.x, header.y)
+        (execute,) = (e for e in events if e.kind == 44 and (e.call, e.x, e.y) == job)
+        stage, level = divmod(sample.result, 16)
+        name = {12: "fragment", 13: "setup", 14: "vertex"}[stage]
+        words = [e for e in events if e.kind == 57 and e.slot < sample.slot]
+        if (
+            (cursor.kind, header.kind, sample.kind) != (51, 56, 59)
+            or execute.result != 1
+            or execute.slot >= cursor.slot
+            or any(
+                (e.chain, e.call, e.x, e.y) != (1, *job)
+                for e in (execute, cursor, header, sample, *words)
+            )
+            or not execute.ns <= cursor.ns <= header.ns <= sample.ns
+            or not 7 <= len(words) <= min(header.result, 32)
+            or header.result > 16383
+            or any(
+                e.slot < header.slot or not header.ns <= e.ns <= sample.ns
+                for e in words
+            )
+            or (
+                len(words) < 32
+                and any(
+                    (e.result >> 29) & 31 != phase
+                    for e, phase in zip(words[-3:], (stage, 15, 16), strict=True)
+                    if e.result >> 49 <= 32
+                )
+            )
+        ):
+            raise ValueError("Unattributed engine")
+    except (ValueError, KeyError):
+        print("MCJIT", mode, "unknown")
+        return False
+    print("MCJIT", mode, name, "level", level, "queue", sample.x, "serial", sample.y)
+    return (mode, level) in (("default", 2), ("nopt", 0))
 
 
 def report_late(lines: list[bytes], *, first: bool = False) -> None:

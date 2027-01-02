@@ -1,0 +1,12 @@
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init.c
+@@ -32,3 +32,4 @@
+ #include "lp_bld.h"
++#include "frame_draw.h"
+ #include "lp_bld_debug.h"
+ #include "lp_bld_misc.h"
+@@ -174,2 +175,4 @@
+       }
++      if (!gallivm->cache || !gallivm->cache->data_size)
++         frame_codegen((unsigned) optlevel);
+    }

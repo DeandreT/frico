@@ -13,7 +13,7 @@ platforms=x11
 case ${5:-} in
     '') ;;
     --multi-client) platforms=x11,wayland ;;
-    --trace-display|--trace-first|--trace-sync|--trace-scene|--trace-draw|--trace-cache) ;;
+    --trace-display|--trace-first|--trace-sync|--trace-scene|--trace-draw|--trace-cache|--trace-codegen) ;;
     *) exit 2 ;;
 esac
 [[ $jobs =~ ^[1-9][0-9]*$ && $sys != / && $i != / ]]
@@ -40,13 +40,17 @@ elif [[ ${5:-} == --trace-* ]]; then
         if [[ $5 != --trace-first ]]; then
             patch -p1 --fuzz=0 <"$here/frame_sync.patch"
             cp "$here"/frame_sync{,_impl}.h src/
-            if [[ $5 == --trace-scene || $5 == --trace-draw || $5 == --trace-cache ]]; then
+            if [[ $5 != --trace-sync ]]; then
                 patch -p1 --fuzz=0 <"$here/frame_scene.patch"
                 cp "$here"/frame_scene{,_impl}.h src/
-                if [[ $5 == --trace-draw || $5 == --trace-cache ]]; then
+                if [[ $5 != --trace-scene ]]; then
                     patch -p1 --fuzz=0 <"$here/frame_draw.patch"
                     cp "$here"/frame_draw{,_impl}.h src/
-                    if [[ $5 == --trace-cache ]]; then
+                    if [[ $5 == --trace-codegen ]]; then
+                        patch -p1 --fuzz=0 <"$here/frame_codegen.patch"
+                        echo 'void frame_codegen(unsigned level);' >>src/frame_draw.h
+                        cat "$here/frame_codegen_impl.h" >>src/frame_draw_impl.h
+                    elif [[ $5 == --trace-cache ]]; then
                         patch -p1 --fuzz=0 <"$here/frame_cache.patch"
                         cp "$here/frame_cache_impl.h" src/
                         cp "$here/frame_cache_origin.h" src/util/
