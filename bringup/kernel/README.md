@@ -210,12 +210,19 @@ python3 -B bringup/kernel/compat_input_candidate.py audit \
   --bundle "$CANDIDATE_WORK/bundle"
 FRICO_COMPAT_INPUT_TEST_BUNDLE="$CANDIDATE_WORK/bundle" python3 -B -m unittest \
   discover -s bringup/kernel -p test_compat_input_candidate.py -v
+python3 -B bringup/kernel/compat_input_eval.py \
+  --bundle "$CANDIDATE_WORK/bundle" --scratch "$CANDIDATE_WORK"
 ```
 
 The six-file bundle (`Image`, `Image.gz`, `sm8250-pico4-phoenix.dtb`, `config`,
 `version`, and `artifacts.json`) verifies `CONFIG_64BIT=y`, `CONFIG_COMPAT`
 explicitly disabled, embedded `IKCONFIG` equality, exact DTB parity with the
 upstream `phoenix/7.2-15` pin, full-board `audit_board` alignment, and pinned
-patch digests. See [compat-input-check/](compat-input-check/README.md) for the
-standalone cross-target struct layout and patched-logic host check. Offline
-host checks and guest evaluation do not establish physical hardware behavior.
+patch digests. `compat_input_eval.py` boots only the audited candidate `Image`
+in headless, network-free ARM64 QEMU `virt` against the `vm/compat-input-init`
+ABI diagnostic and `compat-input-check/guest_lifecycle_probe.c` (`fork()` /
+`clone()` inheritance, failed/successful `execve()` reset, `EVIOCGBIT` sizing,
+and `input_bits_to_string()` sysfs invariance). See
+[compat-input-check/](compat-input-check/README.md) for the standalone
+cross-target struct layout and patched-logic host check. Offline host checks
+and guest evaluation do not establish physical hardware behavior.
