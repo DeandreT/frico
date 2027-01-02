@@ -237,7 +237,7 @@ establish the current device and installed context separately.
 
 Use the [host setup](#prepare-offline) and a fresh private `$WORK/update`.
 Keep prior media, captures and kits unchanged. In a separate `$MEDIA`
-directory assemble the [guarded repack](../full/STORAGE.md#guarded-state)
+directory assemble the [guarded repack](../full/STORAGE.md#guarded-state-opt-in)
 (`boot.img`, `initramfs.gz`, `state.spec`) and a private copy of the
 original fresh `state.ext4` for offline inspection. Use the same Frame
 `$ROOT`. The host never delivers the state image. Supply the independently
@@ -301,9 +301,15 @@ Without `--selection`, the fresh-image inspection above still applies.
   approved `--provenance-sha256`, `--root-bytes`, whole-file `--root-sha256`
   and kernel fs-verity `--root-verity`. Use `--published-plan-sha256` from
   the authenticated Frame file delivery. Use `--confirmed-publication` only
-  after separately confirming file and writable generation publication.
-  Rebuilding the file plan checks the record's binding. Its digest alone
-  cannot prove completion or ACK consumption.
+  after separately confirming publication of both the file and its writable
+  generation. The sender's verified receipt from the trusted maintenance
+  receiver for that exact reviewed plan establishes that both commits and
+  [cold readback](tests/FRAME-WIRE.md#receiving-into-guarded-state) succeeded.
+  Rebuilding the plan checks its binding. Neither the calculated digest,
+  a claim marker nor a visible file proves publication. If readback is
+  unconfirmed, stop and reconcile the attempt.
+  See [sender outcomes](tests/FRAME-SENDER.md#deferred-maintenance-feed)
+  for ACK and cleanup failures. File delivery does not activate the root.
   The file receiver checks the predecessor at `/state/frame.btrfs`.
   A measured selection supports paired recovery but cannot serve as the
   predecessor for another file delivery.
