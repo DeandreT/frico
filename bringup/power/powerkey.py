@@ -37,6 +37,7 @@ SETTLE_S = 1.0  # events this soon after waking belong to the wake-up press
 POLL_S = 1.0  # how soon a resume without a key event (the RTC) is noticed
 INPUTS = Path("/sys/class/input")
 SUSPEND_STATS = Path("/sys/power/suspend_stats")
+SUSPENDING = Path("/run/pico4-suspending")  # systemd-suspend.service RuntimeDirectory
 
 
 def slept() -> float:
@@ -124,6 +125,7 @@ class Waking:
         """Start from ASLEEP (seconds slept since boot) and kernel suspend COUNTS."""
         self.asleep = asleep
         self.counts = counts
+        self.awaiting_count = False
         self.quiet_until = 0.0
         self.stale_until = float("-inf")
 
@@ -134,15 +136,18 @@ class Waking:
         counts: tuple[int, int] | None = None,
     ) -> bool:
         """Return True when a suspend attempt ended since the last call."""
-        counted = (
-            counts is not None
-            and self.counts is not None
-            and (counts[0] > self.counts[0] or counts[1] > self.counts[1])
-        )
+        attempts = 0
+        if counts is not None and self.counts is not None:
+            attempts = sum(counts) - sum(self.counts)
+        self.counts = counts
         slept_enough = asleep > self.asleep + 0.5
-        if counts is not None:
-            self.counts = counts
-        if counted or slept_enough:
+        # timekeeping_resume can precede dpm_save_errno. Consume that one
+        # delayed increment without extending quiet or cancelling a fresh hold.
+        if attempts > 0 and self.awaiting_count:
+            attempts -= 1
+            self.awaiting_count = False
+        if attempts > 0 or slept_enough:
+            self.awaiting_count = counts is not None and attempts == 0
             self.asleep = asleep
             self.quiet_until = max(self.quiet_until, now + SETTLE_S)
             return True
@@ -182,8 +187,14 @@ def main(argv: Sequence[str]) -> int | None:
         ready, _, _ = select.select([fd], [], [], wait)
         data = os.read(fd, EVENT.size * 16) if ready else b""
         now = time.monotonic()
-        if waking.update(now, slept(), stats.read()):
+        # Sample the oneshot's lifetime BEFORE reading counters. Phoenix can
+        # queue both PMIC edges in resume_noirq and thaw us before either
+        # counter advances. Once the unit has stopped, publication is complete.
+        suspending = SUSPENDING.is_dir()
+        if waking.update(now, slept(), stats.read()) or suspending:
             key = Key()
+        if suspending:
+            continue
         if not ready:
             # A timed wait may have completed before we were scheduled.
             # Only commit after a nonblocking check for a pending release.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from configparser import ConfigParser
 from pathlib import Path
 import runpy
 import struct
@@ -37,6 +38,7 @@ class PowerKeyTests(unittest.TestCase):
         timed: bool = True,
         slept_at: Callable[[float], float] | None = None,
         counts_at: Callable[[float], tuple[int, int] | None] | None = None,
+        suspending_at: Callable[[float], bool] = lambda _: False,
         on_act: Callable[[str, dict[str, object]], None] | None = None,
     ) -> list[str]:
         main = runpy.run_path(str(HELPER))["main"]
@@ -46,7 +48,6 @@ class PowerKeyTests(unittest.TestCase):
             "now": 0.0,
             "data": b"",
             "asleep": 0.0,
-            "counts": None,
         }
 
         def current_now() -> float:
@@ -81,11 +82,7 @@ class PowerKeyTests(unittest.TestCase):
         def read_counts() -> tuple[int, int] | None:
             if counts_at is not None:
                 return counts_at(current_now())
-            counts = state["counts"]
-            if counts is None:
-                return None
-            assert isinstance(counts, tuple)
-            return counts
+            return None
 
         ioctl = Mock(side_effect=None if timed else OSError())
         with (
@@ -95,6 +92,7 @@ class PowerKeyTests(unittest.TestCase):
                 act=act,
                 slept=read_slept,
                 SuspendStats=lambda: _FakeStats(read_counts),
+                SUSPENDING=SimpleNamespace(is_dir=lambda: suspending_at(current_now())),
                 os=SimpleNamespace(
                     open=lambda *_: 7,
                     O_RDONLY=0,
@@ -363,6 +361,91 @@ class PowerKeyTests(unittest.TestCase):
             ["suspend", "suspend"],
         )
 
+    def test_suspend_service_marker(self) -> None:
+        unit = ConfigParser()
+        unit.read(
+            Path(__file__).parent
+            / "overlay/usr/lib/systemd/system/systemd-suspend.service.d/50-pico4-powerkey.conf"
+        )
+        self.assertEqual(
+            Path("/run") / unit["Service"]["RuntimeDirectory"],
+            runpy.run_path(str(HELPER))["SUSPENDING"],
+        )
+
+    def test_thaw_before_counter_publication(self) -> None:
+        request = (10.1, event(10_000_000, 1) + event(10_100_000, 0))
+        # pm8941_pwrkey_irq can synthesize both edges before userspace thaws.
+        irq = (11.0, event(10_999_990, 1) + event(10_999_991, 0))
+        for result in ((1, 0), (0, 1), None):
+            with self.subTest(result=result):
+                self.assertEqual(
+                    self.watch(
+                        request,
+                        irq,
+                        (11.01, b""),
+                        (12.2, event(12_100_000, 1)),
+                        (14.1, b""),
+                        (14.1, b""),
+                        suspending_at=lambda t: 10.9 <= t < 11.01,
+                        counts_at=lambda t, c=result: c if t >= 11.01 else (0, 0),
+                    ),
+                    ["suspend", "poweroff"],
+                )
+                # Timer already expired at thaw, including the zero-time poll.
+                self.assertEqual(
+                    self.watch(
+                        request,
+                        (10.4, event(10_400_000, 1)),
+                        (12.4, b""),
+                        (12.401, b""),
+                        (12.41, b""),
+                        (13.6, event(13_500_000, 1) + event(13_600_000, 0)),
+                        suspending_at=lambda t: 12.401 <= t < 12.41,
+                        counts_at=lambda t, c=result: c if t >= 12.41 else (0, 0),
+                    ),
+                    ["suspend", "suspend"],
+                )
+
+    def test_clock_before_counter_settles_once(self) -> None:
+        for duration, action in ((1_999_999, "suspend"), (2_000_000, "poweroff")):
+            with self.subTest(duration=duration):
+                self.assertEqual(
+                    self.watch(
+                        (11.0, b""),
+                        (12.0, b""),
+                        (12.1, event(12_000_000, 1)),
+                        (14.1, b""),
+                        (14.1, event(12_000_000 + duration, 0)),
+                        resume=11.0,
+                        suspending_at=lambda t: t == 11.0,
+                        counts_at=lambda t: (int(t >= 12.0), 0),
+                    ),
+                    [action],
+                )
+        # A second attempt in the same polling interval still cancels input.
+        self.assertEqual(
+            self.watch(
+                (11.0, b""),
+                (12.1, event(12_000_000, 1) + event(12_100_000, 0)),
+                resume=11.0,
+                counts_at=lambda t: (1, 1) if t >= 12 else (0, 0),
+            ),
+            [],
+        )
+
+    def test_failed_request_without_kernel_attempt(self) -> None:
+        # Failure before writing /sys/power/state leaves both counts unchanged.
+        self.assertEqual(
+            self.watch(
+                (10.1, event(10_000_000, 1) + event(10_100_000, 0)),
+                (10.2, b""),
+                (10.4, event(10_300_000, 1) + event(10_400_000, 0)),
+                suspending_at=lambda t: t == 10.2,
+                counts_at=lambda _: (0, 0),
+            ),
+            ["suspend", "suspend"],
+        )
+
     def test_suspend_stats_reader_and_clock_fallback(self) -> None:
         mod = runpy.run_path(str(HELPER))
         suspend_stats = mod["SuspendStats"]
@@ -417,6 +500,7 @@ class PowerKeyTests(unittest.TestCase):
                 patch.dict(
                     main.__globals__,
                     SUSPEND_STATS=root,
+                    SUSPENDING=root / "inactive",
                     key_device=lambda: "fixture",
                     act=lambda action, *, dry_run: actions.append(action),
                     slept=lambda: 0.0,
