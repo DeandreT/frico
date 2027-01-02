@@ -53,10 +53,16 @@ The observer sends `SWAP_DETAIL wsi unknown <stage>` in one record on
 rejection. The host keeps `detail wsi unknown` and reports the first failed
 check as `detail wsi-rejection <stage>`. Stages cover renderer events
 (`renderer`), file and offsets (`log`, `boundary`, `truncated`), Wine and
-loader evidence (`executable`, `insertion`, `instance`, `device`, `mapping`)
-and Gamescope (`layer`, `surface`, `swapchain`, `refresh`, `teardown`).
-No raw line, path or identifier accompanies the stage. Older `unknown`
-records, malformed records and duplicates supply no stage.
+loader evidence (`executable`, `insertion-syntax`, `insertion-layer`,
+`insertion-duplicate`, `insertion-boundary`, `insertion-order`, `instance`,
+`device`, `mapping`) and Gamescope (`layer`, `surface`, `swapchain`,
+`refresh`, `teardown`). On any `insertion-*` rejection the observer also
+sends a bounded `SWAP_DETAIL wsi-insert` record, reported by the host as
+`detail wsi-insert` with the context relative to callstacks and A/B
+boundaries, fixed syntax or layer category, and capped post-load counts
+(Gamescope, other layers, malformed rows, late rows, instance stacks and
+device stacks). No raw line, path or identifier accompanies the stage. Older
+`unknown` records, malformed records and duplicates supply no stage.
 
 The [loader filter](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.309/loader/log.c)
 accepts any matching category bit. `layer` therefore includes insertion
@@ -291,6 +297,11 @@ renderer markers, absence of the timeout diagnostic substring and both
 Wine zero exits. A false predicate includes missing proof. `startup420`
 classifies an admitted Steam start independently of its 760-second bound.
 `vrquery` describes querying SteamVR, independently of the unit state.
+`stop-info` independently reports the packaged Steam stop step, command
+outcome, direct helper exit classification (`zero`, `exited`, `sigterm`,
+`sigkill`, `signal`, `missed`, `pre-gone`, `alive`, `absent`), `SWAP_STOP`
+post-stop classification and failed or unreached drain predicates within the
+existing 35-second stop and 30-second drain bounds.
 Either a failed query or unverified packaged stop can still reject the
 observer after `primary passed`.
 

@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MIT
 """Generated Proton wrapper streams. No display, Steam or Vulkan."""
 
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -41,6 +44,7 @@ def stream(mapped: bool) -> bytes:
                 b"           Type: Implicit",
                 b"           Enabled By: Implicit Layer",
                 b"               Disable Env Var:  DISABLE_GAMESCOPE_WSI",
+                b"               This layer was enabled because Env Var ENABLE_GAMESCOPE_WSI was set to Value 1",
                 b"           Manifest: /generated/layer.json",
                 b"           Library:  /generated/layer.so",
                 b"     ||",
@@ -48,6 +52,13 @@ def stream(mapped: bool) -> bytes:
         )
     fields.append(b"   <Drivers>")
     stack = b"".join(HEADER + field + b"\n" for field in fields)
+    if mapped:
+        stack += (
+            b'[Vulkan Loader] INFO | LAYER:   Inserted device layer "'
+            + wsi.LAYER
+            + b'" (/generated/layer.so)\n'
+        )
+        fields = [f for f in fields if not f.strip().startswith(b"This layer ")]
     fields[0] = b"vkCreateDevice layer callstack setup to:"
     fields[-1] = b"   <Device>"
     for index, field in enumerate(fields):
@@ -108,7 +119,12 @@ class Routing(unittest.TestCase):
         good = stream(True)
         for data, reason in (
             (good.replace(LOAD, b""), "executable"),
-            (good.replace(b"INFO | LAYER:", b"INFO:"), "insertion"),
+            (
+                b"[Vulkan Loader] DRIVER:         vkCreateDevice layer callstack setup to:\n"
+                + good,
+                "executable",
+            ),
+            (good.replace(b"INFO | LAYER:", b"INFO:"), "insertion-syntax"),
             (
                 good.replace(
                     HEADER + b"   <Loader>", b"[Vulkan Loader] DRIVER:   <Loader>"
@@ -137,6 +153,147 @@ class Routing(unittest.TestCase):
         rows = pair(len(good))
         rows[0] = "1.0 wsi-boundary first unavailable"
         self.assertEqual(wsi.route(self.home, rows), ("unknown", "boundary"))
+
+    def test_insertion_localization(self) -> None:
+        good = stream(True)
+        plain = stream(False)
+        for bad_row, kind in (
+            (
+                b'Insert instance layer "VK_LAYER_FROG_gamescope_wsi_aarch64" (/lib/a.so)\n',
+                "no-loader",
+            ),
+            (b"0050:trace:loaddll: " + INSERT, "interleaved"),
+            (INSERT.replace(b"INFO | LAYER:", b"INFO:"), "bad-tag"),
+            (INSERT.replace(b" (/generated/layer.so)", b""), "bad-body"),
+            (INSERT.rstrip(b"\n") + b" trailing (PRIVATE_CANARY)\n", "bad-body"),
+        ):
+            data = good.replace(INSERT, bad_row)
+            with self.subTest(syntax=kind):
+                self.log.write_bytes(data)
+                verdict, stage, detail = wsi.diagnose(self.home, pair(len(data)))
+                self.assertEqual(
+                    (verdict, stage, detail),
+                    ("unknown", "insertion-syntax", f"pre {kind} 001011"),
+                )
+        for layer, kind in (
+            (b"VK_LAYER_FROG_gamescope_wsi_x86_64", "gamescope-arch"),
+            (b"VK_LAYER_MESA_device_select", "mesa-select"),
+            (b"VK_LAYER_MESA_overlay", "mesa-other"),
+            (b"VK_LAYER_VALVE_steam_overlay_64", "valve-overlay"),
+            (b"VK_LAYER_VALVE_steam_fossilize_64", "valve-fossilize"),
+            (b"VK_LAYER_VALVE_other", "valve-other"),
+            (b"VK_LAYER_PRIVATE_CANARY", "other-layer"),
+        ):
+            extra = (
+                b'[Vulkan Loader] INFO | LAYER:   Insert instance layer "'
+                + layer
+                + b'" (/private/PRIVATE_CANARY.so)\n'
+            )
+            data = LOAD + extra + good[len(LOAD) :]
+            with self.subTest(layer=kind):
+                self.log.write_bytes(data)
+                verdict, stage, detail = wsi.diagnose(self.home, pair(len(data)))
+                self.assertEqual(
+                    (verdict, stage, detail),
+                    ("unknown", "insertion-layer", f"pre {kind} 110011"),
+                )
+                self.assertNotIn("PRIVATE_CANARY", detail or "")
+        # Duplicate before first callstack, across a second VkInstance, and after device.
+        inst_end = good.index(b"   <Drivers>\n") + len(b"   <Drivers>\n")
+        dev_end = good.index(b"   <Device>\n") + len(b"   <Device>\n")
+        inst_block = good[len(LOAD) : inst_end]
+        for label, data, expected in (
+            (
+                "pre-dup",
+                LOAD + INSERT + INSERT + good[len(LOAD) + len(INSERT) :],
+                "pre gamescope 200011",
+            ),
+            (
+                "post-inst-dup",
+                good[:inst_end] + INSERT + good[inst_end:],
+                "post-inst gamescope 200011",
+            ),
+            (
+                "two-instances-one-device",
+                good[:inst_end] + inst_block + good[inst_end:],
+                "post-inst gamescope 200021",
+            ),
+            (
+                "post-dev-dup",
+                good[:dev_end] + INSERT + good[dev_end:],
+                "post-dev gamescope 200011",
+            ),
+            (
+                "ten-dup",
+                LOAD + INSERT * 10 + good[len(LOAD) + len(INSERT) :],
+                "pre gamescope +00011",
+            ),
+        ):
+            with self.subTest(case=label):
+                self.log.write_bytes(data)
+                self.assertEqual(
+                    wsi.diagnose(self.home, pair(len(data))),
+                    ("unknown", "insertion-duplicate", expected),
+                )
+        # Late duplicates and late first insertions across A and B boundaries.
+        data = good + INSERT
+        self.log.write_bytes(data)
+        rows_after_a = pair(len(good))
+        rows_after_a[4] = f"2.0 wsi-boundary second {len(data)}"
+        self.assertEqual(
+            wsi.diagnose(self.home, rows_after_a),
+            ("unknown", "insertion-duplicate", "after-a gamescope 100111"),
+        )
+        self.assertEqual(
+            wsi.diagnose(self.home, pair(len(good))),
+            ("unknown", "insertion-duplicate", "after-b gamescope 100111"),
+        )
+        late_first = plain + INSERT
+        self.log.write_bytes(late_first)
+        rows_plain_a = pair(len(plain))
+        rows_plain_a[4] = f"2.0 wsi-boundary second {len(late_first)}"
+        self.assertEqual(
+            wsi.diagnose(self.home, rows_plain_a),
+            ("unknown", "insertion-boundary", "after-a gamescope 000111"),
+        )
+        self.assertEqual(
+            wsi.diagnose(self.home, pair(len(plain))),
+            ("unknown", "insertion-boundary", "after-b gamescope 000111"),
+        )
+        # Out-of-order first insertion inside/after instance and device callstacks.
+        p_in_inst = plain.index(HEADER + b"   <Loader>\n")
+        p_post_inst = plain.index(b"   <Drivers>\n") + len(b"   <Drivers>\n")
+        p_in_dev = plain.index(HEADER.replace(b"LAYER:", b"DRIVER:") + b"   <Device>\n")
+        p_post_dev = len(plain)
+        for ctx, pos in (
+            ("in-inst", p_in_inst),
+            ("post-inst", p_post_inst),
+            ("in-dev", p_in_dev),
+            ("post-dev", p_post_dev),
+        ):
+            ordered = plain[:pos] + INSERT + plain[pos:]
+            with self.subTest(order=ctx):
+                self.log.write_bytes(ordered)
+                self.assertEqual(
+                    wsi.diagnose(self.home, pair(len(ordered))),
+                    ("unknown", "insertion-order", f"{ctx} gamescope 100011"),
+                )
+        # Worst-case wire lines must fit within host.Details' 80-byte serial cap.
+        for row in (
+            b"SWAP_DETAIL wsi unknown insertion-duplicate\r\n",
+            b"SWAP_DETAIL wsi-insert post-inst valve-fossilize ++++++\r\n",
+        ):
+            self.assertLessEqual(len(row), 80)
+            self.assertTrue(
+                re.fullmatch(
+                    rb"SWAP_DETAIL (?:wsi (?:"
+                    + wsi.ROUTE_PATTERN
+                    + rb")|wsi-insert (?:"
+                    + wsi.INSERT_DETAIL_PATTERN
+                    + rb"))\r\n",
+                    row,
+                )
+            )
 
     def test_callback_lifetime_and_timing_conflicts(self) -> None:
         refresh = b"[Gamescope WSI] Swapchain received new refresh cycle: 16.67ms\n"
@@ -254,6 +411,37 @@ class Routing(unittest.TestCase):
             details = host.Details()
             details.read(b"SWAP_DETAIL wsi " + token + b"\n")
             self.assertEqual(details.values[b"wsi"], b"unknown")
+        # wsi-insert must not collide with wsi and must stay bounded and paired.
+        details = host.Details()
+        details.read(b"SWAP_DETAIL wsi unknown insertion-layer\r\n")
+        details.read(b"SWAP_DETAIL wsi-insert pre mesa-select 110011\r\n")
+        with redirect_stdout(io.StringIO()) as out:
+            details.report()
+        report = out.getvalue()
+        self.assertIn("detail wsi unknown\n", report)
+        self.assertIn("detail wsi-rejection insertion-layer\n", report)
+        self.assertIn(
+            "detail wsi-insert context pre kind mesa-select gamescope 1 other 1 syntax 0 late 0 instances 1 devices 1\n",
+            report,
+        )
+        # Orphan or non-insertion wsi-insert never surfaces in host output.
+        for rows in (
+            (b"SWAP_DETAIL wsi-insert pre mesa-select 110011\n",),
+            (
+                b"SWAP_DETAIL wsi override-requested\n",
+                b"SWAP_DETAIL wsi-insert pre mesa-select 110011\n",
+            ),
+            (
+                b"SWAP_DETAIL wsi unknown swapchain\n",
+                b"SWAP_DETAIL wsi-insert pre mesa-select 110011\n",
+            ),
+        ):
+            details = host.Details()
+            for row in rows:
+                details.read(row)
+            with redirect_stdout(io.StringIO()) as out:
+                details.report()
+            self.assertNotIn("wsi-insert", out.getvalue())
 
     def test_opt_in_export(self) -> None:
         original = (sources.PROTON / "seat_swap.py").read_bytes()
