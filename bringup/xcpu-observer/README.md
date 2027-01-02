@@ -266,16 +266,16 @@ The first failed check wins:
 
 ### One verified launcher replacement
 
-With `diagnostics`, choose `Series::diagnose_replacement` **before** capture
+With `diagnostics`, choose a replacement method **before** capture
 only for a known single-threaded `vrcompositor-launcher` replacing itself
-with `vrcompositor`. All other entry points retain the single-exec rule.
+with `vrcompositor`. Ordinary entry points retain the single-exec rule.
 Never retry a refusal or stall a launch to obtain evidence.
 
-Supply verified, distinct, immutable ELF files from the trusted guest and
+For `Series::diagnose_replacement`, supply verified, distinct, immutable ELF files from the trusted guest and
 their single private read/execute load ranges in file bytes, launcher first.
 Round the start down and the end up to 4 KiB pages. Verify the reviewed
 instruction is in the actual compositor text. An oversized initial ELF
-reservation that differs from the reviewed mapping is unsupported.
+reservation that differs from the reviewed mapping is unsupported by this method.
 
 During capture call `LauncherPin::new(pid)` while the launcher is live.
 Consume that pin with `replaced()` while the compositor is live, before
@@ -305,6 +305,35 @@ These checks assume a trusted procfs in the observer's PID namespace,
 stable undelegated membership and ordinary immutable ELF loads. They
 cannot establish an unobserved image from a name or a later PID sample.
 A short-lived launcher can escape discovery entirely.
+
+#### RX-first position-independent executables
+
+For two trusted AArch64 `ET_DYN` images with an interpreter, use
+`RxFirst::new(&site, &launcher)` for offline preflight. Authenticate both
+immutable files and the instruction independently. The reader supports
+exactly two 4 KiB-aligned loads: RX at file and virtual offset zero with
+equal file and memory lengths, then RW with virtual address one page
+above its file offset. At most one unmapped page may separate them.
+
+Linux [reserves the whole image and unmaps the excess](https://github.com/gregkh/linux/blob/v6.12.117/fs/binfmt_elf.c#L372-L384).
+Perf reports that first mapping before the trim. The reader checks its
+length against the page-rounded end of the RW memory segment. That
+length is never a file range. Only bytes within the RX segment's exact
+file size can match a reviewed instruction.
+
+Choose `Series::diagnose_rx_first(&pair, manager, exited, proof)` once.
+Use `pair.pin(pid)` while the launcher is live, then `pin.replaced()`
+while the compositor is live. In each pidfd bracket the reader checks
+the executable and a bounded `/proc/PID/maps` snapshot. It requires the
+same base as perf, exact private RX pages at offset zero, the expected
+gap, non-executable file data at the correct offsets (including possible
+RELRO splits) and any anonymous writable tail. No map contents leave
+the reader. The same ordering, live join and manager checks apply.
+
+Preflight cannot guarantee a live bracket. Record a failed preflight,
+launcher pin or replacement check locally. Missing proof leaves the
+capture unavailable; a plain pin cannot substitute for trim evidence.
+Keep the first refusal and never fall back to a different method.
 
 ### Live limits
 

@@ -77,8 +77,71 @@ mod replacement {
             &(120..124),
             1,
             [15..17, 32..34],
-            [0..4096, 0..4096],
+            crate::replacement::Evidence::Strict([0..4096, 0..4096]),
         )
+    }
+
+    #[test]
+    fn initial_reservation_never_extends_attribution() {
+        use crate::replacement::{Evidence, Layout};
+        let layout = Layout::synthetic();
+        let fixture = || {
+            let mut events = chain();
+            for i in [2, 9] {
+                if let Map { memory, .. } | LauncherMap { memory, .. } = &mut events[i].kind {
+                    memory.end = memory.start + layout.reservation;
+                }
+            }
+            events
+        };
+        let check = |events, site, bases: [u64; 2]| {
+            resolve_replacement(
+                events,
+                1..81,
+                &site,
+                1,
+                [15..17, 32..34],
+                Evidence::Trimmed(bases.map(|base| (layout, base))),
+            )
+        };
+        assert_eq!(run(fixture()).err(), Some(Refusal::Mapping));
+        let mut good = fixture();
+        if let Generate { frames, .. } = &mut good[6].kind {
+            *frames = vec![4096 + 120];
+        }
+        assert_eq!(
+            check(good, 120..124, [4096; 2]).unwrap().frame,
+            crate::Frame::Pc
+        );
+        for i in [0, 1] {
+            let mut bases = [4096; 2];
+            bases[i] = 8192;
+            assert_eq!(
+                check(fixture(), 120..124, bases).err(),
+                Some(Refusal::Mapping)
+            );
+        }
+        for i in [2, 9] {
+            for (size, off) in [(4096, 0), (16384, 0), (24576, 0), (20480, 4096)] {
+                let mut e = fixture();
+                if let Map { memory, offset, .. } | LauncherMap { memory, offset } = &mut e[i].kind
+                {
+                    memory.end = memory.start + size;
+                    *offset = off;
+                }
+                assert_eq!(check(e, 120..124, [4096; 2]).err(), Some(Refusal::Mapping));
+            }
+        }
+        for offset in [3000, 4096, 8192, 16384] {
+            let mut e = fixture();
+            if let Generate { frames, .. } = &mut e[6].kind {
+                *frames = vec![4096 + offset];
+            }
+            assert_eq!(
+                check(e, offset..offset + 4, [4096; 2]).err(),
+                Some(Refusal::Mapping)
+            );
+        }
     }
 
     #[test]
@@ -102,7 +165,7 @@ mod replacement {
             &(120..124),
             1,
             [15..17, 32..34],
-            [0..4096, 0..4096],
+            crate::replacement::Evidence::Strict([0..4096, 0..4096]),
         )
     }
 
