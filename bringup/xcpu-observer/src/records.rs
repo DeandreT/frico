@@ -4,6 +4,13 @@ use std::fs::Metadata;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 
+#[cfg(feature = "diagnostics")]
+const LAUNCHER: &[u8] = b"/opt/steamvr/bin/linuxarm64/vrcompositor-launcher";
+#[cfg(feature = "diagnostics")]
+mod transition;
+#[cfg(feature = "diagnostics")]
+pub(super) use transition::resolve_replacement;
+
 pub(super) struct Record {
     pid: u32,
     tid: u32,
@@ -12,6 +19,14 @@ pub(super) struct Record {
 }
 
 enum Kind {
+    LauncherExec,
+    #[cfg(feature = "diagnostics")]
+    LauncherMap {
+        memory: Range<u64>,
+        offset: u64,
+    },
+    #[cfg(feature = "diagnostics")]
+    Conflict,
     Exec(bool),
     Fork,
     Exit,
@@ -49,7 +64,7 @@ pub(super) fn read(
     mut data: &[u8],
     delivery: bool,
     leaf: u64,
-    meta: &Metadata,
+    (meta, launcher): (&Metadata, Option<&Metadata>),
     sender: Option<&RtSender>,
     events: &mut Vec<Record>,
 ) -> Result<(), Refusal> {
@@ -75,12 +90,25 @@ pub(super) fn read(
         let (b, suffix) = body.split_at(body.len() - 16);
         let at = wide(suffix, 8).ok_or(Decode)?;
         let mut tid = word(b, 4).ok_or(Decode)?;
+        // Exec and executable mappings describe current. Fork sideband
+        // instead carries the parent's sample ID and the child's body.
+        if launcher.is_some()
+            && (tag == 10 || (tag == 3 && header & (1 << 13) != 0))
+            && (word(suffix, 0) != Some(pid) || word(suffix, 4) != Some(tid))
+        {
+            return Err(Decode);
+        }
         let kind = match tag {
             3 => {
                 if header & (1 << 13) == 0 {
                     continue;
                 }
-                Kind::Exec(name(b.get(8..).ok_or(Decode)?).ok_or(Decode)? == b"vrcompositor")
+                let comm = name(b.get(8..).ok_or(Decode)?).ok_or(Decode)?;
+                if launcher.is_some() && comm == b"vrcompositor-la" {
+                    Kind::LauncherExec
+                } else {
+                    Kind::Exec(comm == b"vrcompositor")
+                }
             }
             4 | 7 => {
                 tid = word(b, 8).ok_or(Decode)?;
@@ -92,17 +120,59 @@ pub(super) fn read(
                 let end = start
                     .checked_add(wide(b, 16).ok_or(Decode)?)
                     .ok_or(Decode)?;
-                let exact = name(b.get(64..).ok_or(Decode)?).ok_or(Decode)? == EXE.as_bytes()
-                    && word(b, 32).ok_or(Decode)? == libc::major(meta.dev())
-                    && word(b, 36).ok_or(Decode)? == libc::minor(meta.dev())
-                    && wide(b, 40).ok_or(Decode)? == meta.ino()
-                    && word(b, 56).ok_or(Decode)? & libc::PROT_EXEC as u32 != 0;
-                Kind::Map {
-                    memory: start..end,
-                    offset: wide(b, 24).ok_or(Decode)?,
-                    exact,
+                let path = name(b.get(64..).ok_or(Decode)?).ok_or(Decode)?;
+                let matches = |m: &Metadata| {
+                    word(b, 32) == Some(libc::major(m.dev()))
+                        && word(b, 36) == Some(libc::minor(m.dev()))
+                        && wide(b, 40) == Some(m.ino())
+                };
+                let prot = word(b, 56).ok_or(Decode)?;
+                let offset = wide(b, 24).ok_or(Decode)?;
+                let memory = start..end;
+                let exact =
+                    path == EXE.as_bytes() && matches(meta) && prot & libc::PROT_EXEC as u32 != 0;
+                #[cfg(not(feature = "diagnostics"))]
+                {
+                    Kind::Map {
+                        memory,
+                        offset,
+                        exact,
+                    }
+                }
+                #[cfg(feature = "diagnostics")]
+                if let Some(first) = launcher {
+                    let target = path == EXE.as_bytes();
+                    let proxy = path == LAUNCHER;
+                    if memory.is_empty()
+                        || !start.is_multiple_of(4096)
+                        || !end.is_multiple_of(4096)
+                        || !offset.is_multiple_of(4096)
+                        || end > 1 << 52
+                        || target != matches(meta)
+                        || proxy != matches(first)
+                        || ((target || proxy)
+                            && (prot != (libc::PROT_EXEC | libc::PROT_READ) as u32
+                                || word(b, 60) != Some(libc::MAP_PRIVATE as u32)))
+                    {
+                        Kind::Conflict
+                    } else if proxy {
+                        Kind::LauncherMap { memory, offset }
+                    } else {
+                        Kind::Map {
+                            memory,
+                            offset,
+                            exact,
+                        }
+                    }
+                } else {
+                    Kind::Map {
+                        memory,
+                        offset,
+                        exact,
+                    }
                 }
             }
+            10 if launcher.is_some() => return Err(Decode),
             2 | 13 => return Err(Refusal::Loss), // LOST, LOST_SAMPLES
             5 | 6 => return Err(Refusal::Coverage), // THROTTLE, UNTHROTTLE
             _ => return Err(Decode),
@@ -229,7 +299,7 @@ pub(super) fn resolve(
     };
     let exec = only(
         process()
-            .filter(|e| matches!(e.kind, Kind::Exec(_)))
+            .filter(|e| matches!(e.kind, Kind::Exec(_) | Kind::LauncherExec))
             .map(|e| e.at),
         MissingExec,
         MultipleExecs,

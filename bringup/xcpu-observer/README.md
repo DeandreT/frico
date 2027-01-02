@@ -264,6 +264,50 @@ The first failed check wins:
   `ThreadBeforeExec` means a nonleader birth record strictly predates exec.
   A tie gives `BirthOrder`. The distinct sender exception below still applies.
 
+### One verified launcher replacement
+
+With `diagnostics`, choose `Series::diagnose_replacement` **before** capture
+only for a known single-threaded `vrcompositor-launcher` replacing itself
+with `vrcompositor`. All other entry points retain the single-exec rule.
+Never retry a refusal or stall a launch to obtain evidence.
+
+Supply verified, distinct, immutable ELF files from the trusted guest and
+their single private read/execute load ranges in file bytes, launcher first.
+Round the start down and the end up to 4 KiB pages. Verify the reviewed
+instruction is in the actual compositor text. An oversized initial ELF
+reservation that differs from the reviewed mapping is unsupported.
+
+During capture call `LauncherPin::new(pid)` while the launcher is live.
+Consume that pin with `replaced()` while the compositor is live, before
+signal generation. Each call brackets an open `/proc/PID/exe` and exact
+leaf check with the same live pidfd. Retain the `Replacement` for the
+one-shot proof callback. Use the normal independent compositor live join
+and exit check. Missing either image, a timeout or an unreadable pidfd at
+completion leaves the capture unavailable.
+
+Linux [announces exec](https://github.com/gregkh/linux/blob/v6.12.117/fs/exec.c#L1374-L1395)
+before [loading ELF segments](https://github.com/gregkh/linux/blob/v6.12.117/fs/binfmt_elf.c#L997-L1176).
+Require birth, launcher exec, launcher mapping, first live bracket,
+compositor exec, compositor mapping, second live bracket, generation,
+delivery and leader exit in strict order. Both mappings must agree with
+the held files by device and inode, expected path, protection and extent.
+Reject earlier thread activity because a nonleader exec can assume the
+leader's ID. Keep the usual participating thread, loss, manager, origin
+and site checks. `Timing::exec` identifies the compositor transition.
+
+`Timing::leader_exit` ends the leader's live join. Process completion still
+requires pidfd readiness. After leader exit, only an in-window worker exit
+with a unique matching birth and exit qualifies. The worker must have
+started after the compositor mapping and before leader exit. Signal
+delivery must still precede leader exit.
+
+These checks assume a trusted procfs in the observer's PID namespace,
+stable undelegated membership and ordinary immutable ELF loads. They
+cannot establish an unobserved image from a name or a later PID sample.
+A short-lived launcher can escape discovery entirely.
+
+### Live limits
+
 For interpreting live limits, [Linux 6.12.117 `check_thread_timers`](https://github.com/gregkh/linux/blob/v6.12.117/kernel/time/posix-cpu-timers.c#L925-L961)
 checks RT hard expiry first. On soft expiry it sends SIGXCPU and increments
 the soft limit by one million microseconds without clamping it to hard.

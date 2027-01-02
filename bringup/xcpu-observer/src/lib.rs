@@ -9,6 +9,10 @@
 mod leaf;
 mod perf;
 mod records;
+#[cfg(feature = "diagnostics")]
+mod replacement;
+#[cfg(feature = "diagnostics")]
+pub use replacement::{LauncherPin, Replacement};
 
 mod diagnostic {
     /// First failed lifetime check. Multiple records do not prove PID reuse
@@ -301,7 +305,10 @@ impl Series {
     ) -> Result<Summary, Refusal> {
         self.bracket(
             manager,
-            || capture(&leaf, site, duration, exited, detail),
+            || {
+                let (events, window) = snapshot(&leaf, site, duration, exited, None)?;
+                records::resolve(&events, window, &site.range, detail)
+            },
             || leaf.current(),
         )
     }
@@ -387,13 +394,13 @@ impl Startup {
     }
 }
 
-fn capture(
+fn snapshot(
     leaf: &leaf::Leaf,
     site: &Site,
     duration: Duration,
     mut exited: impl FnMut() -> bool,
-    detail: &mut Option<LifetimeIssue>,
-) -> Result<Summary, Refusal> {
+    launcher: Option<&std::fs::Metadata>,
+) -> Result<(Vec<records::Record>, Range<u64>), Refusal> {
     use Refusal::{Coverage, Setup};
     let meta = site.file.metadata().map_err(|_| Setup)?;
     let cpus = leaf::cpus().ok_or(Setup)?;
@@ -437,12 +444,12 @@ fn capture(
             ring.data()?,
             ring.delivery,
             leaf.id,
-            &meta,
+            (&meta, launcher),
             site.rt.as_ref(),
             &mut events,
         )?;
     }
-    records::resolve(&events, start..end, &site.range, detail)
+    Ok((events, start..end))
 }
 
 #[test]

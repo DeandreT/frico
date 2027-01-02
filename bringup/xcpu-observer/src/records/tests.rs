@@ -2,6 +2,268 @@
 use super::*;
 use crate::{Invocation, UNIT};
 
+#[cfg(feature = "diagnostics")]
+mod replacement {
+    use super::*;
+    use Kind::*;
+
+    #[test]
+    fn mmap2_requires_consistent_file_identity_and_protection() {
+        let first = std::fs::metadata("Cargo.toml").unwrap();
+        let second = std::fs::metadata("Cargo.lock").unwrap();
+        let mut raw = [0u8; 144];
+        raw[0] = 10;
+        raw[6] = 144;
+        raw[8] = 1;
+        raw[12] = 1;
+        raw[128] = 1;
+        raw[132] = 1;
+        raw[17] = 16;
+        raw[25] = 16;
+        raw[40..44].copy_from_slice(&libc::major(first.dev()).to_le_bytes());
+        raw[44..48].copy_from_slice(&libc::minor(first.dev()).to_le_bytes());
+        raw[48..56].copy_from_slice(&first.ino().to_le_bytes());
+        raw[64] = 5;
+        raw[68] = 2;
+        raw[72..72 + LAUNCHER.len()].copy_from_slice(LAUNCHER);
+        let decode = |data: &[u8]| {
+            let mut events = Vec::new();
+            super::super::read(data, false, 1, (&second, Some(&first)), None, &mut events)?;
+            Ok::<_, Refusal>(events.remove(0).kind)
+        };
+        assert!(matches!(decode(&raw), Ok(LauncherMap { .. })));
+        for i in [16, 25, 32, 40, 44, 48, 64, 68, 72] {
+            let mut bad = raw;
+            bad[i] ^= 1;
+            assert!(matches!(decode(&bad), Ok(Conflict)), "field {i}");
+        }
+        raw[132] = 2;
+        assert!(matches!(decode(&raw), Err(Refusal::Decode)));
+    }
+
+    fn chain() -> Vec<Record> {
+        let mut e = fixture();
+        for r in &mut e {
+            r.at *= 10;
+        }
+        e[2].kind = Map {
+            memory: 4096..8192,
+            offset: 0,
+            exact: true,
+        };
+        // The same virtual address is valid in two separate images.
+        e.push(Record {
+            pid: 1,
+            tid: 1,
+            at: 12,
+            kind: LauncherExec,
+        });
+        e.push(Record {
+            pid: 1,
+            tid: 1,
+            at: 14,
+            kind: LauncherMap {
+                memory: 4096..8192,
+                offset: 0,
+            },
+        });
+        e
+    }
+
+    fn run(e: Vec<Record>) -> Result<Summary, Refusal> {
+        resolve_replacement(
+            e,
+            1..81,
+            &(120..124),
+            1,
+            [15..17, 32..34],
+            [0..4096, 0..4096],
+        )
+    }
+
+    #[test]
+    fn worker_exit_can_follow_leader_exit() {
+        let mut e = chain();
+        e[7].at = 81;
+        e.reverse();
+        let s = teardown(e).unwrap();
+        let timing = s.timing_for(1, 33).unwrap();
+        assert_eq!(
+            (timing.delivered, timing.leader_exit, timing.closed),
+            (60, 80, 82)
+        );
+        assert!(s.timing_for(1, 80).is_none());
+    }
+
+    fn teardown(e: Vec<Record>) -> Result<Summary, Refusal> {
+        resolve_replacement(
+            e,
+            1..82,
+            &(120..124),
+            1,
+            [15..17, 32..34],
+            [0..4096, 0..4096],
+        )
+    }
+
+    #[test]
+    fn late_exit_requires_a_unique_worker_even_outside_the_signal_pair() {
+        let worker = |at, kind| Record {
+            pid: 1,
+            tid: 3,
+            at,
+            kind,
+        };
+        let mut e = chain();
+        e.extend([worker(41, Fork), worker(81, Exit)]);
+        assert!(teardown(e).is_ok());
+        for mut extra in [
+            vec![worker(81, Exit)],
+            vec![worker(30, Fork), worker(81, Exit)],
+            vec![worker(80, Fork), worker(81, Exit)],
+            vec![worker(41, Fork), worker(82, Exit)],
+            vec![worker(41, Fork), worker(79, Exit), worker(81, Exit)],
+            vec![
+                worker(41, Fork),
+                worker(55, Exit),
+                worker(71, Fork),
+                worker(81, Exit),
+            ],
+            vec![
+                worker(41, Fork),
+                Record {
+                    pid: 2,
+                    ..worker(81, Exit)
+                },
+                worker(81, Exit),
+            ],
+            vec![
+                worker(41, Fork),
+                worker(
+                    81,
+                    Map {
+                        memory: 8192..12288,
+                        offset: 0,
+                        exact: false,
+                    },
+                ),
+            ],
+        ] {
+            let mut e = chain();
+            e.append(&mut extra);
+            assert_eq!(teardown(e).err(), Some(Refusal::Lifetime));
+        }
+        let mut e = chain();
+        e[4].at = 81; // delivery still requires a live leader
+        assert_eq!(teardown(e).err(), Some(Refusal::Lifetime));
+    }
+
+    #[test]
+    fn replacement_requires_both_pins_and_complete_lifetimes() {
+        let mut e = chain();
+        e[8].kind = Exec(false);
+        refused(&e, LifetimeIssue::MultipleExecs);
+        e[8].kind = LauncherExec;
+        e.reverse();
+        let s = run(e).unwrap();
+        assert_eq!(s.timing_for(1, 33).unwrap().exec, 20);
+        assert!(s.timing_for(1, 16).is_none());
+        assert!(s.timing_for(2, 33).is_none());
+        for i in 0..chain().len() {
+            let mut e = chain();
+            e.remove(i);
+            assert!(run(e).is_err(), "missing {i}");
+            let mut e = chain();
+            e.push(chain().remove(i));
+            assert!(run(e).is_err(), "duplicate {i}");
+        }
+        for (i, at) in [
+            (0, 12),
+            (8, 14),
+            (9, 15),
+            (1, 17),
+            (1, 31),
+            (2, 32),
+            (3, 18),
+            (3, 30),
+            (6, 33),
+            (4, 50),
+            (5, 60),
+            (7, 50),
+        ] {
+            let mut e = chain();
+            e[i].at = at;
+            assert!(run(e).is_err(), "crossed {i} at {at}");
+        }
+        let mut e = chain();
+        e[7].at = 55;
+        assert!(run(e).is_ok()); // distinct nonleader sender
+    }
+
+    #[test]
+    fn refuse_foreign_exec_wrong_image_and_conflicting_maps() {
+        for i in [1, 2, 8, 9] {
+            let mut e = chain();
+            e[i].tid = 2;
+            assert!(run(e).is_err());
+        }
+        for (i, k) in [
+            (1, Exec(false)),
+            (8, Exec(true)),
+            (9, Conflict),
+            (2, Conflict),
+            (
+                2,
+                Map {
+                    memory: 4096..8192,
+                    offset: 4096,
+                    exact: true,
+                },
+            ),
+            (
+                9,
+                LauncherMap {
+                    memory: 4096..12288,
+                    offset: 0,
+                },
+            ),
+        ] {
+            let mut e = chain();
+            e[i].kind = k;
+            assert!(run(e).is_err());
+        }
+        for at in [13, 18, 29, 41] {
+            let mut e = chain();
+            e.push(Record {
+                pid: 1,
+                tid: 1,
+                at,
+                kind: Map {
+                    memory: 4096..8192,
+                    offset: 0,
+                    exact: false,
+                },
+            });
+            assert!(run(e).is_err());
+        }
+        let mut e = chain();
+        e[4].pid = 3;
+        e[6].pid = 3;
+        assert!(run(e).is_err());
+    }
+}
+
+fn read(
+    data: &[u8],
+    delivery: bool,
+    leaf: u64,
+    meta: &Metadata,
+    sender: Option<&RtSender>,
+    events: &mut Vec<Record>,
+) -> Result<(), Refusal> {
+    super::read(data, delivery, leaf, (meta, None), sender, events)
+}
+
 fn resolve(events: &[Record], window: Range<u64>, site: &Range<u64>) -> Result<Summary, Refusal> {
     super::resolve(events, window, site, &mut None)
 }
