@@ -100,9 +100,13 @@ modes and links and checks for empty work and no partial. After unmount and
 another inventory and reference check it sends the receipt and waits for `.`.
 
 Errors report the last phase reached. A failed sync can leave a name visible
-before the phase advances. After authorization, preserve and inspect both
-names, partials and filesystem cleanliness before deciding what happened.
-Never replay a dirty original, remove conflicts or automatically retry.
+before the phase advances. Conversely, a dirty ext4 directory can omit a
+committed link until journal replay. If delivery fails after authorization,
+preserve the original and the [delivery claim](FRAME-SENDER.md#deferred-maintenance-feed).
+Inspect both names, partials and filesystem cleanliness. If journal recovery
+is needed, run it only on an independent copy. Never select a partial,
+remove conflicts, retry automatically or resend based on apparent absence.
+
 `ReceiptOrAck` means both publications passed readback; the peer may already
 have the receipt. Only target success confirms it consumed the ACK. Neither
 outcome selects a root for boot.

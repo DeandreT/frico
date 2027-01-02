@@ -37,7 +37,7 @@ cannot freeze files or roll back bytes already sent.
   consumption, persistence and activation require separate evidence.
 - `AckUnconfirmed` means the receipt verified but a final input check
   or the ACK write failed. Its cause describes the failure.
-- Other errors do not establish a verified receipt. A disconnect or
+- Other sender errors do not establish a verified receipt. A disconnect or
   failure after authorization leaves receiver state uncertain. Never
   automatically retry or switch roles.
 
@@ -81,8 +81,13 @@ package to a different parent loses that custody history.
   after the ACK write. On earlier failures a cleanup error adds a note to
   the primary exception.
 
-No result proves activation. Reconcile uncertain outcomes independently;
-never clear the claim or move the package to retry.
+The receiver's `Frame receipt acknowledged` confirms it consumed the ACK.
+No sender result proves activation. If the receipt was lost, publication
+may still have succeeded. Follow the
+[interruption guidance](FRAME-WIRE.md#receiving-into-guarded-state)
+before [boot selection](../README.md#select-a-published-frame-generation-or-return-to-the-original).
+Reconcile uncertain outcomes independently; never clear the claim or move
+the package to retry.
 
 ## Generated checks
 
