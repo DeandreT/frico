@@ -129,3 +129,41 @@ class DrawTests(unittest.TestCase):
             self.assertIn(
                 "8:submit@3" if same else "Draw timing: unknown", out.getvalue()
             )
+
+    def test_invalid_anchors_suppress_timing(self) -> None:
+        for kind, field, value in ((11, 6, 7), (41, 6, 7), (12, 8, 2), (13, 6, 9)):
+            with self.subTest(kind=kind):
+                lines = samples(2, 4, 5)
+                for i, line in enumerate(lines):
+                    fields = line.split()
+                    if fields[:1] == [b"TRACE-SLOT"] and int(fields[2]) == kind:
+                        fields[field] = str(value).encode()
+                        lines[i] = b" ".join(fields)
+                        break
+                out = StringIO()
+                with redirect_stdout(out), self.assertRaises(ValueError):
+                    report_late(lines, first=True)
+                self.assertIn("Draw timing: unknown", out.getvalue())
+                self.assertNotIn("8:submit@", out.getvalue())
+
+    def test_completed_draw_cursor(self) -> None:
+        lines = samples(2, 4, 5, 10, 11)
+        events = decode(lines, first=True)
+        cursor = next(e for e in events if e.kind == 51)
+        for ordinal, stage in (
+            (8, 4),
+            (8, 2),
+            (8, 15),
+            (8, 3),
+            (8, 9),
+            (8, 11),
+            (8, 13),
+            (9, 4),
+        ):
+            with self.subTest(ordinal=ordinal, stage=stage):
+                events[cursor.slot - 1] = cursor._replace(result=ordinal * 16 + stage)
+                result = describe(events, lines)
+                if ordinal == 8 and stage in (4, 2, 15):
+                    self.assertEqual(result, "unknown")
+                else:
+                    self.assertIn("8:draw-return@5", result)

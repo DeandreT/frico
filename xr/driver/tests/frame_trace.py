@@ -162,15 +162,17 @@ def check_prestop(
     failures = []
     if first:
         diagnostic = runpy.run_path(str(Path(__file__).with_name("frame_first.py")))
+        valid_structure = True
         try:
             diagnostic["explain"](events)
         except ValueError as error:
+            valid_structure = isinstance(error, diagnostic["TrialFailure"])
             print("First-image evidence incomplete:", error)
             failures.append(str(error))
         if any(e.kind in (56, 57) for e in events):
             timing = runpy.run_path(str(Path(__file__).with_name("frame_draw.py")))
             evidence = "unknown"
-            if diagnostic["scene_progress"](events) != "unknown":
+            if valid_structure and diagnostic["scene_progress"](events) != "unknown":
                 evidence = timing["describe"](events, lines)
             print("Draw timing:", evidence)
     if late:

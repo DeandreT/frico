@@ -159,6 +159,9 @@ def describe(events: list["Event"], lines: list[bytes]) -> str:
         (stage == 14) != (previous == 19)
         or (previous == 19 and command != count)
         or (stage == 3 and (command != count or previous == 1))
+        # A completed draw can keep its ordinal through unbind and cleanup,
+        # but another command (including a barrier) advances the ordinal.
+        or (previous == 11 and command == count and stage not in (3, 9, 10, 11, 12, 13))
         or (previous not in (1, 11, 19) and (count != command or stage != 3))
         or (count // 16 > command // 16)
     ):
