@@ -7,28 +7,38 @@ from pathlib import Path
 import stat
 import sys
 
+import boot_selection
 import installer
 from installer import sha
 from provision import embedded
-from restore import LIMITS, capture, installation, regular
+from restore import LIMITS, capture, installation, measured_media, regular
 from state_spec import parse
 
 
 def delivery(a: argparse.Namespace) -> tuple[bytes, bytes]:
-    geometry, _, stock, _ = capture(a.images, a.capture_sha256)
+    boot_selection.validate(a)
+    geometry, target, stock, _ = capture(a.images, a.capture_sha256)
     if sha(geometry).hex() != a.geometry_sha256:
         raise ValueError("wrong original geometry")
     # Inspect only the canonical image. Its Android header excludes stock bytes.
-    canonical = installer.inspected_plan(
-        a.media,
-        a.root,
-        a.images / "geometry.txt",
-        True,
-        state_spec_sha256=a.state_spec_sha256,
-    )
     boot = regular(a.media / "boot.img", len(stock))
     spec = regular(a.media / "state.spec", 256)
     identity = bytes.fromhex(parse(spec).identity)
+    if getattr(a, "selection", None) is not None:
+        boot_selection.inspect_pair(a, boot, spec, target)
+        canonical = installer.plan(
+            a.media / "boot.img", True, geometry, identity, spec=spec
+        )
+    else:
+        if measured_media(a.media):
+            raise ValueError("use explicit delivered selection")
+        canonical = installer.inspected_plan(
+            a.media,
+            a.root,
+            a.images / "geometry.txt",
+            True,
+            state_spec_sha256=a.state_spec_sha256,
+        )
     if (
         sha(boot).hex() != a.boot_sha256
         or boot == stock[: len(boot)]
@@ -40,6 +50,7 @@ def delivery(a: argparse.Namespace) -> tuple[bytes, bytes]:
 
 
 def run(a: argparse.Namespace) -> None:
+    boot_selection.validate(a)
     kit = a.installer
     payload = kit / "boot.payload"
     sources: list[Path] = [
@@ -47,11 +58,21 @@ def run(a: argparse.Namespace) -> None:
         a.images / "geometry.txt",
         a.images / "installed.json",
         *(a.images / f"{role}.img" for role in LIMITS),
-        *(
-            a.media / name
-            for name in ("boot.img", "initramfs.gz", "state.spec", "state.ext4")
-        ),
+        *(a.media / name for name in ("boot.img", "initramfs.gz", "state.spec")),
     ]
+    if getattr(a, "selection", None) is None:
+        sources.append(a.media / "state.ext4")
+    elif a.selection == "delivered":
+        sources.extend(
+            [
+                a.media / "measured-root.spec",
+                a.original_root,
+                *(
+                    a.original_media / name
+                    for name in ("boot.img", "initramfs.gz", "state.spec")
+                ),
+            ]
+        )
     if a.command == "feed":
         sources.extend(
             kit / name
@@ -130,6 +151,7 @@ def main() -> None:
     prepare = actions.add_parser("prepare", allow_abbrev=False)
     feed = actions.add_parser("feed", allow_abbrev=False)
     for cmd in (prepare, feed):
+        boot_selection.options(cmd)
         for name in ("images", "media", "root", "installer"):
             cmd.add_argument("--" + name, type=Path, required=True)
         for name in ("capture", "geometry", "state-spec", "boot"):

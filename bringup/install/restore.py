@@ -91,6 +91,39 @@ def installation(
     )
 
 
+def measured_media(media: Path) -> bool:
+    # A lost sidecar must never turn a measured boot into a legacy pair.
+    return os.path.lexists(media / "measured-root.spec") or bool(
+        embedded(media, "measured-root.spec")
+    )
+
+
+def inspect_selected(
+    media: Path,
+    root: Path,
+    paired: bytes,
+    raw: bytes,
+    pin: str,
+    *,
+    expected: tuple[int, str, str] | None = None,
+) -> None:
+    from measured_root import MeasuredRoot, inspect_boot
+
+    bound, size, digest = inspect_boot(
+        media,
+        expected_state_spec_sha256=pin,
+        expected_measured=MeasuredRoot(*expected) if expected else None,
+        root=root,
+    )
+    if (
+        bound.state_spec != raw
+        or bound.subvolid != 5
+        or size != len(paired)
+        or digest != sha(paired).hex()
+    ):
+        raise ValueError("wrong measured boot binding")
+
+
 def restore_plan(
     images: Path,
     capture_sha256: str,
@@ -113,15 +146,25 @@ def restore_plan(
         state = parse(raw)
         if (
             root is None
+            or state_spec_sha256 is None
             or state.prefix is None
             or state.prefix > target.state_bytes
-            or reuse(root, path, state_spec_sha256) != raw
+            or state_spec_sha256 != sha(raw).hex()
+        ):
+            raise ValueError("guarded return requires the pinned measured pair")
+        if measured_media(media):
+            if not stock_suffix:
+                raise ValueError("measured selection requires full boot delivery")
+            inspect_selected(media, root, paired, raw, state_spec_sha256)
+        elif (
+            reuse(root, path, state_spec_sha256) != raw
             or embedded(media, "state.spec") != raw
             or embedded(media, "root.spec")
             != f"btrfs\n{root.stat().st_size}\n{file_hash(root)}\n5\n".encode()
         ):
             raise ValueError("guarded return requires the pinned measured pair")
-        require_guarded_init(embedded(media, "init"))
+        else:
+            require_guarded_init(embedded(media, "init"))
         if regular(media / "boot.img", len(stock)) != paired:
             raise ValueError("paired boot changed")
         spec = raw
