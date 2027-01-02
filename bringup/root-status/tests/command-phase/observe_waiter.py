@@ -199,11 +199,22 @@ class Processes:
                                     if self.handles[name][0] == identity
                                     else "different"
                                 )
+                            candidate = original_state(fd)
+                            # Only a confirmed original exit can fall through
+                            # to the normal loss collection below.
+                            if (
+                                condition == "identity-vanished"
+                                and pin == "same"
+                                and candidate == "dead"
+                                and original_state(self.handles[name][1]) == "dead"
+                            ):
+                                vanished = True
+                                continue
                             failures.append(
                                 {
                                     "role": name,
                                     "condition": condition,
-                                    "candidate": original_state(fd),
+                                    "candidate": candidate,
                                     "pin": pin,
                                 }
                             )

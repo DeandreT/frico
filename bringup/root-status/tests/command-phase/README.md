@@ -166,6 +166,11 @@ the output private. There is no service controller in the observer.
    main PID can still be running the selector. A later basename or
    invocation match cannot repair an earlier read.
 
+   If the final recheck finds the process gone after all other checks
+   passed, record loss only for a matching pre-scan identity with death
+   confirmed on both the candidate and original pidfds. That role cannot
+   qualify as live. Otherwise the final disappearance remains terminal.
+
    `unknown=RoleConflict` ends the observation without scoring the scan.
    For each affected role, `duplicate` means multiple validated candidates
    appeared in one enumeration, even if one differed from a prior pin.
