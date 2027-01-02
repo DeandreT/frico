@@ -245,6 +245,25 @@ carry no refusal detail.
 These describe where the reader stopped. They cannot establish whether
 a signal occurred. A later failed `timing_for` join remains separate.
 
+For a finer local reason, use `Series::diagnose_with_lifetime` in place
+of `diagnose_until_exit`. It returns the same summary or an error pair
+`(Refusal, Option<LifetimeIssue>)`. Only `Lifetime` carries detail.
+The first failed check wins:
+
+* `MissingExec`, `MultipleExecs` or `WrongLeaderExec`: require one exec
+  for the candidate process and the expected leader name. A launcher that
+  replaces itself with the compositor can produce two exec records. An
+  ordinary thread rename does not count. Multiple records alone cannot
+  identify a launcher, distinguish PID reuse or justify picking the last exec.
+* `MissingBirth`, `MultipleBirths`, `MissingExit` or `MultipleExits`:
+  require unique boundaries for the leader, generator and recipient.
+  A missing birth cannot distinguish late attachment from missing evidence.
+* `OutsideWindow`, `BirthOrder`, `ExitOrder` or `ThreadBeforeExec`:
+  check coverage, birth before generation, exit after the required signal
+  event, then birth relative to exec. The leader must predate exec.
+  `ThreadBeforeExec` means a nonleader birth record strictly predates exec.
+  A tie gives `BirthOrder`. The distinct sender exception below still applies.
+
 For interpreting live limits, [Linux 6.12.117 `check_thread_timers`](https://github.com/gregkh/linux/blob/v6.12.117/kernel/time/posix-cpu-timers.c#L925-L961)
 checks RT hard expiry first. On soft expiry it sends SIGXCPU and increments
 the soft limit by one million microseconds without clamping it to hard.

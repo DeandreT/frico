@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::{EXE, Frame, Refusal, RtSender, Summary};
+use crate::{EXE, Frame, LifetimeIssue, Refusal, RtSender, Summary};
 use std::fs::Metadata;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
@@ -178,9 +178,16 @@ fn sample(b: &[u8], delivery: bool, leaf: u64, sender: Option<&RtSender>) -> Opt
     Some(Record { pid, tid, at, kind })
 }
 
-fn only(mut iter: impl Iterator<Item = u64>) -> Option<u64> {
-    let value = iter.next()?;
-    iter.next().is_none().then_some(value)
+fn only(
+    mut iter: impl Iterator<Item = u64>,
+    missing: LifetimeIssue,
+    multiple: LifetimeIssue,
+) -> Result<u64, LifetimeIssue> {
+    let value = iter.next().ok_or(missing)?;
+    if iter.next().is_some() {
+        return Err(multiple);
+    }
+    Ok(value)
 }
 
 // Join by monotonic time, never by read order across the per-CPU rings.
@@ -188,8 +195,10 @@ pub(super) fn resolve(
     all: &[Record],
     window: Range<u64>,
     site: &Range<u64>,
+    detail: &mut Option<LifetimeIssue>,
 ) -> Result<Summary, Refusal> {
-    use Refusal::{Lifetime, Mapping, SignalPair};
+    use LifetimeIssue::*;
+    use Refusal::{Mapping, SignalPair};
     let mut signals = all
         .iter()
         .filter(|e| matches!(e.kind, Kind::Generate { .. } | Kind::Deliver(_)));
@@ -214,14 +223,20 @@ pub(super) fn resolve(
         return Err(SignalPair);
     }
     let process = || all.iter().filter(|e| e.pid == g.pid);
+    let mut lifetime = |issue| {
+        *detail = Some(issue);
+        Refusal::Lifetime
+    };
     let exec = only(
         process()
             .filter(|e| matches!(e.kind, Kind::Exec(_)))
             .map(|e| e.at),
+        MissingExec,
+        MultipleExecs,
     )
-    .ok_or(Lifetime)?;
+    .map_err(&mut lifetime)?;
     if !process().any(|e| e.tid == g.pid && matches!(e.kind, Kind::Exec(true))) {
-        return Err(Lifetime);
+        return Err(lifetime(WrongLeaderExec));
     }
     let mut leader_exit = None;
     for tid in [g.pid, g.tid, d.tid] {
@@ -230,14 +245,18 @@ pub(super) fn resolve(
             thread()
                 .filter(|e| matches!(e.kind, Kind::Fork))
                 .map(|e| e.at),
+            MissingBirth,
+            MultipleBirths,
         )
-        .ok_or(Lifetime)?;
+        .map_err(&mut lifetime)?;
         let exit = only(
             thread()
                 .filter(|e| matches!(e.kind, Kind::Exit))
                 .map(|e| e.at),
+            MissingExit,
+            MultipleExits,
         )
-        .ok_or(Lifetime)?;
+        .map_err(&mut lifetime)?;
         if tid == g.pid {
             leader_exit = Some(exit);
         }
@@ -248,14 +267,20 @@ pub(super) fn resolve(
         } else {
             g.at
         };
-        if !window.contains(&born)
-            || !window.contains(&exit)
-            || born >= g.at
-            || required_through >= exit
-            || (tid == g.pid && born >= exec)
-            || (tid != g.pid && born <= exec)
-        {
-            return Err(Lifetime);
+        if !window.contains(&born) || !window.contains(&exit) {
+            return Err(lifetime(OutsideWindow));
+        }
+        if born >= g.at {
+            return Err(lifetime(BirthOrder));
+        }
+        if required_through >= exit {
+            return Err(lifetime(ExitOrder));
+        }
+        if tid != g.pid && born < exec {
+            return Err(lifetime(ThreadBeforeExec));
+        }
+        if born == exec || (tid == g.pid && born > exec) {
+            return Err(lifetime(BirthOrder));
         }
     }
     let mut maps = process().filter(|e| matches!(e.kind, Kind::Map { exact: true, .. }));
@@ -308,7 +333,7 @@ pub(super) fn resolve(
             exec,
             generated: g.at,
             delivered: d.at,
-            leader_exit: leader_exit.ok_or(Lifetime)?,
+            leader_exit: leader_exit.ok_or_else(|| lifetime(MissingExit))?,
             closed: window.end,
         },
         restart: false,
