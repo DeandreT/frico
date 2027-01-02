@@ -82,6 +82,83 @@ mod replacement {
     }
 
     #[test]
+    fn worker_exit_can_follow_leader_exit() {
+        let mut e = chain();
+        e[7].at = 81;
+        e.reverse();
+        let s = teardown(e).unwrap();
+        let timing = s.timing_for(1, 33).unwrap();
+        assert_eq!(
+            (timing.delivered, timing.leader_exit, timing.closed),
+            (60, 80, 82)
+        );
+        assert!(s.timing_for(1, 80).is_none());
+    }
+
+    fn teardown(e: Vec<Record>) -> Result<Summary, Refusal> {
+        resolve_replacement(
+            e,
+            1..82,
+            &(120..124),
+            1,
+            [15..17, 32..34],
+            [0..4096, 0..4096],
+        )
+    }
+
+    #[test]
+    fn late_exit_requires_a_unique_worker_even_outside_the_signal_pair() {
+        let worker = |at, kind| Record {
+            pid: 1,
+            tid: 3,
+            at,
+            kind,
+        };
+        let mut e = chain();
+        e.extend([worker(41, Fork), worker(81, Exit)]);
+        assert!(teardown(e).is_ok());
+        for mut extra in [
+            vec![worker(81, Exit)],
+            vec![worker(30, Fork), worker(81, Exit)],
+            vec![worker(80, Fork), worker(81, Exit)],
+            vec![worker(41, Fork), worker(82, Exit)],
+            vec![worker(41, Fork), worker(79, Exit), worker(81, Exit)],
+            vec![
+                worker(41, Fork),
+                worker(55, Exit),
+                worker(71, Fork),
+                worker(81, Exit),
+            ],
+            vec![
+                worker(41, Fork),
+                Record {
+                    pid: 2,
+                    ..worker(81, Exit)
+                },
+                worker(81, Exit),
+            ],
+            vec![
+                worker(41, Fork),
+                worker(
+                    81,
+                    Map {
+                        memory: 8192..12288,
+                        offset: 0,
+                        exact: false,
+                    },
+                ),
+            ],
+        ] {
+            let mut e = chain();
+            e.append(&mut extra);
+            assert_eq!(teardown(e).err(), Some(Refusal::Lifetime));
+        }
+        let mut e = chain();
+        e[4].at = 81; // delivery still requires a live leader
+        assert_eq!(teardown(e).err(), Some(Refusal::Lifetime));
+    }
+
+    #[test]
     fn replacement_requires_both_pins_and_complete_lifetimes() {
         let mut e = chain();
         e[8].kind = Exec(false);

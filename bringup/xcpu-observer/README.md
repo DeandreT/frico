@@ -295,6 +295,12 @@ Reject earlier thread activity because a nonleader exec can assume the
 leader's ID. Keep the usual participating thread, loss, manager, origin
 and site checks. `Timing::exec` identifies the compositor transition.
 
+`Timing::leader_exit` ends the leader's live join. Process completion still
+requires pidfd readiness. After leader exit, only an in-window worker exit
+with a unique matching birth and exit qualifies. The worker must have
+started after the compositor mapping and before leader exit. Signal
+delivery must still precede leader exit.
+
 These checks assume a trusted procfs in the observer's PID namespace,
 stable undelegated membership and ordinary immutable ELF loads. They
 cannot establish an unobserved image from a name or a later PID sample.

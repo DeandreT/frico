@@ -8,6 +8,24 @@ fn check_map(memory: &Range<u64>, offset: u64, load: &Range<u64>) -> bool {
         && memory.end.checked_sub(memory.start) == Some(load.end - load.start)
 }
 
+// PERF_RECORD_EXIT ends one task. The pinned process can still be draining
+// workers, including ones the signal-pair resolver does not otherwise join.
+fn teardown_exit(events: &[Record], r: &Record, mapped: u64, leader_exit: u64) -> bool {
+    if r.tid == 0 || r.tid == r.pid || !matches!(r.kind, Kind::Exit) {
+        return false;
+    }
+    let worker = || events.iter().filter(|e| e.tid == r.tid);
+    let mut births = worker().filter(|e| matches!(e.kind, Kind::Fork));
+    let Some(birth) = births.next() else {
+        return false;
+    };
+    births.next().is_none()
+        && mapped < birth.at
+        && birth.at < leader_exit
+        && worker().filter(|e| matches!(e.kind, Kind::Exit)).count() == 1
+        && worker().all(|e| e.pid == r.pid && e.at >= birth.at)
+}
+
 pub(crate) fn resolve_replacement(
     mut events: Vec<Record>,
     window: Range<u64>,
@@ -51,7 +69,7 @@ pub(crate) fn resolve_replacement(
     }
     let mut births = process().filter(|r| r.tid == pid && matches!(r.kind, Fork));
     let born = births.next().ok_or(Lifetime)?.at;
-    let exit = process()
+    let leader_exit = process()
         .find(|r| r.tid == pid && matches!(r.kind, Exit))
         .ok_or(Lifetime)?
         .at;
@@ -74,7 +92,10 @@ pub(crate) fn resolve_replacement(
         if r.pid != pid {
             continue;
         }
-        if r.at < born || r.at > exit {
+        if r.at < born
+            || (r.at > leader_exit
+                && (!window.contains(&r.at) || !teardown_exit(&events, r, second.at, leader_exit)))
+        {
             return Err(Lifetime);
         }
         // A nonleader exec can assume the leader's TID before COMM_EXEC.
