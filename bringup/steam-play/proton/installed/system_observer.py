@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Root observer for one automatic installed login, after the paired serial gate."""
 
+import errno
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ from evidence import (
     reported,
     samples,
     stage_summary,
+    stop_info_summary,
     verifier_summary,
     wine_exits,
 )
@@ -286,71 +288,177 @@ def ready() -> tuple[str, int, Identity, Identity, str, str]:
 
 
 def stop(group: str, helper: Identity | None) -> None:
-    deadline = clock() + 35
-    command = sp.Popen(
-        [*USER, "systemctl", "--user", "stop", "steam.service"],
-        stdout=sp.DEVNULL,
-        stderr=sp.DEVNULL,
-    )
-    wait = None
-    while command.poll() is None and clock() < deadline:
-        if helper and wait is None:
-            try:
-                fields = base.status(helper[0])
-                if fields[19] == helper[1] and fields[0] == "Z":
-                    wait = int(fields[49])
-            except (FileNotFoundError, ProcessLookupError):
-                pass
-        sleep(0.02)
-    late = clock() > deadline
-    if command.poll() is None:
-        command.kill()
-    rc = command.wait()
-    log("stop-command", rc, "helper-wait", wait)
-    end = clock() + 30
-    while True:
-        u = unit("steam")
-        count = len(base.pids("steam|steamwebhelper"))
-        cg = Path("/sys/fs/cgroup") / group.lstrip("/")
-        empty = bool(group) and (
-            not cg.exists()
-            or "populated 0" in (cg / "cgroup.events").read_text().splitlines()
+    step = "helper"
+    cmd_rc: int | None = None
+    cmd_late: bool | None = None
+    wait: int | None = None
+    helper_observed: str | None = None
+    drain_late: bool | None = None
+    count: int | None = None
+    cgroup_known: bool | None = None
+    empty: bool | None = None
+    u: dict[str, str] | None = None
+    post: list[str] | None = None
+    command: sp.Popen[bytes] | None = None
+
+    def poll_helper(*, initial: bool = False) -> None:
+        nonlocal wait, helper_observed
+        if not helper or wait is not None:
+            return
+        if not initial and helper_observed != "alive":
+            return
+        try:
+            fields = base.status(helper[0])
+        except (FileNotFoundError, ProcessLookupError):
+            helper_observed = "pre-gone" if initial else "missed"
+            return
+        if fields[19] != helper[1]:
+            helper_observed = "pre-gone" if initial else "missed"
+            return
+        if fields[0] == "Z":
+            wait = int(fields[49])
+        elif initial:
+            helper_observed = "alive"
+
+    def read_stop_post() -> list[str]:
+        journal = base.command(
+            "journalctl",
+            "-b",
+            "--no-pager",
+            "-o",
+            "cat",
+            "_SYSTEMD_USER_UNIT=steam.service",
+            "_UID=1000",
         )
-        if (empty and not count) or clock() >= end:
-            break
-        sleep(0.25)
-    journal = base.command(
-        "journalctl",
-        "-b",
-        "--no-pager",
-        "-o",
-        "cat",
-        "_SYSTEMD_USER_UNIT=steam.service",
-        "_UID=1000",
-    )
-    post = [line for line in journal.splitlines() if line.startswith("SWAP_STOP ")]
-    log("stop-post", post == ["SWAP_STOP success exited 0"])
-    log(
-        "stop",
-        u["ActiveState"],
-        u["SubState"],
-        u["Result"],
-        u["ExecMainCode"],
-        u["ExecMainStatus"],
-        u["NRestarts"],
-        "survivors",
-        count,
-        "empty",
-        empty,
-    )
-    require(
-        not late
-        and post == ["SWAP_STOP success exited 0"]
-        and clock() <= end
-        and u["NRestarts"] == "0"
-        and drained(rc, u, helper_status=wait, remaining=count, cgroup_empty=empty),
-        "drain",
-    )
+        return [line for line in journal.splitlines() if line.startswith("SWAP_STOP ")]
+
+    try:
+        poll_helper(initial=True)
+        step = "command"
+        deadline = clock() + 35
+        command = sp.Popen(
+            [*USER, "systemctl", "--user", "stop", "steam.service"],
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+        )
+        step = "wait"
+        while command.poll() is None and clock() < deadline:
+            step = "helper"
+            poll_helper()
+            step = "wait"
+            remaining_wait = deadline - clock()
+            if remaining_wait <= 0:
+                break
+            interval = (
+                0.005
+                if helper and wait is None and helper_observed == "alive"
+                else 0.02
+            )
+            sleep(min(interval, remaining_wait))
+        timed_out = False
+        if command.poll() is None:
+            timed_out = True
+            command.kill()
+        cmd_late = timed_out or clock() > deadline
+        cmd_rc = command.wait()
+        step = "helper"
+        poll_helper()
+        log("stop-command", cmd_rc, "helper-wait", wait)
+        end = clock() + 30
+        cg = base.CGROUP / group.lstrip("/")
+        settled_at: float | None = None
+        while True:
+            step = "helper"
+            poll_helper()
+            step = "unit"
+            u = unit("steam")
+            step = "pids"
+            count = len(base.pids("steam|steamwebhelper"))
+            step = "cgroup"
+            cgroup_known = bool(group)
+            if not cgroup_known:
+                empty = False
+            else:
+                try:
+                    empty = (
+                        "populated 0" in (cg / "cgroup.events").read_text().splitlines()
+                    )
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOENT, errno.ENODEV):
+                        raise
+                    empty = not cg.exists()
+            settled = (
+                empty and not count and u.get("ActiveState") in ("inactive", "failed")
+            )
+            if settled:
+                if settled_at is None:
+                    settled_at = clock()
+                step = "journal"
+                post = read_stop_post()
+                if post:
+                    break
+            else:
+                settled_at = None
+            remaining_drain = end - clock()
+            if remaining_drain <= 0:
+                if not settled:
+                    step = "journal"
+                    post = read_stop_post()
+                break
+            sleep(min(0.25, remaining_drain))
+        drain_late = settled_at is None or settled_at > end
+        step = "done"
+        assert (
+            u is not None
+            and count is not None
+            and empty is not None
+            and post is not None
+        )
+        log("stop-post", post == ["SWAP_STOP success exited 0"])
+        log(
+            "stop",
+            u.get("ActiveState", ""),
+            u.get("SubState", ""),
+            u.get("Result", ""),
+            u.get("ExecMainCode", ""),
+            u.get("ExecMainStatus", ""),
+            u.get("NRestarts", ""),
+            "survivors",
+            count,
+            "empty",
+            empty,
+        )
+        require(
+            not cmd_late
+            and post == ["SWAP_STOP success exited 0"]
+            and not drain_late
+            and u.get("NRestarts") == "0"
+            and drained(
+                cmd_rc, u, helper_status=wait, remaining=count, cgroup_empty=empty
+            ),
+            "drain",
+        )
+    finally:
+        if command is not None and cmd_rc is None and command.poll() is None:
+            command.kill()
+            command.wait()
+        detail(
+            "stop-info",
+            stop_info_summary(
+                step,
+                cmd_rc=cmd_rc,
+                cmd_late=cmd_late,
+                has_helper=helper is not None,
+                helper_wait=wait,
+                helper_observed=helper_observed,
+                drain_late=drain_late,
+                remaining=count,
+                cgroup_known=cgroup_known,
+                cgroup_empty=empty,
+                unit=u,
+                post=post,
+            ),
+        )
 
 
 def collect(app: sp.Popen[bytes], timeout: float = 1800) -> tuple[bytes, bool]:
@@ -468,8 +576,10 @@ def run() -> int:
         progress.step = "passed"
         observer = 0
         if "wsi-boundary" in text:
-            route, rejection = wsi.route(HOME, lines)
+            route, rejection, insertion = wsi.diagnose(HOME, lines)
             detail("wsi", f"{route} {rejection}" if rejection else route)
+            if insertion:
+                detail("wsi-insert", insertion)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - report only class and line before cleanup
         assert exc.__traceback__ is not None
         log("observer-failure", type(exc).__name__, exc.__traceback__.tb_lineno)

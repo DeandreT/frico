@@ -23,6 +23,8 @@ from evidence import (
     RETURNS,
     STAGE_LABELS,
     STAGE_PATTERN,
+    STOP_GATES,
+    STOP_INFO_PATTERN,
     VERIFY_LABELS,
     VERIFY_PATTERN,
     receipts,
@@ -35,6 +37,7 @@ import installed_release as release
 import installed_witness as witness
 from placement import require
 import seat_serial
+import wsi
 
 
 def graphical_command(fd: int) -> list[str]:
@@ -174,6 +177,34 @@ def verifier_detail(value: str) -> str:
     )
 
 
+def stop_detail(value: str) -> str:
+    if value == "unknown":
+        return "unknown"
+    step, cmd, helper, post, bits = value.split()
+    failed = [name for name, bit in zip(STOP_GATES, bits, strict=True) if bit == "0"]
+    unreached = [name for name, bit in zip(STOP_GATES, bits, strict=True) if bit == "?"]
+    parts = [f"step {step}", f"command {cmd}", f"helper {helper}", f"post {post}"]
+    if failed:
+        parts.append("failed " + ", ".join(failed))
+    if unreached:
+        parts.append("unreached " + ", ".join(unreached))
+    if not failed and not unreached:
+        parts.append("gates passed")
+    return " ".join(parts)
+
+
+def wsi_insert_detail(value: str) -> str:
+    if value == "unknown":
+        return "unknown"
+    context, kind, counts = value.split()
+    gamescope, other, syntax, late, instances, devices = counts
+    return (
+        f"context {context} kind {kind} "
+        f"gamescope {gamescope} other {other} syntax {syntax} late {late} "
+        f"instances {instances} devices {devices}"
+    )
+
+
 class Details:
     """Keep only unique, complete diagnostics. These never qualify the run."""
 
@@ -184,14 +215,12 @@ class Details:
         b"wine": rb"(?:zero|nonzero|unknown) (?:zero|nonzero|unknown)",
         b"steamvr": rb"active|failed|inactive|unknown",
         b"stop": rb"passed|unverified",
+        b"stop-info": STOP_INFO_PATTERN,
         b"startup420": rb"within|over",
         b"primary": PROGRESS_PATTERN,
         b"agreement": rb"llvmpipe|lavapipe",
-        b"wsi": (
-            rb"direct|fallback|override-requested|unknown(?: (?:renderer|log|boundary|"
-            rb"truncated|executable|insertion|instance|device|mapping|layer|refresh|"
-            rb"surface|swapchain|teardown))?"
-        ),
+        b"wsi": wsi.ROUTE_PATTERN,
+        b"wsi-insert": wsi.INSERT_DETAIL_PATTERN,
         b"validation": rb"passed|failed|skipped",
         b"vrquery": rb"passed|failed",
         b"gates": rb"[01]{%d}" % len(GATES),
@@ -209,7 +238,7 @@ class Details:
             return
         for key, pattern in self.schema.items():
             prefix = b"SWAP_DETAIL " + key
-            if prefix not in line:
+            if not re.search(re.escape(prefix) + rb"(?![A-Za-z0-9_-])", line):
                 continue
             value = b"unknown"
             if key == b"verifier":
@@ -227,12 +256,26 @@ class Details:
 
     def report(self) -> None:
         for key in self.schema:
+            if key == b"wsi-insert":
+                continue
             if key == b"wsi":
                 if key in self.values:
                     route, _, reason = self.values[key].decode().partition(" ")
                     print("detail wsi", route, flush=True)
                     if reason:
                         print("detail wsi-rejection", reason, flush=True)
+                    if route == "unknown" and reason.startswith("insertion-"):
+                        print(
+                            "detail wsi-insert",
+                            wsi_insert_detail(
+                                self.values.get(b"wsi-insert", b"unknown").decode()
+                            ),
+                            flush=True,
+                        )
+                continue
+            if key == b"stop-info":
+                value = self.values.get(key, b"unknown").decode()
+                print("detail stop-info", stop_detail(value), flush=True)
                 continue
             if key == b"gates":
                 bits = self.values.get(key, b"unknown")

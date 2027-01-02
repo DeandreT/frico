@@ -11,10 +11,118 @@ LIMIT = 8 << 20
 LAYER = b"VK_LAYER_FROG_gamescope_wsi_aarch64"
 PREFIX = b"[Gamescope WSI] "
 STACK = [b"<Application>", b"||", b"<Loader>", b"||"]
+INSERT_ROW = re.compile(
+    rb'\[Vulkan Loader\] INFO \| LAYER: +Insert instance layer "([^"\r\n]+)" \(([^)\r\n]+)\)'
+)
+ROUTE_PATTERN = (
+    rb"direct|fallback|override-requested|unknown(?: (?:renderer|log|boundary|"
+    rb"truncated|executable|"
+    rb"insertion(?:-(?:syntax|layer|duplicate|boundary|order))?|"
+    rb"instance|device|mapping|layer|refresh|surface|swapchain|teardown))?"
+)
+INSERT_DETAIL_PATTERN = (
+    rb"(?:pre|in-inst|post-inst|in-dev|post-dev|after-a|after-b) "
+    rb"(?:gamescope|gamescope-arch|mesa-select|mesa-other|valve-overlay|"
+    rb"valve-fossilize|valve-other|other-layer|no-loader|interleaved|bad-tag|bad-body) "
+    rb"[0-9+]{6}"
+)
 
 
 class Rejection(ValueError):
-    """Only fixed stage names may cross the diagnostic boundary."""
+    """Only fixed stage names and bounded summaries may cross the boundary."""
+
+    def __init__(self, stage: str, detail: str | None = None) -> None:
+        super().__init__(stage)
+        self.stage = stage
+        self.detail = detail
+
+
+def _cap(count: int) -> str:
+    return str(count) if count < 10 else "+"
+
+
+def _syntax_kind(row: bytes) -> str:
+    if not row.startswith(b"[Vulkan Loader] "):
+        return "interleaved" if b"[Vulkan Loader] " in row else "no-loader"
+    if not row.startswith(b"[Vulkan Loader] INFO | LAYER: "):
+        return "bad-tag"
+    return "bad-body"
+
+
+def _layer_kind(name: bytes) -> str:
+    if name == LAYER:
+        return "gamescope"
+    if name.startswith(b"VK_LAYER_FROG_gamescope_wsi"):
+        return "gamescope-arch"
+    if name == b"VK_LAYER_MESA_device_select":
+        return "mesa-select"
+    if name.startswith(b"VK_LAYER_MESA_"):
+        return "mesa-other"
+    if name.startswith(b"VK_LAYER_VALVE_steam_overlay"):
+        return "valve-overlay"
+    if name.startswith(b"VK_LAYER_VALVE_steam_fossilize"):
+        return "valve-fossilize"
+    if name.startswith(b"VK_LAYER_VALVE_"):
+        return "valve-other"
+    return "other-layer"
+
+
+def _insertion_context(
+    offset: int, a: int, b: int, stack: list[bytes], device: list[bytes]
+) -> str:
+    if offset > b:
+        return "after-b"
+    if offset > a:
+        return "after-a"
+    if not stack:
+        return "pre"
+    if stack is device:
+        return "post-dev" if stack[-1] == b"<Device>" else "in-dev"
+    return "post-inst" if stack[-1] == b"<Drivers>" else "in-inst"
+
+
+def _insertion_summary(
+    data: bytes,
+    a: int,
+    b: int,
+    offset: int,
+    stack: list[bytes],
+    device: list[bytes],
+    kind: str,
+) -> str:
+    ctx = _insertion_context(offset, a, b, stack, device)
+    gamescope = other = syntax = late = instances = devices = 0
+    pos = 0
+    seen_load = False
+    for raw in io.BytesIO(data):
+        pos += len(raw)
+        line = raw[:-1]
+        if not seen_load and re.search(
+            rb"trace:loaddll:.*Loaded .*\\swap12\.exe\b", line, re.IGNORECASE
+        ):
+            seen_load = True
+        if not seen_load:
+            continue
+        if b"Insert instance layer" in line:
+            if pos > a:
+                late += 1
+            else:
+                matched = INSERT_ROW.fullmatch(line)
+                if not matched:
+                    syntax += 1
+                elif matched.group(1) == LAYER:
+                    gamescope += 1
+                else:
+                    other += 1
+        if pos <= a:
+            if b"vkCreateInstance layer callstack" in line:
+                instances += 1
+            elif b"vkCreateDevice layer callstack" in line:
+                devices += 1
+    counts = "".join(
+        _cap(n) for n in (gamescope, other, syntax, late, instances, devices)
+    )
+    return f"{ctx} {kind} {counts}"
 
 
 def require(ok: object, stage: str = "renderer") -> None:
@@ -83,19 +191,41 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
         if (
             b"Insert instance layer" in row
             or b"vkCreateInstance layer callstack" in row
+            or b"vkCreateDevice layer callstack" in row
         ):
             require(loaded, "executable")
         if b"Insert instance layer" in row:
-            require(not inserted and not stack and offset <= a, "insertion")
-            require(
-                re.fullmatch(
-                    rb'\[Vulkan Loader\] INFO \| LAYER: +Insert instance layer "'
-                    + LAYER
-                    + rb'" \(.+\)',
-                    row,
-                ),
-                "insertion",
-            )
+            matched = INSERT_ROW.fullmatch(row)
+            if not matched:
+                raise Rejection(
+                    "insertion-syntax",
+                    _insertion_summary(
+                        data, a, b, offset, stack, device, _syntax_kind(row)
+                    ),
+                )
+            layer_name = matched.group(1)
+            if layer_name != LAYER:
+                raise Rejection(
+                    "insertion-layer",
+                    _insertion_summary(
+                        data, a, b, offset, stack, device, _layer_kind(layer_name)
+                    ),
+                )
+            if inserted:
+                raise Rejection(
+                    "insertion-duplicate",
+                    _insertion_summary(data, a, b, offset, stack, device, "gamescope"),
+                )
+            if offset > a:
+                raise Rejection(
+                    "insertion-boundary",
+                    _insertion_summary(data, a, b, offset, stack, device, "gamescope"),
+                )
+            if stack:
+                raise Rejection(
+                    "insertion-order",
+                    _insertion_summary(data, a, b, offset, stack, device, "gamescope"),
+                )
             inserted = True
             expected = [*STACK, LAYER, b"||"]
         if b"vkCreateDevice layer callstack" in row:
@@ -225,7 +355,7 @@ def classify(data: bytes, xid: int, mapped: bool, a: int, b: int) -> str:
     return "override-requested" if flip[1] == b"true" else "fallback"
 
 
-def route(home: Path, lines: list[str]) -> tuple[str, str | None]:
+def diagnose(home: Path, lines: list[str]) -> tuple[str, str | None, str | None]:
     """Read only the caller's existing disposable file, after both drains."""
     try:
         pair = renderer(lines)
@@ -240,10 +370,16 @@ def route(home: Path, lines: list[str]) -> tuple[str, str | None]:
             )
             data = log.read(LIMIT + 1)
             require(len(data) == info.st_size, "log")
-        return classify(data, *pair), None
+        return classify(data, *pair), None, None
     except Rejection as exc:
-        return "unknown", str(exc)
+        return "unknown", exc.stage, exc.detail
     except OSError:
-        return "unknown", "log"
+        return "unknown", "log", None
     except ValueError:
-        return "unknown", "renderer"
+        return "unknown", "renderer", None
+
+
+def route(home: Path, lines: list[str]) -> tuple[str, str | None]:
+    """Return only the route verdict and optional fixed rejection stage."""
+    verdict, rejection, _ = diagnose(home, lines)
+    return verdict, rejection

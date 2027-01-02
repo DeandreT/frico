@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Only derived evidence leaves the disposable guest."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 import io
+import os
 from pathlib import Path
 import re
+import signal
 
 from placement import require
 from seat_swap import STAGES, check_present, record
@@ -433,4 +435,160 @@ def accepted(
         )
         and not results["timeout"]
         and wine == {"swap12": True, "steam": True}
+    )
+
+
+STOP_STEPS = (
+    "done",
+    "command",
+    "helper",
+    "wait",
+    "unit",
+    "pids",
+    "cgroup",
+    "journal",
+    "other",
+)
+STOP_GATES = (
+    "cmd-time",
+    "cmd-zero",
+    "helper-zero",
+    "drain-time",
+    "no-survivors",
+    "cgroup-known",
+    "cgroup-empty",
+    "no-restarts",
+    "inactive",
+    "dead",
+    "result-success",
+    "main-pid-zero",
+    "main-exited",
+    "main-status-zero",
+    "stop-post",
+)
+STOP_INFO_PATTERN = (
+    rb"(?:" + b"|".join(name.encode() for name in STOP_STEPS) + rb") "
+    rb"(?:zero|timeout|nonzero|signal|\?) "
+    rb"(?:zero|exited|sigterm|sigkill|signal|other|missed|pre-gone|alive|absent|\?) "
+    rb"(?:ok|missing|duplicate|timeout-kill|timeout|sigterm|sigkill|signal|exit-code|other|\?) "
+    rb"[01?]{%d}" % len(STOP_GATES)
+)
+
+
+def stop_command_state(rc: int | None, late: bool | None) -> str:
+    if late is None or rc is None:
+        return "?"
+    if late:
+        return "timeout"
+    if rc == 0:
+        return "zero"
+    return "nonzero" if rc > 0 else "signal"
+
+
+def stop_helper_state(has_helper: bool, wait: int | None, observed: str | None) -> str:
+    if not has_helper:
+        return "absent"
+    if wait is None:
+        if observed in ("missed", "pre-gone", "alive"):
+            return observed
+        return "?"
+    if wait < 0:
+        return "other"
+    if wait == 0:
+        return "zero"
+    if os.WIFEXITED(wait):
+        return "exited"
+    if os.WIFSIGNALED(wait):
+        sig = os.WTERMSIG(wait)
+        if sig == signal.SIGTERM:
+            return "sigterm"
+        if sig == signal.SIGKILL:
+            return "sigkill"
+        return "signal"
+    return "other"
+
+
+def stop_post_state(post: Sequence[str] | None) -> str:
+    if post is None:
+        return "?"
+    if not post:
+        return "missing"
+    if len(post) > 1:
+        return "duplicate"
+    if post[0] == "SWAP_STOP success exited 0":
+        return "ok"
+    parts = post[0].split()
+    if not parts or parts[0] != "SWAP_STOP" or len(parts) > 4:
+        return "other"
+    result = parts[1] if len(parts) > 1 else ""
+    code = parts[2] if len(parts) > 2 else ""
+    status = parts[3] if len(parts) > 3 else ""
+    if result == "timeout":
+        return (
+            "timeout-kill"
+            if code == "killed" and status in ("KILL", "9")
+            else "timeout"
+        )
+    if code == "killed" and status in ("TERM", "15"):
+        return "sigterm"
+    if code == "killed" and status in ("KILL", "9"):
+        return "sigkill"
+    if code in ("killed", "dumped") or result in (
+        "signal",
+        "core-dump",
+        "oom-kill",
+        "watchdog",
+    ):
+        return "signal"
+    if (code == "exited" and status != "0") or result == "exit-code":
+        return "exit-code"
+    return "other"
+
+
+def stop_info_summary(
+    step: str,
+    *,
+    cmd_rc: int | None = None,
+    cmd_late: bool | None = None,
+    has_helper: bool = False,
+    helper_wait: int | None = None,
+    helper_observed: str | None = None,
+    drain_late: bool | None = None,
+    remaining: int | None = None,
+    cgroup_known: bool | None = None,
+    cgroup_empty: bool | None = None,
+    unit: Mapping[str, str] | None = None,
+    post: Sequence[str] | None = None,
+) -> str:
+    """Summarize every stop and drain predicate independently of short-circuiting."""
+    checks: tuple[bool | None, ...] = (
+        None if cmd_late is None else not cmd_late,
+        None if cmd_rc is None else cmd_rc == 0,
+        None
+        if (has_helper and helper_wait is None and helper_observed is None)
+        else helper_wait == 0,
+        None if drain_late is None else not drain_late,
+        None if remaining is None else remaining == 0,
+        cgroup_known,
+        cgroup_empty,
+        None if unit is None else unit.get("NRestarts") == "0",
+        None if unit is None else unit.get("ActiveState") == "inactive",
+        None if unit is None else unit.get("SubState") == "dead",
+        None if unit is None else unit.get("Result") == "success",
+        None if unit is None else unit.get("MainPID") == "0",
+        None if unit is None else unit.get("ExecMainCode") == "1",
+        None if unit is None else unit.get("ExecMainStatus") == "0",
+        None if post is None else list(post) == ["SWAP_STOP success exited 0"],
+    )
+    bits = "".join(
+        "?" if state is None else ("1" if state else "0") for state in checks
+    )
+    return " ".join(
+        (
+            step if step in STOP_STEPS else "other",
+            stop_command_state(cmd_rc, cmd_late),
+            stop_helper_state(has_helper, helper_wait, helper_observed),
+            stop_post_state(post),
+            bits,
+        )
     )

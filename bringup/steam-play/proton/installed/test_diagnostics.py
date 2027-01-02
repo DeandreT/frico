@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Generated observer, stage, verifier and receipt controls. No QEMU or guest."""
 
+from collections.abc import Sequence
 from contextlib import chdir, redirect_stderr, redirect_stdout
+import errno
 import io
 import os
 from pathlib import Path
+import signal
 import subprocess as sp
 import sys
 import tempfile
@@ -18,7 +21,7 @@ import host
 import seat_identity
 import seat_swap
 import system_observer as observer
-from test_wsi import pair, stream
+from test_wsi import INSERT, pair, stream
 
 
 class Diagnostics(unittest.TestCase):
@@ -237,6 +240,27 @@ class Diagnostics(unittest.TestCase):
         self.assertNotIn("PRIVATE_CANARY", output)
         report = self.verifier_report(*output.encode().splitlines(keepends=True))
         self.assertIn("detail wsi unknown\ndetail wsi-rejection swapchain\n", report)
+        self.assertNotIn("wsi-insert", report)
+        bad_insert = data.replace(
+            INSERT,
+            b'[Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_MESA_device_select" (/PRIVATE_CANARY.so)\n'
+            + INSERT,
+        )
+        text_bad = text.replace(
+            f"first {len(data)}", f"first {len(bad_insert)}"
+        ).replace(f"second {len(data)}", f"second {len(bad_insert)}")
+        log.write_bytes(bad_insert)
+        output = self.observation(text_bad.encode(), 0, success=True)
+        self.assertNotIn("PRIVATE_CANARY", output)
+        self.assertIn("SWAP_DETAIL wsi unknown insertion-layer\n", output)
+        self.assertIn("SWAP_DETAIL wsi-insert pre mesa-select 110011\n", output)
+        report = self.verifier_report(*output.encode().splitlines(keepends=True))
+        self.assertIn(
+            "detail wsi unknown\n"
+            "detail wsi-rejection insertion-layer\n"
+            "detail wsi-insert context pre kind mesa-select gamescope 1 other 1 syntax 0 late 0 instances 1 devices 1\n",
+            report,
+        )
         log.unlink()
         self.assertIn(
             "SWAP_DETAIL wsi unknown log\n",
@@ -256,6 +280,20 @@ class Diagnostics(unittest.TestCase):
             report = self.verifier_report(*records)
             self.assertIn("detail wsi unknown\n", report)
             self.assertNotIn("wsi-rejection", report)
+            self.assertNotIn("wsi-insert", report)
+            self.assertNotIn("PRIVATE_CANARY", report)
+        ins_row = b"SWAP_DETAIL wsi unknown insertion-layer\r\n"
+        det_row = b"SWAP_DETAIL wsi-insert pre mesa-select 110011\r\n"
+        for records in (
+            (ins_row,),
+            (ins_row, det_row, det_row),
+            (ins_row, det_row.rstrip()),
+            (ins_row, det_row.replace(b"mesa-select", b"PRIVATE_CANARY")),
+        ):
+            report = self.verifier_report(*records)
+            self.assertIn("detail wsi unknown\n", report)
+            self.assertIn("detail wsi-rejection insertion-layer\n", report)
+            self.assertIn("detail wsi-insert unknown\n", report)
             self.assertNotIn("PRIVATE_CANARY", report)
 
     def test_primary_and_cleanup(self) -> None:
@@ -470,6 +508,7 @@ class Diagnostics(unittest.TestCase):
             ("gates", "1" * len(evidence.GATES)),
             ("vrquery", "failed"),
             ("startup420", "within"),
+            ("stop-info", "done zero zero ok " + "1" * len(evidence.STOP_GATES)),
         ):
             row = f"SWAP_DETAIL {key} {value}\r\n".encode()
             for records in (
@@ -481,6 +520,362 @@ class Diagnostics(unittest.TestCase):
                 report = self.verifier_report(*records)
                 self.assertIn("detail " + key + " unknown\n", report)
                 self.assertNotIn("PRIVATE_CANARY", report)
+
+    def test_stop_localization_and_races(self) -> None:
+        def stat_row(state: str, start: str = "6", exit_code: int = 0) -> list[str]:
+            fields = ["0"] * 50
+            fields[0] = state
+            fields[19] = start
+            fields[49] = str(exit_code)
+            return fields
+
+        good_unit = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Result": "success",
+            "MainPID": "0",
+            "ExecMainCode": "1",
+            "ExecMainStatus": "0",
+            "NRestarts": "0",
+        }
+        deactivating = {
+            **good_unit,
+            "ActiveState": "deactivating",
+            "SubState": "stop-post",
+        }
+        failed_timeout = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Result": "timeout",
+            "MainPID": "0",
+            "ExecMainCode": "2",
+            "ExecMainStatus": "9",
+            "NRestarts": "0",
+        }
+
+        def run_stop(
+            *,
+            group: str = "/user.slice/steam.service",
+            helper: tuple[int, str] | None = (5, "6"),
+            polls: Sequence[int | None] | None = None,
+            rc: int = 0,
+            popen_exc: Exception | None = None,
+            statuses: Sequence[list[str] | Exception] | None = None,
+            units: Sequence[dict[str, str] | Exception] | None = None,
+            pids_list: Sequence[list[int] | Exception] | None = None,
+            journals: Sequence[str | Exception] | None = None,
+            times: Sequence[float] | None = None,
+            cgroup_root: Path | None = None,
+            expect_ok: bool = False,
+            expect_exc: type[Exception] = ValueError,
+        ) -> tuple[str, str, Mock]:
+            proc = Mock()
+            poll_seq = list(polls if polls is not None else [None, 0, 0])
+            poll_last = poll_seq[-1]
+
+            def do_poll() -> int | None:
+                return poll_seq.pop(0) if poll_seq else poll_last
+
+            proc.poll.side_effect = do_poll
+            proc.wait.return_value = rc
+            popen = (
+                Mock(side_effect=popen_exc) if popen_exc else Mock(return_value=proc)
+            )
+
+            def stepper(seq: Sequence[object]) -> object:
+                items = list(seq)
+                last = items[-1] if items else None
+
+                def fn(*_args: object, **_kwargs: object) -> object:
+                    val = items.pop(0) if items else last
+                    if isinstance(val, Exception):
+                        raise val
+                    return val
+
+                return fn
+
+            cg_base = cgroup_root or (self.tmp / "cg-default")
+            if cgroup_root is None and group:
+                cg_dir = cg_base / group.lstrip("/")
+                cg_dir.mkdir(parents=True, exist_ok=True)
+                (cg_dir / "cgroup.events").write_text("populated 0\n")
+
+            with (
+                patch.object(observer.base, "CGROUP", cg_base),
+                patch.object(observer.sp, "Popen", popen),
+                patch.object(
+                    observer.base,
+                    "status",
+                    side_effect=stepper(
+                        list(statuses)
+                        if statuses is not None
+                        else [stat_row("S"), stat_row("Z", exit_code=0)]
+                    ),
+                ),
+                patch.object(
+                    observer,
+                    "unit",
+                    side_effect=stepper(
+                        list(units) if units is not None else [good_unit]
+                    ),
+                ),
+                patch.object(
+                    observer.base,
+                    "pids",
+                    side_effect=stepper(
+                        list(pids_list) if pids_list is not None else [[]]
+                    ),
+                ),
+                patch.object(
+                    observer.base,
+                    "command",
+                    side_effect=stepper(
+                        list(journals)
+                        if journals is not None
+                        else ["SWAP_STOP success exited 0\n"]
+                    ),
+                ),
+                patch.object(
+                    observer,
+                    "clock",
+                    side_effect=stepper(list(times) if times is not None else [10.0]),
+                ),
+                patch.object(observer, "sleep"),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                if expect_ok:
+                    observer.stop(group, helper)
+                    print("SWAP_DETAIL stop passed", flush=True)
+                else:
+                    with self.assertRaises(expect_exc):
+                        observer.stop(group, helper)
+                    print("SWAP_DETAIL stop unverified", flush=True)
+            console = out.getvalue()
+            self.assertNotIn("PRIVATE_CANARY", console)
+            for row in console.encode().splitlines(keepends=True):
+                if b"SWAP_DETAIL " in row:
+                    self.assertLessEqual(len(row), 80)
+            report = self.verifier_report(*console.encode().splitlines(keepends=True))
+            return console, report, proc
+
+        # 1. Clean pass resolving helper-poll, deactivating transition, cgroup removal (ENOENT/ENODEV) and journal-flush races.
+        cg_removed = self.tmp / "cg-removed"
+        cg_removed.mkdir()
+        console, report, _ = run_stop(
+            polls=[
+                0,
+                0,
+                0,
+            ],  # command exits before loop body runs; post-wait poll catches Z!
+            statuses=[stat_row("S"), stat_row("Z", exit_code=0)],
+            units=[deactivating, good_unit, good_unit],
+            journals=["", "SWAP_STOP success exited 0\n"],
+            times=[10.0, 10.1, 10.2, 10.5, 10.8, 11.0, 11.2, 11.5],
+            cgroup_root=cg_removed,
+            expect_ok=True,
+        )
+        self.assertIn(
+            "SWAP_DETAIL stop-info done zero zero ok 111111111111111\n", console
+        )
+        self.assertIn("detail stop passed\n", report)
+        self.assertIn(
+            "detail stop-info step done command zero helper zero post ok gates passed\n",
+            report,
+        )
+
+        # ENODEV race during kernfs read after rmdir succeeds only when dir is gone.
+        cg_enodev = self.tmp / "cg-enodev"
+        cg_enodev.mkdir()
+        real_read = Path.read_text
+
+        def enodev_read(path: Path) -> str:
+            if path.name == "cgroup.events":
+                raise OSError(errno.ENODEV, "removed")
+            return real_read(path)
+
+        with patch.object(Path, "read_text", enodev_read):
+            _, report, _ = run_stop(cgroup_root=cg_enodev, expect_ok=True)
+        self.assertIn("detail stop passed\n", report)
+        self.assertIn("gates passed\n", report)
+
+        # Unexpected cgroup error (EACCES) fails at step cgroup without leaking details.
+        def eacces_read(path: Path) -> str:
+            if path.name == "cgroup.events":
+                raise PermissionError(errno.EACCES, "PRIVATE_CANARY")
+            return real_read(path)
+
+        with patch.object(Path, "read_text", eacces_read):
+            _, report, _ = run_stop(expect_exc=PermissionError)
+        self.assertIn(
+            "detail stop-info step cgroup command zero helper zero post ? "
+            "unreached drain-time, cgroup-empty, stop-post\n",
+            report,
+        )
+
+        drain_timeout = [10.0, 10.1, 10.2, 10.3, 10.4, 50.0]
+
+        # ENOENT while cgroup directory still exists stays fail-closed (cgroup-empty=0).
+        cg_survives = self.tmp / "cg-survives"
+        (cg_survives / "user.slice/steam.service").mkdir(parents=True)
+        _, report, _ = run_stop(
+            cgroup_root=cg_survives,
+            times=drain_timeout,
+        )
+        self.assertIn("detail stop unverified\n", report)
+        self.assertIn("cgroup-empty", report)
+
+        # 2. Helper outcomes: missed, pre-gone, alive, exited, sigterm, sigkill, signal, absent.
+        for label, helper, statuses, expected_helper in (
+            ("missed-gone", (5, "6"), [stat_row("S"), FileNotFoundError()], "missed"),
+            (
+                "missed-reused",
+                (5, "6"),
+                [stat_row("S"), stat_row("S", start="99")],
+                "missed",
+            ),
+            ("pre-gone", (5, "6"), [ProcessLookupError()], "pre-gone"),
+            ("alive", (5, "6"), [stat_row("S")], "alive"),
+            (
+                "exited",
+                (5, "6"),
+                [stat_row("S"), stat_row("Z", exit_code=256)],
+                "exited",
+            ),
+            (
+                "sigterm",
+                (5, "6"),
+                [stat_row("S"), stat_row("Z", exit_code=signal.SIGTERM)],
+                "sigterm",
+            ),
+            (
+                "sigkill",
+                (5, "6"),
+                [stat_row("S"), stat_row("Z", exit_code=signal.SIGKILL)],
+                "sigkill",
+            ),
+            (
+                "signal",
+                (5, "6"),
+                [stat_row("S"), stat_row("Z", exit_code=signal.SIGSEGV)],
+                "signal",
+            ),
+            ("absent", None, [], "absent"),
+        ):
+            with self.subTest(helper_case=label):
+                _, report, _ = run_stop(helper=helper, statuses=statuses)
+                self.assertIn("detail stop unverified\n", report)
+                self.assertIn(
+                    f"detail stop-info step done command zero helper {expected_helper} post ok failed helper-zero\n",
+                    report,
+                )
+
+        # 3. systemd TimeoutStopUSec SIGKILL settles immediately without burning drain window.
+        _, report, _ = run_stop(
+            statuses=[stat_row("S"), stat_row("Z", exit_code=signal.SIGKILL)],
+            units=[failed_timeout],
+            journals=["SWAP_STOP timeout killed KILL\n"],
+            times=[10.0, 20.0, 20.1, 20.2, 20.3],
+        )
+        self.assertIn(
+            "detail stop-info step done command zero helper sigkill post timeout-kill "
+            "failed helper-zero, inactive, dead, result-success, main-exited, main-status-zero, stop-post\n",
+            report,
+        )
+
+        # 4. Stop-post variants and canary redaction.
+        for journal_text, expected_post in (
+            ("SWAP_STOP success killed TERM\n", "sigterm"),
+            ("SWAP_STOP exit-code exited 2\n", "exit-code"),
+            ("SWAP_STOP success exited 0\nSWAP_STOP success exited 0\n", "duplicate"),
+            ("SWAP_STOP PRIVATE_CANARY\n", "other"),
+            ("", "missing"),
+        ):
+            with self.subTest(post=expected_post):
+                times = (
+                    [10.0, 10.1, 10.2, 10.3, 10.4, 10.5, 50.0]
+                    if expected_post == "missing"
+                    else [10.0]
+                )
+                _, report, _ = run_stop(journals=[journal_text], times=times)
+                self.assertIn(f"post {expected_post} failed stop-post\n", report)
+
+        # 5. Stop command timeout at exact deadline kills child and records cmd-time + cmd-zero.
+        _, report, proc = run_stop(
+            polls=[None, None, None],
+            rc=-9,
+            times=[10.0, 45.0, 45.1, 45.2],
+        )
+        proc.kill.assert_called_once()
+        self.assertIn("command timeout ", report)
+        self.assertIn("failed cmd-time, cmd-zero", report)
+
+        # 6. Nonzero command exit, survivors, empty group and step exceptions.
+        _, report, _ = run_stop(rc=1)
+        self.assertIn("command nonzero ", report)
+        self.assertIn("failed cmd-zero", report)
+
+        _, report, _ = run_stop(
+            pids_list=[[99]],
+            times=drain_timeout,
+        )
+        self.assertIn("failed drain-time, no-survivors", report)
+
+        _, report, _ = run_stop(
+            group="",
+            times=drain_timeout,
+        )
+        self.assertIn("failed drain-time, cgroup-known, cgroup-empty", report)
+
+        for step_name, report in (
+            (
+                "command",
+                run_stop(popen_exc=OSError("PRIVATE_CANARY"), expect_exc=OSError)[1],
+            ),
+            (
+                "unit",
+                run_stop(
+                    units=[RuntimeError("PRIVATE_CANARY")], expect_exc=RuntimeError
+                )[1],
+            ),
+            (
+                "pids",
+                run_stop(
+                    pids_list=[RuntimeError("PRIVATE_CANARY")], expect_exc=RuntimeError
+                )[1],
+            ),
+            (
+                "journal",
+                run_stop(
+                    journals=[RuntimeError("PRIVATE_CANARY")], expect_exc=RuntimeError
+                )[1],
+            ),
+        ):
+            with self.subTest(exception_step=step_name):
+                self.assertIn(f"detail stop-info step {step_name} ", report)
+                self.assertIn("unreached ", report)
+
+        # Exception during helper wait reaps an active stop command cleanly.
+        _, report, proc = run_stop(
+            polls=[None, None],
+            statuses=[stat_row("S"), RuntimeError("PRIVATE_CANARY")],
+            times=[10.0, 10.1, 10.2],
+            expect_exc=RuntimeError,
+        )
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once()
+        self.assertIn("detail stop-info step helper ", report)
+
+        # Worst-case stop-info wire row stays within 80 bytes.
+        worst = (
+            b"SWAP_DETAIL stop-info command timeout pre-gone timeout-kill "
+            + b"0" * len(evidence.STOP_GATES)
+            + b"\r\n"
+        )
+        self.assertLessEqual(len(worst), 80)
+        self.assertIn(
+            "step command command timeout helper pre-gone post timeout-kill",
+            self.verifier_report(worst),
+        )
 
     def test_drawable_unavailable(self) -> None:
         window = ["/usr/bin/python3", "seat_pixels.py", "window"]
@@ -805,6 +1200,7 @@ raise SystemExit(rc)
                     "detail wine zero unknown",
                     "detail steamvr failed",
                     "detail stop unknown",
+                    "detail stop-info unknown",
                     "detail startup420 unknown",
                     "detail primary unknown",
                     "detail agreement unknown",
