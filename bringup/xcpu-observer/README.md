@@ -161,6 +161,62 @@ The embedding caller supplies these inputs:
   the reference if symbols are hidden, the send is inlined, or any part
   of the match is uncertain. The library cannot authenticate caller inputs.
 
+## Offline managed stop
+
+For the [direct-server control](../../xr/driver/FRAME_KMS.md#explicit-unit-stop-with-the-pico-background-client),
+start the private observer outside the unit before activation. Discover the
+exact leaf independently and call `Series::observe_until_exit` once. Use
+the same manager checks as above. Only the closing query may also accept
+`deactivating` with the same invocation and leaf. Supply a nonblocking
+check for the pinned compositor's pidfd exit. It closes the snapshot
+promptly, with a 60 s ceiling from arming. A timeout cannot replace exit
+evidence. Never hold the service open for the reader. If teardown wins
+the race, record unavailable.
+
+Pin the original compositor by pidfd, birth ticks, executable and cgroup.
+Record a monotonic timestamp bracketed by live checks. Before consuming
+`Summary` with `local`, use `timing_for(pid, live_ns)` to check the process
+and lifetime. Keep timestamps private. On the guest's `CLOCK_MONOTONIC`
+timeline (nanoseconds; multiply manager and journal microseconds by 1,000):
+
+* Record arming, exec, generation, delivery, leader exit and capture end.
+  Generation describes the sending context and group target. Delivery
+  identifies the receiving thread, which can differ. Record pidfd readiness,
+  independent wait status or signal notice and report time separately.
+  Neither a kill decision nor a delayed journal entry dates generation.
+* Independently bracket reads of the pinned process's `Max cpu time`
+  (seconds) and `Max realtime timeout` (microseconds), soft and hard,
+  from discovery through exit. Compare the last complete read ending
+  before generation with the first starting afterwards. Discard reads
+  spanning generation. A later sample can still precede a kernel update.
+  Preserve gaps. Use the existing [root-status `--xcpu` filter](../root-status/README.md#compositor-sigxcpu-limits)
+  for terminal metadata only. Its summary alone cannot join an invocation.
+  Never infer an initial value by subtracting a second from a later one.
+* For the same verified kernel as `with_rt_sender`, optionally chain
+  `with_cpu_sender` with the distinct return PC after the process CPU
+  soft-limit send. Check aggregate CPU time against the seconds limit
+  converted to nanoseconds and the subsequent one-second increment.
+  Require a unique call distinct from RT, deadline and hard-limit paths.
+  Withhold uncertain references. `Timing::cpu_soft` and `rt=soft` require
+  the respective adjacent frame match. Conflicting matches support neither.
+  A kernel code alone leaves the source open; a user signal describes an
+  observed self-send. Outside-leaf generation can leave an unpaired delivery.
+* Preserve all stop gates. Record WirePlumber's request, original server,
+  observer and Pulse readiness, any spontaneous quit or loss, dispatch,
+  authenticated selector interval, shutdown IPC and quit initiator, job
+  completion, audio release and session teardown independently. Bracket
+  wall-clock log conversions with paired clock reads; leave overlapping
+  intervals unordered. Generation before dispatch excludes that request
+  as the trigger. Later generation alone cannot implicate shutdown.
+
+Qualify with a disconnected synthetic manager first. Let an ordinary
+generated child wait on a pipe, send itself signal 24 after synthetic
+stop IPC and have its parent reap it. Check both manager boundaries,
+the private timing join, independent status, service result and leaf
+removal. A synthetic stop can leave time for the closing query; the real
+selector offers no such guarantee. Keep the packaged service, scheduling,
+limits, watchdogs and application unchanged in the measured control.
+
 ## Scope and interpretation
 
 Use only existing access to cgroup v2, tracefs event descriptions and

@@ -23,6 +23,7 @@ enum Kind {
     Generate {
         code: u32,
         rt: bool,
+        cpu: bool,
         frames: Vec<u64>,
     },
     Deliver(u32),
@@ -117,6 +118,7 @@ fn sample(b: &[u8], delivery: bool, leaf: u64, sender: Option<&RtSender>) -> Opt
     let mut kernel = false;
     let mut previous = 0;
     let mut matched = false;
+    let mut cpu = false;
     let mut frames = Vec::new();
     for index in 0..count {
         let pc = wide(b, cursor)?;
@@ -132,6 +134,9 @@ fn sample(b: &[u8], delivery: bool, leaf: u64, sender: Option<&RtSender>) -> Opt
         } else if kernel {
             matched |= sender
                 .is_some_and(|s| s.send_signal_locked.contains(&previous) && pc == s.soft_return);
+            cpu |= sender.is_some_and(|s| {
+                s.send_signal_locked.contains(&previous) && Some(pc) == s.cpu_return
+            });
             previous = pc;
         } else if user && !delivery && frames.len() < 12 {
             frames.push(pc);
@@ -158,7 +163,8 @@ fn sample(b: &[u8], delivery: bool, leaf: u64, sender: Option<&RtSender>) -> Opt
         }
         Kind::Generate {
             code,
-            rt: code == 128 && matched,
+            rt: code == 128 && matched && !cpu,
+            cpu: code == 128 && cpu && !matched,
             frames,
         }
     };
@@ -177,7 +183,16 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
         .filter(|e| matches!(e.kind, Kind::Generate { .. } | Kind::Deliver(_)));
     let (a, b) = (signals.next()?, signals.next()?);
     let (g, d) = if a.at < b.at { (a, b) } else { (b, a) };
-    let (Kind::Generate { code, rt, frames }, Kind::Deliver(received)) = (&g.kind, &d.kind) else {
+    let (
+        Kind::Generate {
+            code,
+            rt,
+            cpu,
+            frames,
+        },
+        Kind::Deliver(received),
+    ) = (&g.kind, &d.kind)
+    else {
         return None;
     };
     if signals.next().is_some() || code != received || g.pid != d.pid || g.at >= d.at {
@@ -192,6 +207,7 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
     if !process().any(|e| e.tid == g.pid && matches!(e.kind, Kind::Exec(true))) {
         return None;
     }
+    let mut leader_exit = None;
     for tid in [g.pid, g.tid, d.tid] {
         let thread = || process().filter(|e| e.tid == tid);
         let born = only(
@@ -204,6 +220,9 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
                 .filter(|e| matches!(e.kind, Kind::Exit))
                 .map(|e| e.at),
         )?;
+        if tid == g.pid {
+            leader_exit = Some(exit);
+        }
         // A queued group signal survives its sender. Only a distinct
         // nonleader sender may exit between generation and delivery.
         let required_through = if tid == g.pid || tid == d.tid {
@@ -260,6 +279,16 @@ pub(super) fn resolve(all: &[Record], window: Range<u64>, site: &Range<u64>) -> 
         }
     }
     Some(Summary {
+        pid: g.pid,
+        timing: crate::Timing {
+            cpu_soft: *cpu,
+            armed: window.start,
+            exec,
+            generated: g.at,
+            delivered: d.at,
+            leader_exit: leader_exit?,
+            closed: window.end,
+        },
         restart: false,
         different: g.tid != d.tid,
         kernel: *code == 128,

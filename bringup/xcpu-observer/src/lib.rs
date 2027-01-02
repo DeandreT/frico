@@ -20,7 +20,8 @@ pub const UNIT: &str =
 const EXE: &str = "/opt/steamvr/bin/linuxarm64/vrcompositor";
 
 /// Construct only from a fresh manager observation of the exact active or
-/// activating unit. Never infer an invocation from MainPID or NRestarts.
+/// activating unit (also deactivating for the closing stop query).
+/// Never infer an invocation from MainPID or NRestarts.
 #[derive(PartialEq, Eq)]
 pub struct Invocation([u8; 16]);
 
@@ -41,6 +42,7 @@ pub struct Site {
 struct RtSender {
     send_signal_locked: Range<u64>,
     soft_return: u64,
+    cpu_return: Option<u64>,
 }
 
 impl Site {
@@ -76,7 +78,21 @@ impl Site {
             self.rt = Some(RtSender {
                 send_signal_locked,
                 soft_return,
+                cpu_return: None,
             });
+        }
+        self
+    }
+
+    /// Optional distinct return PC from the verified process CPU soft-limit
+    /// branch in the same image and relocation as `with_rt_sender`.
+    pub fn with_cpu_sender(mut self, pc: u64) -> Self {
+        if let Some(s) = &mut self.rt {
+            s.cpu_return = (pc >> 63 == 1
+                && pc.is_multiple_of(4)
+                && pc != s.soft_return
+                && !s.send_signal_locked.contains(&pc))
+            .then_some(pc);
         }
         self
     }
@@ -89,8 +105,22 @@ enum Frame {
     Unknown,
 }
 
-/// Only categorical data leaves the capture. No timestamps, IDs or frames.
+/// Private guest CLOCK_MONOTONIC nanoseconds, never included in `local`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// Exact process CPU soft-limit sender match. False means unknown.
+    pub cpu_soft: bool,
+    pub armed: u64,
+    pub exec: u64,
+    pub generated: u64,
+    pub delivered: u64,
+    pub leader_exit: u64,
+    pub closed: u64,
+}
+
 pub struct Summary {
+    pid: u32,
+    timing: Timing,
     restart: bool,
     different: bool,
     kernel: bool,
@@ -99,6 +129,13 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// Join only to a pidfd-pinned compositor sampled alive at `live_ns`.
+    /// The caller separately verifies birth, executable and leaf membership.
+    pub fn timing_for(&self, pid: u32, live_ns: u64) -> Option<&Timing> {
+        (pid == self.pid && (self.timing.exec..self.timing.leader_exit).contains(&live_ns))
+            .then_some(&self.timing)
+    }
+
     pub fn local(result: Option<Self>) -> String {
         let Some(s) = result else {
             return "xcpu1 unavailable".into();
@@ -151,7 +188,28 @@ impl Series {
             return None;
         }
         let leaf = leaf::Leaf::open()?;
-        self.observe_leaf(leaf, site, duration, manager)
+        self.observe_leaf(leaf, site, duration, manager, || false)
+    }
+
+    /// Managed stop only. Arm independently at leaf discovery. Close promptly
+    /// on a nonblocking pidfd exit check, before the manager removes the leaf.
+    /// The closing query may see the same invocation deactivating.
+    pub fn observe_until_exit(
+        &mut self,
+        site: &Site,
+        manager: impl FnMut() -> Option<Invocation>,
+        exited: impl FnMut() -> bool,
+    ) -> Option<Summary> {
+        if self.done || !cfg!(target_arch = "aarch64") {
+            return None;
+        }
+        self.observe_leaf(
+            leaf::Leaf::open()?,
+            site,
+            Duration::from_secs(60),
+            manager,
+            exited,
+        )
     }
 
     fn observe_leaf(
@@ -160,12 +218,13 @@ impl Series {
         site: &Site,
         duration: Duration,
         mut manager: impl FnMut() -> Option<Invocation>,
+        exited: impl FnMut() -> bool,
     ) -> Option<Summary> {
         let before = manager()?;
         if self.first.as_ref() == Some(&before) {
             return None;
         }
-        let summary = capture(&leaf, site, duration)?;
+        let summary = capture(&leaf, site, duration, exited)?;
         let after = manager()?;
         self.accept(before, after, leaf.current(), summary)
     }
@@ -222,7 +281,9 @@ impl Startup {
                 && self.previous != Some(leaf.id)
             {
                 self.previous = Some(leaf.id);
-                return self.series.observe_leaf(leaf, site, window, manager);
+                return self
+                    .series
+                    .observe_leaf(leaf, site, window, manager, || false);
             }
             std::thread::sleep(Duration::from_millis(3));
         }
@@ -230,7 +291,12 @@ impl Startup {
     }
 }
 
-fn capture(leaf: &leaf::Leaf, site: &Site, duration: Duration) -> Option<Summary> {
+fn capture(
+    leaf: &leaf::Leaf,
+    site: &Site,
+    duration: Duration,
+    mut exited: impl FnMut() -> bool,
+) -> Option<Summary> {
     let meta = site.file.metadata().ok()?;
     let cpus = leaf::cpus()?;
     let ids = [perf::event(false)?, perf::event(true)?];
@@ -248,7 +314,7 @@ fn capture(leaf: &leaf::Leaf, site: &Site, duration: Duration) -> Option<Summary
     }
     let start = perf::clock()?;
     let deadline = Instant::now() + duration;
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && !exited() {
         if !leaf.current() || leaf::cpus()? != cpus {
             return None;
         }
@@ -283,6 +349,16 @@ fn require_matching_manager_and_leaf_for_each_distinct_result() {
     let mut series = Series::default();
     let id = |value| Invocation::new(UNIT, [value; 16]).unwrap();
     let sample = || Summary {
+        pid: 1,
+        timing: Timing {
+            cpu_soft: false,
+            armed: 0,
+            exec: 1,
+            generated: 2,
+            delivered: 3,
+            leader_exit: 4,
+            closed: 5,
+        },
         restart: false,
         different: true,
         kernel: true,
