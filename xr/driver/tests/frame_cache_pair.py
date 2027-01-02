@@ -2,6 +2,7 @@
 """One private cold/warm pair. Never accept a pre-populated cache image."""
 
 import argparse
+from collections import Counter
 from contextlib import redirect_stdout
 import hashlib
 from io import StringIO
@@ -10,13 +11,17 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from frame_draw import describe, window
 from frame_first import TrialFailure, explain
 from frame_kms_guest import boot
 from frame_trace import decode
 
+OUTCOMES = ("no object", "other", "carried", "compiled", "unknown origin", "multiple")
+STAGES = {1: "fragment", 2: "vertex"}
 
-def objects(lines: list[bytes], arm: str) -> list[int]:
-    """Attribute whole-worker totals, independent of the rolling draw prefix."""
+
+def objects(lines: list[bytes], arm: str) -> Counter[str]:
+    """Cross-check stage-tagged samples against every retained LLVM completion."""
     markers = [s for s in lines if s.startswith(b"FRAME-CACHE ")]
     if markers != [
         f"FRAME-CACHE {edge} {arm}".encode() for edge in ("begin", "end")
@@ -28,31 +33,76 @@ def objects(lines: list[bytes], arm: str) -> list[int]:
             explain(events)
     except TrialFailure:
         pass  # Scored independently by boot; structural errors still propagate.
-    reaps = [s.split() for s in lines if s.startswith(b"BOOT-REAP vrcompositor ")]
-    snapshot = next(s for s in lines if s.startswith(b"TRACE-SLOTS "))
-    if (
-        len(reaps) != 1
-        or len(reaps[0]) != 3
-        or not max(e.ns for e in events) <= int(reaps[0][2]) <= int(snapshot.split()[2])
-    ):
-        raise ValueError("Missing compositor exit boundary")
-    cursor, header, sample = (e for e in events if e.kind in (51, 56, 58))
+    cursor, header = (e for e in events if e.kind in (51, 56))
     job = (cursor.call, cursor.x, cursor.y)
     (execute,) = (e for e in events if e.kind == 44 and (e.call, e.x, e.y) == job)
-    counts = [(sample.result >> shift) & 1023 for shift in range(0, 60, 10)]
     if (
-        (cursor.kind, header.kind, sample.kind) != (51, 56, 58)
+        (cursor.kind, header.kind) != (51, 56)
         or execute.result != 1
         or execute.slot >= cursor.slot
-        or not execute.ns <= cursor.ns <= header.ns <= sample.ns
-        or any(
-            (e.chain, e.call, e.x, e.y) != (1, *job) for e in (cursor, header, sample)
-        )
-        or not 0 < sample.result < 1 << 60
-        or not 5 * sum(counts) <= header.result <= 16383
-        or (arm == "cold" and (counts[0] or counts[3]))
+        or execute.ns > cursor.ns
+        or cursor.chain != 1
     ):
-        raise ValueError("Inconsistent worker cache counts")
+        raise ValueError("Inconsistent cache worker")
+    marks = window(events, lines)
+    if not marks or describe(events, lines) == "unknown":
+        raise ValueError("Unverified cache timing window")
+    samples: dict[int, int] = {}
+    counts: Counter[str] = Counter()
+    words = [e for e in events if e.kind == 58]
+    timings = [e for e in events if e.kind == 57]
+    previous = 0
+    for index, word in enumerate(words):
+        if (
+            index >= 12
+            or not 0 < word.result < 1 << 60
+            or (word.chain, word.call, word.x, word.y) != (1, *job)
+            or word.ns < header.ns
+        ):
+            raise ValueError("Invalid cache word")
+        for shift in (0, 20, 40):
+            item = (word.result >> shift) & 0xFFFFF
+            if not item and index == len(words) - 1 and not word.result >> shift:
+                break
+            seq, stage, result = item >> 6, (item >> 4) & 3, item & 15
+            if (
+                not previous + 5 <= seq <= header.result
+                or stage not in STAGES
+                or result >= len(OUTCOMES)
+                or (arm == "cold" and result == 2)
+            ):
+                raise ValueError("Invalid cache sample")
+            # The first sample in a word reserves its slot immediately after
+            # LLVM_DONE. Timing slots stop being allocated once the ring fills.
+            if not shift and sum(t.slot < word.slot for t in timings) != min(32, seq):
+                raise ValueError("Misplaced cache reservation")
+            samples[seq] = stage
+            counts[f"{STAGES[stage]}: {OUTCOMES[result]}"] += 1
+            previous = seq
+
+    # Overwritten entries retain their explicit stage and sequence only.
+    # For a clipped variant check as much of the suffix as still exists.
+    for i, (seq, ordinal, phase, _) in enumerate(marks):
+        if phase != 17:
+            if seq in samples:
+                raise ValueError("Cache sample outside LLVM completion")
+            continue
+        for offset, allowed in enumerate(((16,), (15,), (12, 13, 14)), 1):
+            if i >= offset and (
+                marks[i - offset][1] != ordinal or marks[i - offset][2] not in allowed
+            ):
+                raise ValueError("Invalid LLVM callback prefix")
+        if i < 3:
+            continue
+        entry = marks[i - 3][2]
+        expected = {12: 1, 13: 0, 14: 2}[entry]
+        if expected and seq == header.result and seq not in samples:
+            # Writer stopped after recording LLVM_DONE but before sampling.
+            counts[f"{STAGES[expected]}: unsampled"] += 1
+        elif samples.get(seq, 0) != expected:
+            raise ValueError("Missing or contradictory shader stage")
+    if not counts:
+        raise ValueError("No supported shader samples")
     return counts
 
 
@@ -88,13 +138,7 @@ def compare(inputs: Path, output: Path) -> None:
             else:
                 print(arm, "strict pass")
             counts = objects(log.read_bytes().splitlines(), arm)
-            print(
-                arm,
-                "MCJIT (carried, other delivery, compiled): fragment",
-                counts[:3],
-                "vertex",
-                counts[3:],
-            )
+            print(arm, "MCJIT samples:", dict(counts))
     if failed:
         raise RuntimeError("Strict failure: " + ", ".join(failed))
 

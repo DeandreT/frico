@@ -1,25 +1,29 @@
 /* SPDX-License-Identifier: MIT
- * One atomic word for the selected worker, independent of timing ring wrap.
- * Each stage has three 10-bit counts: carried object, other object, compiled.
+ * Three 20-bit samples per atomic word. Each names the LLVM_DONE sequence,
+ * stage (1 fragment, 2 vertex), and outcome. Never overwrite earlier samples.
  */
 void
-frame_cache_sample(unsigned vertex, unsigned delivered, unsigned compiled)
+frame_cache_sample(unsigned stage, unsigned outcome)
 {
    static _Thread_local int64_t *word;
-   static _Thread_local int64_t counts;
-   if (!frame_in_draw || !scene_cursor || !draw_header || counts < 0)
+   static _Thread_local unsigned count;
+   if (!frame_in_draw || !scene_cursor || !draw_header || count > 36)
       return;
-   if (!word) {
+   if (count == 36) {
+      __atomic_store_n(word, -1, __ATOMIC_RELEASE);
+      count++;
+      return;
+   }
+   unsigned shift = (count % 3) * 20;
+   int64_t sample = (draw_sequence << 6) | (stage << 4) | outcome;
+   if (!shift) {
       uint64_t slot = frame_event(58, 1, scene_anchor, scene_job.queue,
-                                  scene_job.serial, 0);
+                                  scene_job.serial, sample);
       if (!slot)
          return;
       word = &frame_log->records[slot - 1].result;
+   } else {
+      __atomic_fetch_or(word, sample << shift, __ATOMIC_RELEASE);
    }
-   unsigned shift = 30 * vertex + (compiled ? 20 : delivered == 2 ? 0 : 10);
-   if (!!delivered == !!compiled || ((counts >> shift) & 1023) == 1023)
-      counts = -1;
-   else
-      counts += INT64_C(1) << shift;
-   __atomic_store_n(word, counts, __ATOMIC_RELEASE);
+   count++;
 }

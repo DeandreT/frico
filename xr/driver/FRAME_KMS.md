@@ -540,14 +540,23 @@ pointers can prevent reuse. Writes can still be pending at process loss.
 Setup passes `NULL` to `gallivm_create` and only reuses live variants.
 All three paths have in-process variant caches.
 
-Kind 58 counts synchronous fragment and vertex callbacks through LLVM
-lookup in the selected worker's direct draws, including draws that rolled
-out of the timing window. Each stage has three 10-bit counts, low to high:
-MCJIT delivered a restored object, delivered another object, or notified
-compilation. Vertex starts at bit 30. The warm guest keeps a second hard
-link for each restored multi-file entry. A carried hit requires the actual
-lookup path to match that seed inode and `LPObjectCache::getObject` to
-return a buffer. Other deliveries alone cannot establish cross-boot reuse.
+Kind 58 records up to 36 synchronous fragment and vertex samples on the
+selected worker. Each atomic word holds three 20-bit samples, oldest in
+the low bits: LLVM completion sequence (14 bits), stage (2), outcome (4).
+The decoder checks each retained completion against its stage and sample.
+When the timing window wraps, earlier samples keep their own stage and
+sequence; their timing remains unknown. An interruption between LLVM
+completion and publication leaves the final sample unobserved. A callback
+that exits before LLVM completion supplies no sample. Overflow invalidates
+the cache evidence.
+
+The warm guest keeps a fixed seed link for each restored multi-file entry.
+Mesa compares the open descriptor of the validated read with that seed's
+device and inode before closing it. Renaming or removing the live path
+does not change which object was read. A carried hit also requires MCJIT
+to receive a buffer. The report separates other deliveries, compilation,
+unknown origin, multiple object notifications and no observed object.
+Only a single carried delivery establishes cross-boot reuse.
 An in-process hit bypasses these callbacks. Neither file counts, Vulkan
 pipeline cache activity nor aggregate exit statistics prove object delivery.
 

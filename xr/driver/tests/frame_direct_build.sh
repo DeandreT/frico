@@ -49,7 +49,8 @@ elif [[ ${5:-} == --trace-* ]]; then
                     if [[ $5 == --trace-cache ]]; then
                         patch -p1 --fuzz=0 <"$here/frame_cache.patch"
                         cp "$here/frame_cache_impl.h" src/
-                        echo 'void frame_cache_sample(unsigned, unsigned, unsigned);' >>src/frame_draw.h
+                        cp "$here/frame_cache_origin.h" src/util/
+                        echo 'void frame_cache_sample(unsigned, unsigned);' >>src/frame_draw.h
                         echo '#include "frame_cache_impl.h"' >>src/frame_draw_impl.h
                     fi
                 fi
