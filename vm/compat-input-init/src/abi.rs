@@ -20,6 +20,9 @@ pub const BTN_SOUTH: u16 = 0x130;
 pub const BTN_EAST: u16 = 0x131;
 pub const ABS_X: u16 = 0x00;
 pub const FF_RUMBLE: u16 = 0x50;
+pub const FF_TEST_STRONG: u16 = 0x4000;
+pub const FF_TEST_WEAK: u16 = 0x2000;
+pub const FF_TEST_LENGTH_MS: u16 = 100;
 pub const BUS_VIRTUAL: u16 = 0x06;
 
 pub const UI_FF_UPLOAD: u16 = 1;
@@ -264,6 +267,23 @@ impl Default for FfEffect64 {
     }
 }
 
+pub const fn ff_effect64_matches_rumble(
+    effect: &FfEffect64,
+    strong: u16,
+    weak: u16,
+    length_ms: u16,
+) -> bool {
+    effect.ev_type == FF_RUMBLE
+        && effect.id >= 0
+        && effect.direction == 0
+        && effect.trigger_button == 0
+        && effect.trigger_interval == 0
+        && effect.replay_length == length_ms
+        && effect.replay_delay == 0
+        && effect.strong_magnitude == strong
+        && effect.weak_magnitude == weak
+}
+
 impl InputEvent64 {
     pub const fn new(ev_type: u16, code: u16, value: i32) -> Self {
         Self {
@@ -409,8 +429,10 @@ pub fn classify_event_packet(
 ) {
     let (as24, rem24) = decode_24(raw);
     let (as16, rem16) = decode_16(raw);
-    let match24 = rem24 == 0 && as24 == expected;
-    let match16 = rem16 == 0 && as16 == expected;
+    let match24 =
+        !expected.is_empty() && rem24 == 0 && raw.len() == expected.len() * 24 && as24 == expected;
+    let match16 =
+        !expected.is_empty() && rem16 == 0 && raw.len() == expected.len() * 16 && as16 == expected;
     let abi = match (match24, match16) {
         (true, false) => ObservedEventAbi::Native24,
         (false, true) => ObservedEventAbi::Compat16,
@@ -460,62 +482,168 @@ impl OverallVerdict {
     }
 }
 
+/// Both pre-009e03ec8842 (`EFAULT`) and mainline (`EINVAL`) reject a wrong-size `EVIOCSFF`.
+pub const fn is_ff_size_mismatch_errno(errno: i32) -> bool {
+    errno == libc::EFAULT || errno == libc::EINVAL
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhaseFfStats {
+    pub uploads: u32,
+    pub upload_fields_ok: bool,
+    pub uploaded_id: i32,
+    pub erases: u32,
+    pub erased_id: i32,
+    pub play_starts: u32,
+    pub play_stops: u32,
+    pub play_other: u32,
+}
+
+impl Default for PhaseFfStats {
+    fn default() -> Self {
+        Self {
+            uploads: 0,
+            upload_fields_ok: false,
+            uploaded_id: -1,
+            erases: 0,
+            erased_id: -1,
+            play_starts: 0,
+            play_stops: 0,
+            play_other: 0,
+        }
+    }
+}
+
+pub const fn uinput_ff_phase_ok(ff: &PhaseFfStats, expected_id: i16) -> bool {
+    let expected = expected_id as i32;
+    expected >= 0
+        && ff.uploads == 1
+        && ff.upload_fields_ok
+        && ff.uploaded_id == expected
+        && ff.erases == 1
+        && ff.erased_id == expected
+        && ff.play_starts == 1
+        && ff.play_stops == 1
+        && ff.play_other == 0
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PhaseOutcome {
+    pub prctl_set_skipped: bool,
     pub prctl_set_ok: bool,
     pub prctl_set_errno: i32,
     pub prctl_get_val: i64,
     pub prctl_get_errno: i32,
+    pub producer_prctl_get: i64,
+    pub producer_prctl_errno: i32,
+    pub expected_count: usize,
     pub short_read16_ret: isize,
     pub short_read16_errno: i32,
+    pub bulk_read_bytes: usize,
+    pub raw_bytes: usize,
     pub event_abi: ObservedEventAbi,
     pub write16_ret: isize,
     pub write16_errno: i32,
     pub write24_ret: isize,
+    pub write24_errno: i32,
     pub ff44_ok: bool,
     pub ff44_errno: i32,
+    pub ff44_id: i16,
     pub ff48_ok: bool,
     pub ff48_errno: i32,
+    pub ff48_id: i16,
+    pub ff_rm_ok: bool,
+    pub ff_rm_errno: i32,
+    pub uinput_ff: PhaseFfStats,
     pub mask4_ok: bool,
     pub mask4_errno: i32,
     pub mask8_ok: bool,
+    pub mask8_errno: i32,
 }
 
 pub fn is_native24_phase(p: &PhaseOutcome) -> bool {
-    p.short_read16_ret == -1
+    p.expected_count > 0
+        && p.short_read16_ret == -1
         && p.short_read16_errno == libc::EINVAL
+        && p.raw_bytes == p.expected_count * 24
+        && p.bulk_read_bytes == p.raw_bytes
         && p.event_abi == ObservedEventAbi::Native24
         && p.write16_ret == -1
         && p.write16_errno == libc::EINVAL
         && p.write24_ret == 24
+        && p.write24_errno == 0
         && !p.ff44_ok
-        && p.ff44_errno == libc::EFAULT
+        && is_ff_size_mismatch_errno(p.ff44_errno)
+        && p.ff44_id == -1
         && p.ff48_ok
+        && p.ff48_errno == 0
+        && p.ff48_id >= 0
+        && p.ff_rm_ok
+        && p.ff_rm_errno == 0
+        && uinput_ff_phase_ok(&p.uinput_ff, p.ff48_id)
         && !p.mask4_ok
         && p.mask4_errno == libc::EINVAL
         && p.mask8_ok
+        && p.mask8_errno == 0
 }
 
 pub fn is_compat16_phase(p: &PhaseOutcome) -> bool {
-    p.short_read16_ret == 16
+    p.expected_count > 0
+        && p.short_read16_ret == 16
+        && p.short_read16_errno == 0
+        && p.raw_bytes == p.expected_count * 16
+        && p.bulk_read_bytes == p.raw_bytes - 16
         && p.event_abi == ObservedEventAbi::Compat16
         && p.write16_ret == 16
+        && p.write16_errno == 0
         && p.write24_ret == 16
+        && p.write24_errno == 0
         && p.ff44_ok
+        && p.ff44_errno == 0
+        && p.ff44_id >= 0
         && !p.ff48_ok
-        && p.ff48_errno == libc::EFAULT
+        && is_ff_size_mismatch_errno(p.ff48_errno)
+        && p.ff48_id == -1
+        && p.ff_rm_ok
+        && p.ff_rm_errno == 0
+        && uinput_ff_phase_ok(&p.uinput_ff, p.ff44_id)
+        && p.mask4_ok
+        && p.mask4_errno == 0
         && p.mask8_ok
+        && p.mask8_errno == 0
 }
 
 pub fn classify_overall(
+    producer_init_get: i64,
+    producer_init_errno: i32,
     disabled_initial: &PhaseOutcome,
     enabled: &PhaseOutcome,
     disabled_restored: &PhaseOutcome,
 ) -> OverallVerdict {
-    if disabled_initial.prctl_get_val == -1
+    let all_prctl_unsupported = producer_init_get == -1
+        && producer_init_errno == libc::EINVAL
+        && disabled_initial.prctl_set_skipped
+        && disabled_initial.prctl_set_errno == 0
+        && disabled_initial.prctl_get_val == -1
         && disabled_initial.prctl_get_errno == libc::EINVAL
+        && disabled_initial.producer_prctl_get == -1
+        && disabled_initial.producer_prctl_errno == libc::EINVAL
+        && !enabled.prctl_set_skipped
         && !enabled.prctl_set_ok
         && enabled.prctl_set_errno == libc::EINVAL
+        && enabled.prctl_get_val == -1
+        && enabled.prctl_get_errno == libc::EINVAL
+        && enabled.producer_prctl_get == -1
+        && enabled.producer_prctl_errno == libc::EINVAL
+        && !disabled_restored.prctl_set_skipped
+        && !disabled_restored.prctl_set_ok
+        && disabled_restored.prctl_set_errno == libc::EINVAL
+        && disabled_restored.prctl_get_val == -1
+        && disabled_restored.prctl_get_errno == libc::EINVAL
+        && disabled_restored.producer_prctl_get == -1
+        && disabled_restored.producer_prctl_errno == libc::EINVAL;
+
+    if all_prctl_unsupported
         && is_native24_phase(disabled_initial)
         && is_native24_phase(enabled)
         && is_native24_phase(disabled_restored)
@@ -523,11 +651,28 @@ pub fn classify_overall(
         return OverallVerdict::Unsupported;
     }
 
-    let prctl_roundtrip = disabled_initial.prctl_get_val == 0
+    let prctl_roundtrip = producer_init_get == 0
+        && producer_init_errno == 0
+        && disabled_initial.prctl_set_skipped
+        && disabled_initial.prctl_set_errno == 0
+        && disabled_initial.prctl_get_val == 0
+        && disabled_initial.prctl_get_errno == 0
+        && disabled_initial.producer_prctl_get == 0
+        && disabled_initial.producer_prctl_errno == 0
+        && !enabled.prctl_set_skipped
         && enabled.prctl_set_ok
+        && enabled.prctl_set_errno == 0
         && enabled.prctl_get_val == 1
+        && enabled.prctl_get_errno == 0
+        && enabled.producer_prctl_get == 0
+        && enabled.producer_prctl_errno == 0
+        && !disabled_restored.prctl_set_skipped
         && disabled_restored.prctl_set_ok
-        && disabled_restored.prctl_get_val == 0;
+        && disabled_restored.prctl_set_errno == 0
+        && disabled_restored.prctl_get_val == 0
+        && disabled_restored.prctl_get_errno == 0
+        && disabled_restored.producer_prctl_get == 0
+        && disabled_restored.producer_prctl_errno == 0;
 
     if !prctl_roundtrip
         || !is_native24_phase(disabled_initial)

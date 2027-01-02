@@ -243,10 +243,10 @@ enum WorkerCmd {
     Inject {
         key_val: i32,
         axis_val: i32,
-        ack: mpsc::Sender<Result<usize, i32>>,
+        ack: mpsc::Sender<Result<(usize, i64, i32), i32>>,
     },
-    FlushSync {
-        ack: mpsc::Sender<Result<(), i32>>,
+    FinishPhase {
+        ack: mpsc::Sender<Result<PhaseFfStats, i32>>,
     },
     Stop {
         ack: mpsc::Sender<WorkerStats>,
@@ -312,7 +312,7 @@ impl UinputWorker {
         }
     }
 
-    fn inject(&self, key_val: i32, axis_val: i32) -> Result<usize, String> {
+    fn inject(&self, key_val: i32, axis_val: i32) -> Result<(usize, i64, i32), String> {
         let (ack_tx, ack_rx) = mpsc::channel();
         self.cmd_tx
             .send(WorkerCmd::Inject {
@@ -328,10 +328,10 @@ impl UinputWorker {
             .map_err(|e| format!("uinput_inject_errno_{}", errno_name(e)))
     }
 
-    fn flush_sync(&self) -> Result<(), String> {
+    fn finish_phase(&self) -> Result<PhaseFfStats, String> {
         let (ack_tx, ack_rx) = mpsc::channel();
         self.cmd_tx
-            .send(WorkerCmd::FlushSync { ack: ack_tx })
+            .send(WorkerCmd::FinishPhase { ack: ack_tx })
             .map_err(|_| "uinput_worker_gone".to_string())?;
         self.kick();
         ack_rx
@@ -484,12 +484,86 @@ fn wait_for_event_node(sysname: &str) -> Result<String, String> {
     Err("event_node_timeout".to_string())
 }
 
+fn drain_uinput_events(uinput_fd: libc::c_int, phase: &mut PhaseFfStats, stats: &mut WorkerStats) {
+    let mut buf = [0u8; 24];
+    loop {
+        let (n, e) = raw_read(uinput_fd, &mut buf);
+        if n != 24 {
+            if n < 0 && e == libc::EAGAIN {
+                break;
+            }
+            break;
+        }
+        if let Some(ev) = InputEvent64::from_le_bytes(&buf) {
+            if ev.ev_type == EV_UINPUT && ev.code == UI_FF_UPLOAD {
+                let mut up = UinputFfUpload {
+                    request_id: ev.value as u32,
+                    retval: 0,
+                    effect: FfEffect64::default(),
+                    old: FfEffect64::default(),
+                };
+                if sys_ioctl_ptr(uinput_fd, UI_BEGIN_FF_UPLOAD, &mut up).0 == 0 {
+                    let matched = ff_effect64_matches_rumble(
+                        &up.effect,
+                        FF_TEST_STRONG,
+                        FF_TEST_WEAK,
+                        FF_TEST_LENGTH_MS,
+                    );
+                    let eff_id = i32::from(up.effect.id);
+                    up.retval = 0;
+                    if sys_ioctl_ptr(uinput_fd, UI_END_FF_UPLOAD, &mut up).0 == 0 {
+                        phase.uploads += 1;
+                        stats.ff_uploads += 1;
+                        if phase.uploads == 1 {
+                            phase.upload_fields_ok = matched;
+                            phase.uploaded_id = eff_id;
+                        } else {
+                            phase.upload_fields_ok = false;
+                        }
+                    }
+                }
+            } else if ev.ev_type == EV_UINPUT && ev.code == UI_FF_ERASE {
+                let mut er = UinputFfErase {
+                    request_id: ev.value as u32,
+                    retval: 0,
+                    effect_id: 0,
+                };
+                if sys_ioctl_ptr(uinput_fd, UI_BEGIN_FF_ERASE, &mut er).0 == 0 {
+                    let eff_id = er.effect_id as i32;
+                    er.retval = 0;
+                    if sys_ioctl_ptr(uinput_fd, UI_END_FF_ERASE, &mut er).0 == 0 {
+                        phase.erases += 1;
+                        stats.ff_erases += 1;
+                        if phase.erases == 1 {
+                            phase.erased_id = eff_id;
+                        }
+                    }
+                }
+            } else if ev.ev_type == EV_FF {
+                stats.ff_playbacks += 1;
+                if phase.uploaded_id >= 0 && i32::from(ev.code) == phase.uploaded_id {
+                    if ev.value == 1 {
+                        phase.play_starts += 1;
+                    } else if ev.value == 0 {
+                        phase.play_stops += 1;
+                    } else {
+                        phase.play_other += 1;
+                    }
+                } else {
+                    phase.play_other += 1;
+                }
+            }
+        }
+    }
+}
+
 fn run_uinput_worker(
     uinput_fd: libc::c_int,
     cmd_efd: libc::c_int,
     cmd_rx: mpsc::Receiver<WorkerCmd>,
 ) {
     let mut stats = WorkerStats::default();
+    let mut phase_ff = PhaseFfStats::default();
 
     let stop_ack: mpsc::Sender<WorkerStats> = 'outer: loop {
         let mut pfds = [
@@ -511,46 +585,7 @@ fn run_uinput_worker(
         }
 
         if (pfds[0].revents & libc::POLLIN) != 0 {
-            let mut buf = [0u8; 24];
-            loop {
-                let (n, e) = raw_read(uinput_fd, &mut buf);
-                if n != 24 {
-                    if n < 0 && e == libc::EAGAIN {
-                        break;
-                    }
-                    break;
-                }
-                if let Some(ev) = InputEvent64::from_le_bytes(&buf) {
-                    if ev.ev_type == EV_UINPUT && ev.code == UI_FF_UPLOAD {
-                        let mut up = UinputFfUpload {
-                            request_id: ev.value as u32,
-                            retval: 0,
-                            effect: FfEffect64::default(),
-                            old: FfEffect64::default(),
-                        };
-                        if sys_ioctl_ptr(uinput_fd, UI_BEGIN_FF_UPLOAD, &mut up).0 == 0 {
-                            up.retval = 0;
-                            if sys_ioctl_ptr(uinput_fd, UI_END_FF_UPLOAD, &mut up).0 == 0 {
-                                stats.ff_uploads += 1;
-                            }
-                        }
-                    } else if ev.ev_type == EV_UINPUT && ev.code == UI_FF_ERASE {
-                        let mut er = UinputFfErase {
-                            request_id: ev.value as u32,
-                            retval: 0,
-                            effect_id: 0,
-                        };
-                        if sys_ioctl_ptr(uinput_fd, UI_BEGIN_FF_ERASE, &mut er).0 == 0 {
-                            er.retval = 0;
-                            if sys_ioctl_ptr(uinput_fd, UI_END_FF_ERASE, &mut er).0 == 0 {
-                                stats.ff_erases += 1;
-                            }
-                        }
-                    } else if ev.ev_type == EV_FF {
-                        stats.ff_playbacks += 1;
-                    }
-                }
-            }
+            drain_uinput_events(uinput_fd, &mut phase_ff, &mut stats);
         }
 
         if (pfds[1].revents & libc::POLLIN) != 0 {
@@ -565,6 +600,7 @@ fn run_uinput_worker(
                     axis_val,
                     ack,
                 } => {
+                    let (prod_get, prod_errno) = sys_prctl(PR_GET_COMPAT_INPUT, 0);
                     let mut packet = [0u8; 72];
                     packet[0..24].copy_from_slice(
                         &InputEvent64::new(EV_KEY, BTN_SOUTH, key_val).to_le_bytes(),
@@ -575,7 +611,7 @@ fn run_uinput_worker(
                         .copy_from_slice(&InputEvent64::new(EV_SYN, SYN_REPORT, 0).to_le_bytes());
                     let (n, e) = raw_write(uinput_fd, &packet);
                     let res = if n == 72 {
-                        Ok(72)
+                        Ok((72, prod_get, prod_errno))
                     } else if n < 0 {
                         Err(e)
                     } else {
@@ -583,11 +619,13 @@ fn run_uinput_worker(
                     };
                     let _ = ack.send(res);
                 }
-                WorkerCmd::FlushSync { ack } => {
+                WorkerCmd::FinishPhase { ack } => {
+                    drain_uinput_events(uinput_fd, &mut phase_ff, &mut stats);
                     let syn = InputEvent64::new(EV_SYN, SYN_REPORT, 0).to_le_bytes();
                     let (n, e) = raw_write(uinput_fd, &syn);
+                    let completed = core::mem::take(&mut phase_ff);
                     let res = if n == 24 {
-                        Ok(())
+                        Ok(completed)
                     } else if n < 0 {
                         Err(e)
                     } else {
@@ -596,6 +634,7 @@ fn run_uinput_worker(
                     let _ = ack.send(res);
                 }
                 WorkerCmd::Stop { ack } => {
+                    drain_uinput_events(uinput_fd, &mut phase_ff, &mut stats);
                     break 'outer ack;
                 }
             }
@@ -662,11 +701,11 @@ fn run_phase(
     worker: &UinputWorker,
     evdev_path: &str,
 ) -> Result<PhaseOutcome, String> {
-    let (set_ret_str, prctl_set_ok, prctl_set_errno) = match set_arg {
-        None => ("skip".to_string(), true, 0),
+    let (prctl_set_skipped, set_ret_str, prctl_set_ok, prctl_set_errno) = match set_arg {
+        None => (true, "skip".to_string(), true, 0),
         Some(v) => {
             let (r, e) = sys_prctl(PR_SET_COMPAT_INPUT, v);
-            (r.to_string(), r == 0, e)
+            (false, r.to_string(), r == 0, e)
         }
     };
     let (prctl_get_val, prctl_get_errno) = sys_prctl(PR_GET_COMPAT_INPUT, 0);
@@ -704,7 +743,7 @@ fn run_phase(
         },
     ];
 
-    worker.inject(key_val, axis_val)?;
+    let (_, producer_prctl_get, producer_prctl_errno) = worker.inject(key_val, axis_val)?;
     if !poll_readable(evdev_fd, 2000).map_err(|e| format!("poll_{}", errno_name(e)))? {
         return Err(format!("evdev_read_timeout_{phase_name}"));
     }
@@ -742,12 +781,12 @@ fn run_phase(
     let (event_abi, as24, rem24, as16, rem16) = classify_event_packet(&raw_packet, &expected);
 
     // Force-feedback upload sizing check: 44-byte i386 compat vs 48-byte arm64 native.
-    let mut ff32 = FfEffect32::rumble(0x4000, 0x2000, 100);
+    let mut ff32 = FfEffect32::rumble(FF_TEST_STRONG, FF_TEST_WEAK, FF_TEST_LENGTH_MS);
     let (ff44_ret, ff44_errno) = sys_ioctl_ptr(evdev_fd, EVIOCSFF_32, &mut ff32);
     let ff44_ok = ff44_ret == 0;
     let ff44_id = ff32.id;
 
-    let mut ff64 = FfEffect64::rumble(0x4000, 0x2000, 100);
+    let mut ff64 = FfEffect64::rumble(FF_TEST_STRONG, FF_TEST_WEAK, FF_TEST_LENGTH_MS);
     let (ff48_ret, ff48_errno) = sys_ioctl_ptr(evdev_fd, EVIOCSFF_64, &mut ff64);
     let ff48_ok = ff48_ret == 0;
     let ff48_id = ff64.id;
@@ -770,12 +809,27 @@ fn run_phase(
     let ev24_bytes = InputEvent64::new(ev_type, ev_code, 1).to_le_bytes();
     let (write24_ret, write24_errno) = raw_write(evdev_fd, &ev24_bytes);
 
-    if ff44_ok && ff44_id >= 0 {
-        let _ = sys_ioctl_val(evdev_fd, EVIOCRMFF, ff44_id as usize);
-    }
-    if ff48_ok && ff48_id >= 0 {
-        let _ = sys_ioctl_val(evdev_fd, EVIOCRMFF, ff48_id as usize);
-    }
+    let (ff_rm_ret_str, ff_rm_ok, ff_rm_errno) =
+        match (ff44_ok && ff44_id >= 0, ff48_ok && ff48_id >= 0) {
+            (true, false) => {
+                let (r, e) = sys_ioctl_val(evdev_fd, EVIOCRMFF, ff44_id as usize);
+                (r.to_string(), r == 0, e)
+            }
+            (false, true) => {
+                let (r, e) = sys_ioctl_val(evdev_fd, EVIOCRMFF, ff48_id as usize);
+                (r.to_string(), r == 0, e)
+            }
+            (true, true) => {
+                let (r1, e1) = sys_ioctl_val(evdev_fd, EVIOCRMFF, ff44_id as usize);
+                let (r2, e2) = sys_ioctl_val(evdev_fd, EVIOCRMFF, ff48_id as usize);
+                if r1 != 0 {
+                    (r1.to_string(), false, e1)
+                } else {
+                    (r2.to_string(), r2 == 0, e2)
+                }
+            }
+            (false, false) => ("skip".to_string(), false, 0),
+        };
 
     // EVIOCSMASK alignment check on an independent evdev fd targeting EV_REL.
     let mask_owned =
@@ -796,13 +850,14 @@ fn run_phase(
     let (mask8_ret, mask8_errno) = sys_ioctl_ptr(mask_fd, EVIOCSMASK, &mut mask8);
     drop(mask_owned);
     drop(evdev_owned);
-    // Flush any unsynced EV_FF entry queued in input_dev->vals by write24/write16.
-    worker.flush_sync()?;
+    // Drain uinput FF/playback events for this phase and flush any unsynced EV_FF entry.
+    let uinput_ff = worker.finish_phase()?;
 
     let _ = writeln!(
         out,
         "FRICO_COMPAT_INPUT {nonce} phase name={phase_name} \
 set_ret={set_ret_str} set_errno={} get_ret={prctl_get_val} get_errno={} \
+producer_get_ret={producer_prctl_get} producer_get_errno={} \
 expected={} short_read16_ret={short_read16_ret} short_read16_errno={} \
 bulk_read_bytes={bulk_read_bytes} raw_bytes={} event_abi={} \
 as24_count={} as24_rem={rem24} as24={} \
@@ -810,9 +865,14 @@ as16_count={} as16_rem={rem16} as16={} \
 write16_ret={write16_ret} write16_errno={} write24_ret={write24_ret} write24_errno={} \
 ff44_ret={ff44_ret} ff44_errno={} ff44_id={ff44_id} \
 ff48_ret={ff48_ret} ff48_errno={} ff48_id={ff48_id} \
+ff_rm_ret={ff_rm_ret_str} ff_rm_errno={} \
+uinput_ff_uploads={} uinput_ff_fields_ok={} uinput_ff_upload_id={} \
+uinput_ff_erases={} uinput_ff_erase_id={} \
+uinput_ff_play_starts={} uinput_ff_play_stops={} uinput_ff_play_other={} \
 mask4_ret={mask4_ret} mask4_errno={} mask8_ret={mask8_ret} mask8_errno={}",
         errno_name(prctl_set_errno),
         errno_name(prctl_get_errno),
+        errno_name(producer_prctl_errno),
         format_triples(&expected),
         errno_name(short_read16_errno),
         raw_packet.len(),
@@ -825,28 +885,50 @@ mask4_ret={mask4_ret} mask4_errno={} mask8_ret={mask8_ret} mask8_errno={}",
         errno_name(write24_errno),
         errno_name(ff44_errno),
         errno_name(ff48_errno),
+        errno_name(ff_rm_errno),
+        uinput_ff.uploads,
+        u8::from(uinput_ff.upload_fields_ok),
+        uinput_ff.uploaded_id,
+        uinput_ff.erases,
+        uinput_ff.erased_id,
+        uinput_ff.play_starts,
+        uinput_ff.play_stops,
+        uinput_ff.play_other,
         errno_name(mask4_errno),
         errno_name(mask8_errno),
     );
 
     Ok(PhaseOutcome {
+        prctl_set_skipped,
         prctl_set_ok,
         prctl_set_errno,
         prctl_get_val,
         prctl_get_errno,
+        producer_prctl_get,
+        producer_prctl_errno,
+        expected_count: expected.len(),
         short_read16_ret,
         short_read16_errno,
+        bulk_read_bytes,
+        raw_bytes: raw_packet.len(),
         event_abi,
         write16_ret,
         write16_errno,
         write24_ret,
+        write24_errno,
         ff44_ok,
         ff44_errno,
+        ff44_id,
         ff48_ok,
         ff48_errno,
+        ff48_id,
+        ff_rm_ok,
+        ff_rm_errno,
+        uinput_ff,
         mask4_ok: mask4_ret == 0,
         mask4_errno,
         mask8_ok: mask8_ret == 0,
+        mask8_errno,
     })
 }
 
@@ -881,6 +963,17 @@ fn run_probe(out: &mut impl Write, nonce: &str) -> Result<(), String> {
         evbits.as_mut_ptr(),
     );
     drop(probe_fd);
+    if clk_ret < 0 {
+        let _ = worker.stop();
+        return Err(format!("device_eviocsclockid_{}", errno_name(clk_errno)));
+    }
+    if ebit_ret <= 0 {
+        let _ = worker.stop();
+        return Err(format!("device_eviocgbit0_{}", errno_name(ebit_errno)));
+    }
+
+    let prod_init_get = worker.producer_prctl_get;
+    let prod_init_errno = worker.producer_prctl_errno;
 
     let _ = writeln!(
         out,
@@ -896,8 +989,8 @@ eviocgbit0_ret={ebit_ret} eviocgbit0_errno={} producer_prctl_get={} producer_prc
         id.version,
         errno_name(clk_errno),
         errno_name(ebit_errno),
-        worker.producer_prctl_get,
-        errno_name(worker.producer_prctl_errno),
+        prod_init_get,
+        errno_name(prod_init_errno),
     );
 
     let p0 = run_phase(
@@ -940,7 +1033,7 @@ eviocgbit0_ret={ebit_ret} eviocgbit0_errno={} producer_prctl_get={} producer_prc
     let stats = worker.stop();
 
     let (o0, o1, o2) = p2?;
-    let verdict = classify_overall(&o0, &o1, &o2);
+    let verdict = classify_overall(prod_init_get, prod_init_errno, &o0, &o1, &o2);
     let _ = writeln!(
         out,
         "FRICO_COMPAT_INPUT {nonce} summary verdict={} \
