@@ -20,13 +20,13 @@ if [ "${4-}" = --observe-init ]; then
     sed -i 's/^OBSERVE_INIT = False$/OBSERVE_INIT = True/' "$bin/dashboard.py"
     grep -qx 'OBSERVE_INIT = True' "$bin/dashboard.py"
 elif [ "$#" = 4 ]; then
-    install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$here/steam_update.py" "$here/setup_report.py" "$bin/"
-    sed -i 's/^from panel import Panel$/from maintenance_panel import MaintenancePanel as Panel/' "$bin/dashboard.py"
-    grep -qx 'from maintenance_panel import MaintenancePanel as Panel' "$bin/dashboard.py"
+    install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$here/steam_update.py" "$here/setup_report.py" "$here/wifi.py" "$here/wifi_panel.py" "$bin/"
+    sed -i 's/^from panel import Panel$/from wifi_panel import WifiPanel as Panel/' "$bin/dashboard.py"
+    grep -qx 'from wifi_panel import WifiPanel as Panel' "$bin/dashboard.py"
     if [ "$4" = --observe-startup-cpu ]; then
         observer=$here/../../xcpu-observer
         install -m644 "$observer/startup_cpu.py" "$here/startup_panel.py" "$bin/"
-        sed -i 's/^from maintenance_panel import MaintenancePanel as Panel$/from startup_panel import StartupPanel as Panel/' "$bin/dashboard.py"
+        sed -i 's/^from wifi_panel import WifiPanel as Panel$/from startup_panel import StartupPanel as Panel/' "$bin/dashboard.py"
         grep -qx 'from startup_panel import StartupPanel as Panel' "$bin/dashboard.py"
         name=frico-startup-cpu.service
         install -Dm644 "$observer/$name" "$root/usr/lib/systemd/user/$name"

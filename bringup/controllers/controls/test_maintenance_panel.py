@@ -208,6 +208,8 @@ class Packaging(unittest.TestCase):
             for name in (
                 "maintenance.py",
                 "maintenance_panel.py",
+                "wifi_panel.py",
+                "wifi.py",
                 "steam_update.py",
                 "setup_report.py",
                 "panel.py",
@@ -220,6 +222,6 @@ class Packaging(unittest.TestCase):
                 (here / unit).read_bytes(),
             )
             self.assertIn(
-                "from maintenance_panel import MaintenancePanel as Panel",
+                "from wifi_panel import WifiPanel as Panel",
                 (dest / "dashboard.py").read_text(),
             )

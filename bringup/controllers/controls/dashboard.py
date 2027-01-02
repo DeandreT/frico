@@ -45,6 +45,9 @@ FONT = dict(
 
 def boxes(buttons: tuple[str, ...]) -> Iterator[tuple[str, int, int, int, int]]:
     for i, label in enumerate(buttons):
+        if label == "WI-FI":
+            yield label, 32, 334, 1040, 72
+            continue
         x = 32 + i * 264
         if label in ("YES, RESTART", "SETUP REPORT", "MODEL CHECK"):
             # Keep confirmation clear of every preceding target, including Cancel.
@@ -64,10 +67,13 @@ def frame(panel: Panel | None = None) -> tuple[int, int, bytearray]:
             at = (j * w + x) * 4
             image[at : at + len(row)] = row
 
-    def text(x: int, y: int, label: str, scale: int) -> None:
+    def text(
+        x: int, y: int, label: str, scale: int, extra: dict[str, bytes] | None = None
+    ) -> None:
         assert x + len(label) * 6 * scale <= w and y + 7 * scale <= h
-        for char in label.upper():
-            for i, column in enumerate(FONT[char]):
+        for char in label if extra else label.upper():
+            glyph = extra[char] if extra and char in extra else FONT[char]
+            for i, column in enumerate(glyph):
                 for j in range(7):
                     if column & (1 << j):
                         rect(x + i * scale, y + j * scale, scale, scale, b"\xff" * 4)
@@ -76,6 +82,10 @@ def frame(panel: Panel | None = None) -> tuple[int, int, bytearray]:
     if not panel:
         text(34, 68, "PICO", 8)
         text(34, 152, "CONTROLS", 4)
+    elif getattr(panel, "wifi_targets", None) and callable(
+        draw := getattr(panel, "draw_wifi", None)
+    ):
+        draw(rect, text)
     else:
         text(40, 52, panel.title, 6)
         # Dense report pages keep the same font and clear the buttons at y=420.
@@ -84,7 +94,7 @@ def frame(panel: Panel | None = None) -> tuple[int, int, bytearray]:
             text(40, top + i * pitch, line, 3)
         for label, x, y, width, height in boxes(panel.buttons):
             rect(x, y, width, height, b"\x16\x66\x76\xff")
-            text(x + (width - len(label) * 18) // 2, y + 53, label, 3)
+            text(x + (width - len(label) * 18) // 2, y + (height - 22) // 2, label, 3)
     return w, h, image
 
 
@@ -236,7 +246,9 @@ def interact(vr: Overlay, panel: Panel, stopped: Callable[[], bool]) -> None:
             hit = next(
                 (
                     label
-                    for label, bx, by, w, h in boxes(panel.buttons)
+                    for label, bx, by, w, h in (
+                        getattr(panel, "wifi_targets", None) or boxes(panel.buttons)
+                    )
                     if bx <= x < bx + w and by <= HEIGHT - y < by + h
                 ),
                 None,
@@ -284,6 +296,7 @@ def session(api: c.CDLL, panel: Panel) -> None:
             interact(vr, panel, panel.stopping.is_set)
         finally:
             panel.stopping.set()
+            panel.hide()
             vr.destroy(vr.main)
             vr.destroy(vr.icon)
     finally:
