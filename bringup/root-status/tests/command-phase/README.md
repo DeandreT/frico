@@ -128,7 +128,7 @@ the output private. There is no service controller in the observer.
    audio timing, server quit log, display trace and cgroup drain independently.
 
 4. In `natural`, leave the invocation alone through `trial.window` (a live
-   sample at least 15 s after admission), terminal state or cutoff. Record
+   sample at least 15 s after `trial.live_since`), terminal state or cutoff. Record
    any subsequent cleanup separately.
 
    `incomplete=setup-process-access` means the process scan was denied in
@@ -141,11 +141,20 @@ the output private. There is no service controller in the observer.
    A fresh complete sample must witness the pair during that same launcher
    before a later running sample can admit the waiter.
 
-   The natural observer keeps the original invocation and deadline and
-   checks again at its normal cadence. A changed launcher, generation or
-   restart breaks the join. Once a role is pinned, any denied scan is
-   terminal. Requested observations never retry a denied scan. A cutoff
-   with only incomplete records leaves startup unknown.
+   After a complete pair witness, `incomplete=transition-exe-access` means
+   a member's first executable lookup was denied while all previously
+   pinned roles passed their identity and pidfd checks. The unreadable
+   member's role remains unknown. A denied tracked role, a new partial pin,
+   a failed identity recheck or a dead pidfd during that scan ends observation.
+   No gap establishes loss or liveness. Keep the original pidfds and require
+   a fresh complete running sample with the same pair and selected waiter.
+
+   `live_since` starts at admission. A gap clears it; the next qualifying
+   sample starts a new 15 s window. Neither admission nor the 40 s and
+   140 s cutoffs move. The natural observer checks again at its normal
+   cadence. Changed command identities, a different invocation or a restart
+   break the join. Requested observations never retry a denied scan. A
+   cutoff with only incomplete records leaves startup unknown.
 
 5. **Optional requested arm, fresh equivalent boot.** Integrate the reader
    into the seat controller itself. Follow `observe_waiter.run`'s guest

@@ -26,11 +26,14 @@ class LauncherGapTests(unittest.TestCase):
         members: list[str],
         *,
         arm: str = "natural",
-        request: bool = False,
-        restart: bool = False,
+        request_at: int = -1,
+        restart_at: int = -1,
         deny_recheck: bool = False,
+        denied_pid: int = 99,
+        dead_at: int = -1,
+        reused_at: int = -1,
     ) -> list[dict[str, Any]]:
-        # PID 99 denies only the initial link. All other members pass through
+        # PID 99 models an unclassified member. Other members pass through
         # the real identity checks with generated procfs and pidfd responses.
         index = 0
         current = samples[0]
@@ -46,13 +49,15 @@ class LauncherGapTests(unittest.TestCase):
 
         def link(path: Path) -> Path:
             pid = int(path.parent.name)
-            if pid == 99 or (deny_recheck and opened.called):
+            if (pid == denied_pid and (pid == 99 or index > 0)) or (
+                deny_recheck and opened.called
+            ):
                 raise PermissionError
             return observer.BIN / roles[pid][0]
 
         def data(path: Path) -> bytes:
             if path.name == "stat":
-                ticks = roles[int(path.parent.name)][1]
+                ticks = roles[int(path.parent.name)][1] + int(index == reused_at)
                 return b"1 (role) S " + b"0 " * 18 + str(ticks).encode()
             if path.name == "cmdline":
                 return b"vrcmd\0--background\0--waitforquit\0"
@@ -61,7 +66,7 @@ class LauncherGapTests(unittest.TestCase):
         def scalar(bus: object, key: str) -> object:
             return {
                 "SubState": current.state if output.called else "dead",
-                "NRestarts": int(restart and index > 0),
+                "NRestarts": int(index == restart_at),
                 "TimeoutStartUSec": 90 * S,
                 "TimeoutStopUSec": 20 * S,
                 "MainPID": current.pid,
@@ -79,7 +84,11 @@ class LauncherGapTests(unittest.TestCase):
             patch.object(Path, "readlink", autospec=True, side_effect=link),
             patch.object(Path, "read_bytes", autospec=True, side_effect=data),
             patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=1000)),
-            patch.object(Path, "exists", side_effect=lambda: request and output.called),
+            patch.object(
+                Path,
+                "exists",
+                side_effect=lambda: output.called and index == request_at,
+            ),
             patch.object(
                 observer.os, "pidfd_open", side_effect=lambda pid: pid + 100
             ) as opened,
@@ -112,7 +121,9 @@ class LauncherGapTests(unittest.TestCase):
             patch.object(observer.time, "sleep", side_effect=advance),
             patch("builtins.print") as output,
         ):
-            poll.return_value.poll.return_value = []
+            poll.return_value.poll.side_effect = lambda timeout: (
+                [(132, 1)] if index == dead_at else []
+            )
             try:
                 observer.observe(c.c_void_p(), arm, processes)
             finally:
@@ -148,7 +159,9 @@ class LauncherGapTests(unittest.TestCase):
         self.assertFalse(any("trial" in e or e["eligible"] for e in events))
         for restart in (True, False):
             next_entry = ENTRY if restart else replace(ENTRY, generation="cd" * 16)
-            events = self.observe([ENTRY, next_entry], ["99", ""], restart=restart)
+            events = self.observe(
+                [ENTRY, next_entry], ["99", ""], restart_at=1 if restart else -1
+            )
             self.assertIn("invocation_gap", events[-1])
         failure = replace(
             ENTRY,
@@ -174,7 +187,7 @@ class LauncherGapTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.observe([ENTRY], ["99"], arm="requested")
         with self.assertRaises(PermissionError):
-            self.observe([ENTRY], ["99"], request=True)
+            self.observe([ENTRY], ["99"], request_at=0)
         for sample in (
             LIVE,
             replace(ENTRY, stop=row(55, 9 * S)),
@@ -211,3 +224,92 @@ class LauncherGapTests(unittest.TestCase):
             self.observe([EARLY, LIVE, WINDOW], ["32 33", "32 33 44", "99"])
         with self.assertRaises(PermissionError):
             self.observe([replace(ENTRY, pre=EMPTY), ENTRY, LIVE], ["99", "99", "99"])
+
+    def test_transition_pair_to_running(self) -> None:
+        for phase in ("start-pre", "start", "start-post", "running"):
+            gap = (
+                replace(EARLY, begin=17 * S)
+                if phase == "start-pre"
+                else replace(LIVE, state=phase)
+            )
+            for members in ("99 32 33", "32 33 99"):
+                events = self.observe(
+                    [EARLY, gap, replace(LIVE, begin=20 * S), WINDOW],
+                    ["32 33", members, "32 33 44", "32 33 44"],
+                )
+                self.assertEqual(events[2]["incomplete"], "transition-exe-access")
+                self.assertFalse(events[2]["eligible"])
+                self.assertNotIn("trial", events[2])
+                self.assertNotIn("sample", events[2])
+                self.assertEqual(events[3]["trial"]["admission"], 20 * S)
+                self.assertTrue(events[4]["trial"]["window"])
+
+    def test_auxiliary_gap_restarts_only_the_live_window(self) -> None:
+        full = "32 33 44"
+        events = self.observe(
+            [
+                EARLY,
+                LIVE,
+                replace(LIVE, begin=33 * S),
+                WINDOW,
+                replace(LIVE, begin=50 * S - 1),
+                replace(LIVE, begin=50 * S),
+            ],
+            ["32 33", full, full + " 99", full, full, full],
+        )
+        self.assertEqual(events[3]["incomplete"], "transition-exe-access")
+        self.assertEqual(events[4]["trial"]["admission"], LIVE.begin)
+        self.assertFalse(events[5]["trial"]["window"])
+        self.assertTrue(events[6]["trial"]["window"])
+        cutoff = self.observe(
+            [
+                EARLY,
+                LIVE,
+                WINDOW,
+                replace(LIVE, begin=56 * S),
+                replace(LIVE, begin=59 * S),
+            ],
+            ["32 33", full, full + " 99", full + " 99", full],
+        )
+        self.assertIn("observer_deadline", cutoff[-1])
+        self.assertEqual(sum("sample" in x for x in cutoff), 2)
+
+    def test_transition_does_not_discard_identity(self) -> None:
+        with self.assertRaises(PermissionError):
+            self.observe([EARLY, LIVE], ["32 33", "32 33"], denied_pid=32)
+        with self.assertRaises(PermissionError):
+            self.observe([EARLY, LIVE], ["32 33", "32 33 99"], dead_at=1)
+        with self.assertRaises(PermissionError):
+            self.observe([EARLY, LIVE], ["32 33", "32 33 99"], arm="requested")
+        with self.assertRaises(PermissionError):
+            self.observe([EARLY, LIVE], ["32 33", "32 33 99"], request_at=1)
+        for members in ("32 99", "32 33 44 99", "99 44 33 32"):
+            with self.assertRaises(PermissionError):
+                self.observe([EARLY, LIVE], ["32 33", members])
+        batches = ["32 33", "32 33 99", "32 33 44"]
+        with self.assertRaises(ValueError):
+            self.observe([EARLY, LIVE, WINDOW], batches, reused_at=2)
+        changed = self.observe(
+            [EARLY, LIVE, replace(WINDOW, generation="cd" * 16)], batches
+        )
+        self.assertIn("invocation_gap", changed[-1])
+        restarted = self.observe([EARLY, LIVE, WINDOW], batches, restart_at=2)
+        self.assertIn("invocation_gap", restarted[-1])
+        lost = self.observe([EARLY, LIVE, WINDOW], batches, dead_at=2)
+        self.assertTrue(lost[3]["trial"]["loss"])
+        self.assertFalse(lost[3]["trial"]["admission"])
+        for bad in (
+            replace(WINDOW, main=EMPTY),
+            replace(WINDOW, pre=row(31, S, 17 * S)),
+        ):
+            with self.assertRaises(ValueError):
+                self.observe([EARLY, LIVE, bad], batches)
+
+    def test_unpinned_main_requires_fresh_identification(self) -> None:
+        events = self.observe([EARLY, LIVE], ["32 33", "32 33 44"], denied_pid=44)
+        self.assertEqual(events[2]["incomplete"], "transition-exe-access")
+        self.assertIn("observer_deadline", events[-1])
+        with self.assertRaises(PermissionError):
+            self.observe(
+                [EARLY, replace(LIVE, stop=row(55, 18 * S))], ["32 33", "32 33 99"]
+            )
