@@ -7,7 +7,7 @@ work=${1:?new absolute build directory}
 shift
 features=()
 case "$#:${1-}" in
-    0:|1:--permanent-maintenance|1:--observe-startup-cpu) ;;
+    0:|1:--permanent-maintenance|1:--observe-startup-cpu|1:--observe-rtc) ;;
     1:--observe-init) features=(--features observe-init) ;;
     *) exit 2 ;;
 esac

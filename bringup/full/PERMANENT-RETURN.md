@@ -39,3 +39,25 @@ be reconstructed from the LPG driver's initial software state.
 Disconnected controls cannot establish probe timing, physical key state,
 visible colors or Fastboot arrival. A late provider can miss the checkpoint.
 There is no handler in the graphical session or during a later storage hang.
+
+## Optional early RTC observation
+
+For a future permanent engineering build, add `observe-rtc` to the init's
+Cargo features (`--features permanent-return,observe-rtc`). It implies
+`permanent-return` and inherits its guarded state and trial/display exclusions.
+Keep the same permanent packer arguments and any selected release epoch.
+The regular permanent profile does not sample the RTC. Pair this option with
+[Early RTC in Controls](../controllers/controls/README.md#optional-early-rtc-evidence).
+
+After moving the runtime mounts and entering the verified root, before
+executing systemd, PID 1 reads `name`, `hctosys` and `since_epoch` from
+`/sys/class/rtc/rtc0` once. It brackets the counter and following realtime
+read with `CLOCK_BOOTTIME`. The boot's tmpfs `/run/frico-rtc` contains only
+`RTC1 rtc-pm8xxx H S B0 R B1` and a newline. H is the kernel boot selection
+result (0 or 1); S is the unsigned 32-bit RTC reading in whole seconds;
+B0, R and B1 are boot, realtime and boot milliseconds rounded down. On the
+standard Phoenix PMIC configuration the driver adds zero offset. The name
+check keeps only the driver token, discarding the parent device identifier.
+Another driver yields `RTC1 unsupported`. Missing or invalid inputs and
+publication errors leave the observation unavailable. There is no retry,
+clock adjustment, service, persistent record or boot dependency.

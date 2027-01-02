@@ -7,6 +7,8 @@ mod installed_trial;
 mod permanent;
 #[cfg(feature = "permanent-return")]
 mod release_epoch;
+#[cfg(feature = "observe-rtc")]
+mod rtc;
 #[cfg(all(
     feature = "permanent-return",
     any(
@@ -527,6 +529,11 @@ fn boot() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     std::env::set_current_dir("/")?;
+    #[cfg(feature = "observe-rtc")]
+    rtc::observe(
+        Path::new("/sys/class/rtc/rtc0"),
+        Path::new("/run/frico-rtc"),
+    );
     battery::finish(monitor);
     eprintln!("phoenix-root: exec systemd");
     Err(Command::new("/usr/lib/systemd/systemd")
