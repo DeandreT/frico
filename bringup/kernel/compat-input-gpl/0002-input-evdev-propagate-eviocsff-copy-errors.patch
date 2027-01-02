@@ -1,0 +1,36 @@
+From 009e03ec884263204e128375ba55c382d74e10c1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Iv=C3=A1n=20Ezequiel=20Rodriguez?= <ivanrwcm25@gmail.com>
+Date: Mon, 31 Aug 2026 16:27:51 -0300
+Subject: [PATCH] Input: evdev - propagate EVIOCSFF copy errors correctly
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+SPDX-License-Identifier: GPL-2.0-only
+
+Return the error from input_ff_effect_from_user() instead of always
+mapping failures to -EFAULT, so wrong buffer sizes surface as -EINVAL.
+
+Signed-off-by: Iván Ezequiel Rodriguez <ivanrwcm25@gmail.com>
+Link: https://patch.msgid.link/20260831192752.258550-2-ivanrwcm25@gmail.com
+Signed-off-by: Dmitry Torokhov <dmitry.torokhov@gmail.com>
+---
+ drivers/input/evdev.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/evdev.c b/drivers/input/evdev.c
+index 8bfaaa45e0b951..1fcb05177cc060 100644
+--- a/drivers/input/evdev.c
++++ b/drivers/input/evdev.c
+@@ -1180,8 +1180,9 @@ static long evdev_do_ioctl(struct file *file, unsigned int cmd,
+ 		return str_to_user(dev->uniq, size, p);
+ 
+ 	case EVIOC_MASK_SIZE(EVIOCSFF):
+-		if (input_ff_effect_from_user(p, size, &effect))
+-			return -EFAULT;
++		error = input_ff_effect_from_user(p, size, &effect);
++		if (error)
++			return error;
+ 
+ 		error = input_ff_upload(dev, &effect, file);
+ 		if (error)

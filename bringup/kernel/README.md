@@ -25,8 +25,9 @@ objects, and the verified output bundle. Use LLVM/Clang
 [public Linux tree](https://github.com/overpressure/linux/tree/dc26a086d9744a3fbc6f0adedd0927ea4422a67f);
 no proprietary inputs, package installers or prebuilt kernel are used.
 
-The `build` entry points for `phoenix_kernel.py` and `virt_usb_fixture.py`
-both require the matching trusted Linux `frico-rs` from this checkout
+The `build` entry points for `phoenix_kernel.py`, `virt_usb_fixture.py`, and
+`compat_input_candidate.py` require the matching trusted Linux `frico-rs` from
+this checkout
 (the `device-tools` binary; see the
 [offline Rust build instructions](../../rust/README.md#userspace-workspace--builds)).
 Set `FRICO_RS_BIN` to its absolute path, with basename `frico-rs`, or use
@@ -188,3 +189,33 @@ for a PMIC register write. It ignores the write result. No BCB or boot-stage
 edit is involved. If the write fails or the loader ignores the reason, the
 installed boot image may start again. Fastboot entry does not restore stock.
 An independent return route is necessary if Linux hangs or USB never appears.
+
+## Opt-in full-board `compat_input` candidate
+
+`compat_input_candidate.py` builds a separate full-board Phoenix candidate from
+the same pinned `overpressure/linux` `phoenix/7.2-15` source archive (`dc26a086`)
+with `CONFIG_COMPAT=n`. It applies the segregated `GPL-2.0-only` patch series in
+[compat-input-gpl/](compat-input-gpl/NOTICE.md) at zero fuzz, merges
+`arch/arm64/configs/gabe_defconfig`, `arch/arm64/configs/pico4.config`, and
+`compat-input-candidate.config` (`CONFIG_LOCALVERSION="-pico4-compat-input"`),
+and builds `Image`, `Image.gz`, and `sm8250-pico4-phoenix.dtb` inside the
+unprivileged no-network `bwrap` sandbox. Released `phoenix/7.2-15` pins and
+production defaults remain untouched.
+
+```bash
+python3 -B bringup/kernel/compat_input_candidate.py build \
+  --source-archive "$WORK/phoenix-source.tar.gz" \
+  --workspace "$CANDIDATE_WORK" --bundle "$CANDIDATE_WORK/bundle" --jobs 2
+python3 -B bringup/kernel/compat_input_candidate.py audit \
+  --bundle "$CANDIDATE_WORK/bundle"
+FRICO_COMPAT_INPUT_TEST_BUNDLE="$CANDIDATE_WORK/bundle" python3 -B -m unittest \
+  discover -s bringup/kernel -p test_compat_input_candidate.py -v
+```
+
+The six-file bundle (`Image`, `Image.gz`, `sm8250-pico4-phoenix.dtb`, `config`,
+`version`, and `artifacts.json`) verifies `CONFIG_64BIT=y`, `CONFIG_COMPAT`
+explicitly disabled, embedded `IKCONFIG` equality, exact DTB parity with the
+upstream `phoenix/7.2-15` pin, full-board `audit_board` alignment, and pinned
+patch digests. See [compat-input-check/](compat-input-check/README.md) for the
+standalone cross-target struct layout and patched-logic host check. Offline
+host checks and guest evaluation do not establish physical hardware behavior.

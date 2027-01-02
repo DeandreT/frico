@@ -1,0 +1,183 @@
+Subject: [PATCH] Input: enable current->compat_input under CONFIG_64BIT without CONFIG_COMPAT
+
+SPDX-License-Identifier: GPL-2.0-only
+
+On 64-bit kernels built with CONFIG_COMPAT=n (such as overpressure/linux
+phoenix/7.2-15 commit dc26a086d974), PR_GET_COMPAT_INPUT and
+PR_SET_COMPAT_INPUT are compiled unconditionally while the conversion
+paths in drivers/input/input-compat.{h,c} and drivers/input/evdev.c are
+compiled out under #ifdef CONFIG_COMPAT, evdev_ioctl() hardcodes
+compat_mode = 0 for 64-bit callers, and task_struct.compat_input
+persists across execve().
+
+Enable 32-bit input_event (16 bytes, matching i386 under both time32 and
+_TIME_BITS=64), 44-byte ff_effect_compat, and 32-bit evdev bitmask
+sizing under CONFIG_64BIT without enabling AArch32 CONFIG_COMPAT:
+
+- Compile input_event_compat, ff_effect_compat, input_event_size(),
+  input_event_from_user(), input_event_to_user(),
+  input_ff_effect_from_user(), and evdev bits_to_user()/bits_from_user()
+  compat sizing under defined(CONFIG_COMPAT) || defined(CONFIG_64BIT).
+- Keep shared input_bits_to_string() gated only on CONFIG_COMPAT and
+  in_compat_syscall(), unaffected by current->compat_input.
+- Pass current->compat_input to evdev_ioctl_handler() in evdev_ioctl().
+- Reset me->compat_input = false in begin_new_exec() after the point of
+  no return, preserving fork()/clone() inheritance via dup_task_struct()
+  and leaving failed execve() state untouched.
+---
+diff --git a/drivers/input/evdev.c b/drivers/input/evdev.c
+index 27bcf4f..17457ab 100644
+--- a/drivers/input/evdev.c
++++ b/drivers/input/evdev.c
+@@ -629,7 +629,7 @@ static __poll_t evdev_poll(struct file *file, poll_table *wait)
+ 	return mask;
+ }
+ 
+-#ifdef CONFIG_COMPAT
++#if defined(CONFIG_COMPAT) || defined(CONFIG_64BIT)
+ 
+ #define BITS_PER_LONG_COMPAT (sizeof(compat_long_t) * 8)
+ #define BITS_TO_LONGS_COMPAT(x) ((((x) - 1) / BITS_PER_LONG_COMPAT) + 1)
+@@ -762,7 +762,7 @@ static int bits_from_user(unsigned long *bits, unsigned int maxbit,
+ 	return copy_from_user(bits, p, len) ? -EFAULT : len;
+ }
+ 
+-#endif /* CONFIG_COMPAT */
++#endif /* CONFIG_COMPAT || CONFIG_64BIT */
+ 
+ static int str_to_user(const char *str, unsigned int maxlen, void __user *p)
+ {
+@@ -1282,7 +1282,8 @@ static long evdev_ioctl_handler(struct file *file, unsigned int cmd,
+ 
+ static long evdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ {
+-	return evdev_ioctl_handler(file, cmd, (void __user *)arg, 0);
++	return evdev_ioctl_handler(file, cmd, (void __user *)arg,
++				   current->compat_input);
+ }
+ 
+ #ifdef CONFIG_COMPAT
+diff --git a/drivers/input/input-compat.c b/drivers/input/input-compat.c
+index 8dfe1f4..0456072 100644
+--- a/drivers/input/input-compat.c
++++ b/drivers/input/input-compat.c
+@@ -10,7 +10,7 @@
+ #include <linux/uaccess.h>
+ #include "input-compat.h"
+ 
+-#ifdef CONFIG_COMPAT
++#if defined(CONFIG_COMPAT) || defined(CONFIG_64BIT)
+ 
+ int input_event_from_user(const char __user *buffer,
+ 			  struct input_event *event)
+@@ -63,7 +63,7 @@ int input_event_to_user(char __user *buffer,
+ int input_ff_effect_from_user(const char __user *buffer, size_t size,
+ 			      struct ff_effect *effect)
+ {
+-	if (current->compat_input || (in_compat_syscall() && !COMPAT_USE_64BIT_TIME)) {
++	if (current->compat_input || in_compat_syscall()) {
+ 		struct ff_effect_compat *compat_effect;
+ 
+ 		if (size != sizeof(struct ff_effect_compat))
+@@ -97,29 +97,7 @@ int input_ff_effect_from_user(const char __user *buffer, size_t size,
+ 	return 0;
+ }
+ 
+-int input_bits_to_string(char *buf, int buf_size, unsigned long bits,
+-			 bool skip_empty)
+-{
+-	int len = 0;
+-
+-	if (in_compat_syscall()) {
+-		u32 dword = bits >> 32;
+-		if (dword || !skip_empty)
+-			len += snprintf(buf, buf_size, "%x ", dword);
+-
+-		dword = bits & 0xffffffffUL;
+-		if (dword || !skip_empty || len)
+-			len += snprintf(buf + len, max(buf_size - len, 0),
+-					"%x", dword);
+-	} else {
+-		if (bits || !skip_empty)
+-			len += snprintf(buf, buf_size, "%lx", bits);
+-	}
+-
+-	return len;
+-}
+-
+-#else
++#else /* !(CONFIG_COMPAT || CONFIG_64BIT) */
+ 
+ int input_event_from_user(const char __user *buffer,
+ 			 struct input_event *event)
+@@ -151,6 +129,34 @@ int input_ff_effect_from_user(const char __user *buffer, size_t size,
+ 	return 0;
+ }
+ 
++#endif /* CONFIG_COMPAT || CONFIG_64BIT */
++
++#ifdef CONFIG_COMPAT
++
++int input_bits_to_string(char *buf, int buf_size, unsigned long bits,
++			 bool skip_empty)
++{
++	int len = 0;
++
++	if (in_compat_syscall()) {
++		u32 dword = bits >> 32;
++		if (dword || !skip_empty)
++			len += snprintf(buf, buf_size, "%x ", dword);
++
++		dword = bits & 0xffffffffUL;
++		if (dword || !skip_empty || len)
++			len += snprintf(buf + len, max(buf_size - len, 0),
++					"%x", dword);
++	} else {
++		if (bits || !skip_empty)
++			len += snprintf(buf, buf_size, "%lx", bits);
++	}
++
++	return len;
++}
++
++#else /* !CONFIG_COMPAT */
++
+ int input_bits_to_string(char *buf, int buf_size, unsigned long bits,
+ 			 bool skip_empty)
+ {
+diff --git a/drivers/input/input-compat.h b/drivers/input/input-compat.h
+index e0e0783..c5bf14f 100644
+--- a/drivers/input/input-compat.h
++++ b/drivers/input/input-compat.h
+@@ -11,8 +11,9 @@
+ #include <linux/compiler.h>
+ #include <linux/compat.h>
+ #include <linux/input.h>
++#include <linux/sched.h>
+ 
+-#ifdef CONFIG_COMPAT
++#if defined(CONFIG_COMPAT) || defined(CONFIG_64BIT)
+ 
+ struct input_event_compat {
+ 	compat_ulong_t sec;
+@@ -64,7 +65,7 @@ static inline size_t input_event_size(void)
+ 	return sizeof(struct input_event);
+ }
+ 
+-#endif /* CONFIG_COMPAT */
++#endif /* CONFIG_COMPAT || CONFIG_64BIT */
+ 
+ int input_event_from_user(const char __user *buffer,
+ 			 struct input_event *event);
+diff --git a/fs/exec.c b/fs/exec.c
+index c7b8f2d..a85ebdf 100644
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -1195,6 +1195,7 @@ int begin_new_exec(struct linux_binprm * bprm)
+ 	me->personality &= ~bprm->per_clear;
+ 
+ 	clear_syscall_work_syscall_user_dispatch(me);
++	me->compat_input = false;
+ 
+ 	/*
+ 	 * We have to apply CLOEXEC before we change whether the process is
