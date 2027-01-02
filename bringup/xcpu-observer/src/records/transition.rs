@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{Kind, Range, Record, Refusal, Summary, resolve};
+use crate::replacement::Evidence;
 
 fn check_map(memory: &Range<u64>, offset: u64, load: &Range<u64>) -> bool {
     memory.start != 0
@@ -32,7 +33,7 @@ pub(crate) fn resolve_replacement(
     site: &Range<u64>,
     pid: u32,
     live: [Range<u64>; 2],
-    loads: [Range<u64>; 2],
+    evidence: Evidence,
 ) -> Result<Summary, Refusal> {
     use Kind::*;
     use Refusal::{Lifetime, Mapping};
@@ -64,9 +65,29 @@ pub(crate) fn resolve_replacement(
     else {
         unreachable!()
     };
-    if !check_map(a, *x, &loads[0]) || !check_map(b, *y, &loads[1]) {
-        return Err(Mapping);
-    }
+    let text_end = match evidence {
+        Evidence::Strict(loads) => {
+            if !check_map(a, *x, &loads[0]) || !check_map(b, *y, &loads[1]) {
+                return Err(Mapping);
+            }
+            None
+        }
+        Evidence::Trimmed(images) => {
+            for ((layout, base), (memory, offset)) in images.into_iter().zip([(a, *x), (b, *y)]) {
+                if offset != 0
+                    || memory.start != base
+                    || base.checked_add(layout.reservation) != Some(memory.end)
+                {
+                    return Err(Mapping);
+                }
+            }
+            let (image, base) = images[1];
+            if site.end > image.text {
+                return Err(Mapping);
+            }
+            Some(base.checked_add(image.text).ok_or(Mapping)?)
+        }
+    };
     let mut births = process().filter(|r| r.tid == pid && matches!(r.kind, Fork));
     let born = births.next().ok_or(Lifetime)?.at;
     let leader_exit = process()
@@ -121,6 +142,21 @@ pub(crate) fn resolve_replacement(
                 }
             }
             _ => {}
+        }
+    }
+    // Check overlaps against the full reservation above. Only the surviving
+    // file bytes, excluding last-page padding, can participate in attribution.
+    if let Some(end) = text_end {
+        for r in &mut events {
+            if r.pid == pid
+                && let Map {
+                    exact: true,
+                    memory,
+                    ..
+                } = &mut r.kind
+            {
+                memory.end = end;
+            }
         }
     }
     // Only the proven launcher COMM is exempt from the single-exec rule.

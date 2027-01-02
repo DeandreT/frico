@@ -12,7 +12,7 @@ mod records;
 #[cfg(feature = "diagnostics")]
 mod replacement;
 #[cfg(feature = "diagnostics")]
-pub use replacement::{LauncherPin, Replacement};
+pub use replacement::{LauncherPin, Replacement, RxFirst};
 
 mod diagnostic {
     /// First failed lifetime check. Multiple records do not prove PID reuse
