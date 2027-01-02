@@ -61,6 +61,35 @@ cd bringup/xcpu-observer
 python3 -B -m unittest test_startup_cpu
 ```
 
+### Permanent engineering session
+
+The optional [Controls build](../controllers/controls/README.md#optional-startup-cpu-evidence)
+adds a weak `steamvr.service.wants` link. The observer shares the existing
+gamescope and stock-ready ordering when those jobs are present. It has
+no ordering against SteamVR itself. The manager can launch both in parallel
+before the main tracker starts. Neither first-fork coverage nor a particular
+launch order is guaranteed. Sampling itself adds work.
+
+The oneshot stays active after completion so an automatic SteamVR restart
+does not replace the first result. Stopping the graphical session stops the
+unit and removes its private runtime directory. The only output is an
+atomically replaced mode 0600 summary under `/run/user/1000/frico-startup-cpu`.
+Treat it as unauthenticated local evidence: the same user can replace it.
+Each life shows the highest sampled thread CPU delta in a verified pair,
+its elapsed time, voluntary switches and client-wide MSM status. Unit numbers
+are observed invocation ordinals. Gaps count errors and missing coverage;
+discarded windows are a subset with unverified closing boundaries.
+
+To qualify in a disconnected [Frame manager guest](../root-status/tests/command-phase/README.md),
+stage the optional layer with inert binaries and an executable report stub.
+Keep the vendor SteamVR unit and its session slice. Replace its commands
+with a drop-in that clears the existing command lists, runs a synthetic
+compositor at the expected path during pre-start, then runs a tracker
+that exits once. Substitute inert gamescope, readiness and dashboard jobs.
+Start only SteamVR. Check effective Wants, Before and After, tracker startup
+while sampling, an unchanged observer invocation across automatic restart,
+the rendered page and runtime cleanup without stopping the tracker.
+
 ## Separate signal observer
 
 This standalone Rust library is for a trusted ARM64 Linux engineering

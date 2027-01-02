@@ -234,6 +234,19 @@ bringup/controllers/controls -p 'test_*.py'`. These use fake commands
 and input events. They cannot establish optical aim, headset visibility,
 real pairing, motor travel or live compositor compatibility.
 
+### Optional startup CPU evidence
+
+For a **future permanent engineering installation only**, append
+`--observe-startup-cpu` to the Controls build command above **instead of**
+`--permanent-maintenance`. This includes Maintenance with the same boot
+safety requirements. Include the [local report command](../../root-status/report/README.md)
+to expose **Maintenance → Setup Report → Startup CPU**. The page reads
+the [session summary](../../xcpu-observer/README.md#permanent-engineering-session)
+directly. No terminal, journal search or action at startup is needed.
+If the dashboard becomes available before sampling finishes, reopen the
+page after a minute. If SteamVR never reaches the dashboard the wearer
+cannot retrieve this result there. There is no previous-boot copy.
+
 ### Optional native initialization evidence
 
 For a separate diagnostic build only, append `--observe-init` to the
