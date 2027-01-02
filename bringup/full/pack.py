@@ -23,6 +23,8 @@ from frico_system.native_boundary import verify_static_aarch64_elf
 
 TRIAL_MARKER = b"FRICO_INSTALLED_TRIAL_V1\n"
 PERMANENT_MARKER = b"FRICO_PERMANENT_RETURN_V1\n"
+EPOCH_MARKER = b"FRICO_RELEASE_EPOCH_V1\n"
+EPOCH_PATH = "private/usr/lib/clock-epoch"
 TRIAL_DROP_IN = (
     b"[Service]\nExecStart=\nExecStart=/usr/lib/frico/root-status --allow-bootloader\n"
 )
@@ -157,6 +159,35 @@ def display_profile(
     if any(e.path in tree for e in additions):
         raise ValueError("conflicting display-test profile")
     archive.extend(additions)
+
+
+def release_epoch(archive: list[CpioEntry], binary: bytes, seconds: str | None) -> None:
+    """Reserve stock PID 1's time inputs on measured permanent boots."""
+    modes = {item.path: item.mode for item in archive}
+    for path in (EPOCH_PATH, "private/var/lib/systemd/timesync/clock"):
+        if path in modes:
+            raise ValueError(f"conflicting clock input: {path}")
+        for ancestor in Path(path).parents:
+            mode = modes.get(ancestor.as_posix())
+            if mode is not None and not stat.S_ISDIR(mode):
+                raise ValueError(f"conflicting clock ancestor: {ancestor}")
+    if seconds is None:
+        return
+    if EPOCH_MARKER not in binary:
+        raise ValueError("release epoch requires a compatible measured init")
+    if not (
+        len(seconds) == 10
+        and seconds.isascii()
+        and seconds.isdecimal()
+        and seconds[0] != "0"
+    ):
+        raise ValueError(
+            "expected UTC Unix seconds as ten digits without a leading zero"
+        )
+    for parent in ("private/usr", "private/usr/lib"):
+        if parent not in modes:
+            archive.append(CpioEntry(parent, stat.S_IFDIR | 0o755))
+    archive.append(CpioEntry(EPOCH_PATH, stat.S_IFREG | 0o644, f"{seconds}\n".encode()))
 
 
 def permanent_profile(archive: list[CpioEntry], binary: bytes, selected: bool) -> None:
@@ -456,6 +487,7 @@ def pack(
     measured_root_sha256: str | None = None,
     measured_root_verity: str | None = None,
     measured_init_sha256: str | None = None,
+    release_epoch_utc: str | None = None,
 ) -> None:
     selection = None
     if any(
@@ -482,6 +514,8 @@ def pack(
         )
         if selection is None:
             raise ValueError("missing measured root selection")
+    if release_epoch_utc is not None and selection is None:
+        raise ValueError("release epoch requires measured permanent Frame 0.5.11")
     if permanent_return and (
         installed_trial
         or stock_ram_trial
@@ -560,6 +594,7 @@ def pack(
 
         assert state_spec is not None and state_spec_sha256 is not None
         measured_root.require_measured_root_init(binary)
+        release_epoch(archive, binary, release_epoch_utc)
         bound = measured_root.bind(
             _read_state_spec(state_spec), state_spec_sha256, selection
         )
@@ -774,6 +809,10 @@ if __name__ == "__main__":
         "--measured-init-sha256", help="approved permanent measured loader SHA-256"
     )
     parser.add_argument(
+        "--release-epoch-utc",
+        help="optional reviewed UTC Unix second for measured permanent 0.5.11",
+    )
+    parser.add_argument(
         "--installed-trial",
         action="store_true",
         help="temporary physical root ACM for a guarded verified CV repack only",
@@ -848,4 +887,5 @@ if __name__ == "__main__":
         measured_root_sha256=args.measured_root_sha256,
         measured_root_verity=args.measured_root_verity,
         measured_init_sha256=args.measured_init_sha256,
+        release_epoch_utc=args.release_epoch_utc,
     )
