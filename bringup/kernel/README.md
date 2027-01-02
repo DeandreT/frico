@@ -222,7 +222,12 @@ patch digests. `compat_input_eval.py` boots only the audited candidate `Image`
 in headless, network-free ARM64 QEMU `virt` against the `vm/compat-input-init`
 ABI diagnostic and `compat-input-check/guest_lifecycle_probe.c` (`fork()` /
 `clone()` inheritance, failed/successful `execve()` reset, `EVIOCGBIT` sizing,
-and `input_bits_to_string()` sysfs invariance). See
+and sysfs key formatting). The nested `abi_report.kernel_profile` comes from
+the audited candidate after checking the exact guest release and both image
+digests. The lifecycle probe checks `EVIOCGBIT(0, 8)` separately from
+`capabilities/key`: with only `BTN_SOUTH` (0x130) set, both native and
+compat-enabled reads must show `1000000000000 0 0 0 0` (bit 48 of word 4).
+See
 [compat-input-check/](compat-input-check/README.md) for the standalone
 cross-target struct layout and patched-logic host check. Offline host checks
 and guest evaluation do not establish physical hardware behavior.

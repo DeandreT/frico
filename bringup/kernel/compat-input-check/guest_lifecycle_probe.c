@@ -213,6 +213,21 @@ static long read_small_file(const char *path, char *buf, size_t cap)
 	return n;
 }
 
+static void report_key(const char *nonce, const char *phase, const char *path)
+{
+	char buf[64];
+	long n = read_small_file(path, buf, sizeof(buf));
+	write_str("FRICO_COMPAT_LIFECYCLE ");
+	write_str(nonce);
+	if (n <= 1 || n >= (long)sizeof(buf) - 1 || buf[n - 1] != '\n' ||
+	    cstrlen(buf) != (size_t)n) {
+		write_str(" error=incomplete_key_bitmap\n");
+		return;
+	}
+	write_str(phase);
+	write_str(buf);
+}
+
 static void trim_ws(char *s)
 {
 	size_t n = cstrlen(s);
@@ -404,21 +419,16 @@ void c_entry(unsigned long *sp)
 	char cap_path[192];
 	ccopy(cap_path, "/sys/class/input/", sizeof(cap_path));
 	ccat(cap_path, sysname, sizeof(cap_path));
-	ccat(cap_path, "/capabilities/ev", sizeof(cap_path));
+	ccat(cap_path, "/capabilities/key", sizeof(cap_path));
 
 	uint8_t bitbuf[8];
 	long gbit_native = sc6(NR_ioctl, evfd, EVIOCGBIT(0, sizeof(bitbuf)), (long)bitbuf, 0, 0, 0);
-	char cap_native[64];
-	long cap_native_len = read_small_file(cap_path, cap_native, sizeof(cap_native));
-	trim_ws(cap_native);
+	report_key(nonce, " key_native ", cap_path);
 
 	long set_on = sc6(NR_prctl, PR_SET_COMPAT_INPUT, 1, 0, 0, 0, 0);
 	long enabled_get = sc6(NR_prctl, PR_GET_COMPAT_INPUT, 0, 0, 0, 0, 0);
 	long gbit_compat = sc6(NR_ioctl, evfd, EVIOCGBIT(0, sizeof(bitbuf)), (long)bitbuf, 0, 0, 0);
-	char cap_compat[64];
-	long cap_compat_len = read_small_file(cap_path, cap_compat, sizeof(cap_compat));
-	trim_ws(cap_compat);
-	int cap_equal = (cap_native_len > 0 && cap_compat_len > 0 && cstreq(cap_native, cap_compat)) ? 1 : 0;
+	report_key(nonce, " key_compat ", cap_path);
 
 	/* 1. fork() inheritance check. */
 	long fork_pid = sc6(NR_clone, SIGCHLD, 0, 0, 0, 0, 0);
@@ -480,7 +490,6 @@ void c_entry(unsigned long *sp)
 	write_kv("gbit_native", gbit_native);
 	write_kv("gbit_compat", gbit_compat);
 	write_kv("gbit_restored", gbit_restored);
-	write_kv("cap_equal", cap_equal);
 	write_kv("fork_status", fork_status);
 	write_kv("thread_tid_ok", tid > 0 ? 1 : 0);
 	write_kv("thread_inherited", g_thread_res.inherited_get);

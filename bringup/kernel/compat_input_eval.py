@@ -13,7 +13,7 @@ sizing, and ``input_bits_to_string()`` sysfs invariance.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -56,6 +56,8 @@ from phoenix_kernel import LLVM, AuditError
 
 LIFECYCLE_PROBE_SRC = HERE / "compat-input-check" / "guest_lifecycle_probe.c"
 _DEFAULT_TIMEOUT_SECONDS = 60.0
+# BTN_SOUTH (0x130) is bit 48 of word 4. Sysfs prints high words first.
+_NATIVE_KEY_BITMAP = "1000000000000 0 0 0 0"
 _LIFECYCLE_REQUIRED_SUMMARY: dict[str, int] = {
     "initial_get": 0,
     "set_on": 0,
@@ -63,7 +65,6 @@ _LIFECYCLE_REQUIRED_SUMMARY: dict[str, int] = {
     "gbit_native": 8,
     "gbit_compat": 4,
     "gbit_restored": 8,
-    "cap_equal": 1,
     "fork_status": 0,
     "thread_tid_ok": 1,
     "thread_inherited": 1,
@@ -84,6 +85,8 @@ class CandidateEvalError(ValueError):
 @dataclass(frozen=True)
 class LifecycleReport:
     verified: bool
+    key_native: str
+    key_compat: str
     fork_child_get: int
     post_exec_get: int
     summary: dict[str, int]
@@ -93,6 +96,8 @@ class LifecycleReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "verified": self.verified,
+            "key_native": self.key_native,
+            "key_compat": self.key_compat,
             "fork_child_get": self.fork_child_get,
             "post_exec_get": self.post_exec_get,
             "summary": dict(self.summary),
@@ -182,6 +187,7 @@ def parse_lifecycle_console(
         raise CandidateEvalError(f"Lifecycle QEMU exited with status {qemu_exit_code}")
 
     prefix = f"FRICO_COMPAT_LIFECYCLE {nonce} "
+    keys: dict[str, str] = {}
     fork_child_get: int | None = None
     post_exec_get: int | None = None
     summary: dict[str, int] | None = None
@@ -195,7 +201,7 @@ def parse_lifecycle_console(
             poweroff_seen = True
         if not line.startswith(prefix):
             continue
-        body = line[len(prefix) :].strip()
+        body = line[len(prefix) :]
         if body == "shutdown":
             shutdown_seen = True
             continue
@@ -206,7 +212,11 @@ def parse_lifecycle_console(
         if not parts:
             continue
         kind, rest = parts[0], parts[1:]
-        if kind == "fork_child":
+        if kind in ("key_native", "key_compat"):
+            if kind in keys or body != f"{kind} {_NATIVE_KEY_BITMAP}":
+                raise CandidateEvalError(f"Invalid {kind} bitmap: {body!r}")
+            keys[kind] = body.partition(" ")[2]
+        elif kind == "fork_child":
             kv = _parse_kv_ints(rest, context="fork_child")
             if set(kv) != {"get"} or fork_child_get is not None:
                 raise CandidateEvalError(f"Invalid fork_child record: {kv!r}")
@@ -227,6 +237,8 @@ def parse_lifecycle_console(
         raise CandidateEvalError(f"Lifecycle guest error(s): {', '.join(errors)}")
     if not (shutdown_seen and poweroff_seen):
         raise CandidateEvalError("Lifecycle guest did not complete clean poweroff")
+    if set(keys) != {"key_native", "key_compat"}:
+        raise CandidateEvalError("Missing lifecycle key bitmap evidence")
     if fork_child_get is None or post_exec_get is None or summary is None:
         raise CandidateEvalError(
             "Lifecycle guest missing fork_child, post_exec, or summary evidence"
@@ -243,6 +255,8 @@ def parse_lifecycle_console(
     )
     return LifecycleReport(
         verified=verified,
+        key_native=keys["key_native"],
+        key_compat=keys["key_compat"],
         fork_child_get=fork_child_get,
         post_exec_get=post_exec_get,
         summary=summary,
@@ -266,6 +280,20 @@ def _candidate_kernel_spec(report: candidate.CandidateAuditReport) -> KernelSpec
         decompressed_size=report["sizes"]["Image"],
         decompressed_sha256=report["sha256"]["Image"],
     )
+
+
+def _bind_candidate_report(
+    report: CompatInputReport, spec: KernelSpec
+) -> CompatInputReport:
+    # The shared stock parser labels every result with its fixed stock profile.
+    if (
+        spec.id != candidate.PROFILE
+        or report.kernel_release != spec.expected_uname_r_prefix
+        or report.kernel_image_sha256 != spec.decompressed_sha256
+        or report.kernel_gzip_sha256 != spec.sha256
+    ):
+        raise CandidateEvalError("ABI report does not match audited candidate")
+    return replace(report, kernel_profile=spec.id)
 
 
 def evaluate_candidate_bundle(
@@ -328,6 +356,7 @@ def evaluate_candidate_bundle(
             timed_out=abi_timeout,
             truncated=abi_trunc,
         )
+        abi_report = _bind_candidate_report(abi_report, kernel_spec)
 
         # Phase 2: fork/clone inheritance, execve reset, EVIOCGBIT, and sysfs invariance.
         life_init = build_lifecycle_probe_elf(work_path)
