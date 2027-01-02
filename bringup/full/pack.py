@@ -488,6 +488,8 @@ def pack(
     measured_root_verity: str | None = None,
     measured_init_sha256: str | None = None,
     release_epoch_utc: str | None = None,
+    compat_input_bundle: Path | None = None,
+    compat_input_manifest_sha256: str | None = None,
 ) -> None:
     selection = None
     if any(
@@ -516,6 +518,15 @@ def pack(
             raise ValueError("missing measured root selection")
     if release_epoch_utc is not None and selection is None:
         raise ValueError("release epoch requires measured permanent Frame 0.5.11")
+    if compat_input_bundle is not None or compat_input_manifest_sha256 is not None:
+        if compat_input_bundle is None or not compat_input_manifest_sha256:
+            raise ValueError(
+                "compat-input requires both bundle and trusted manifest SHA-256"
+            )
+        if selection is None or raw:
+            raise ValueError(
+                "compat-input requires compressed measured permanent Frame 0.5.11"
+            )
     if permanent_return and (
         installed_trial
         or stock_ram_trial
@@ -577,6 +588,18 @@ def pack(
         if digest(image) != sealed.image_sha256:
             raise ValueError("incomplete board image")
     kernel, dtb = kernel_inputs(board, raw)
+    if compat_input_bundle is not None:
+        from compat_kernel import candidate, verified_kernel
+
+        assert compat_input_manifest_sha256 is not None
+        kernel, dtb = verified_kernel(
+            compat_input_bundle, compat_input_manifest_sha256, dtb
+        )
+        print(
+            f"stock board manifest {manifest}; kernel {candidate.KERNEL_RELEASE} "
+            f"artifacts.json {compat_input_manifest_sha256} Image.gz {digest(kernel)} "
+            f"DTB {digest(dtb)}"
+        )
     binary = init.read_bytes()
     if selection is not None and digest(binary) != measured_init_sha256:
         raise ValueError("wrong permanent measured init digest")
@@ -784,6 +807,15 @@ if __name__ == "__main__":
     )
     parser.add_argument("--raw", action="store_true")
     parser.add_argument(
+        "--compat-input-bundle",
+        type=Path,
+        help="audited Phoenix compat-input directory for measured permanent Frame 0.5.11",
+    )
+    parser.add_argument(
+        "--compat-input-manifest-sha256",
+        help="independent SHA-256 of compat-input artifacts.json",
+    )
+    parser.add_argument(
         "--stock-ram-trial",
         action="store_true",
         help="activate the separately staged tracker only in a CV-selected RAM trial",
@@ -888,4 +920,6 @@ if __name__ == "__main__":
         measured_root_verity=args.measured_root_verity,
         measured_init_sha256=args.measured_init_sha256,
         release_epoch_utc=args.release_epoch_utc,
+        compat_input_bundle=args.compat_input_bundle,
+        compat_input_manifest_sha256=args.compat_input_manifest_sha256,
     )

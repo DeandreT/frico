@@ -137,6 +137,33 @@ installed and USB startup. The Btrfs packer lets PipeWire start before SteamVR. 
 [audio layer](../audio/README.md) supplies SteamVR LADSPA links and preserves
 explicit microphone mute across wear transitions.
 
+### Optional Phoenix compat-input kernel
+
+For a guarded `--permanent-return` repack with the measured Frame 0.5.11
+root, use Python with the kernel auditor's `libfdt` bindings and the
+[full builder paths](README.md#prepare), including `steamframe/src`.
+Append both arguments to the usual `pack.py` command:
+
+```bash
+--compat-input-bundle "$COMPAT_BUNDLE" \
+--compat-input-manifest-sha256 "$TRUSTED_COMPAT_SHA256"
+```
+
+Obtain the SHA-256 of the exact `artifacts.json` bytes independently from
+the approved kernel build. Computing it from the directory being admitted
+would let that directory choose its own authority. Supply the complete
+[six-file candidate](../kernel/README.md) separately. Keep the stock native
+bundle, pico-only layer, board manifest, firmware, service layers, measured
+init and state pins, CV maintenance kernel and selected release epoch unchanged.
+
+The packer checks the candidate audit, embedded config, Frame prerequisites,
+built-in drivers and stock DTB equality. It packs the audited `Image.gz` and
+DTB, and reports `7.2.0-pico4-compat-input` and its digests separately from
+the stock board manifest. Keep those identities with the boot digest.
+Omit both arguments for the stock release. Raw images, trials, fresh state
+and other root profiles cannot select this kernel. This option changes no
+installer or recovery pins and provides no device validation.
+
 ### Optional measured permanent release clock floor
 
 For a new measured permanent Frame 0.5.11 boot, pin the compatible permanent
