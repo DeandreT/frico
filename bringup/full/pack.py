@@ -16,6 +16,7 @@ import cv_root
 from frico_native.pins import KERNEL_PIN
 from frico_vm._board_layer import open_verified_board_layer
 from frico_vm.initramfs import CpioEntry, encode_cpio_newc
+from state_spec import MAX_SPEC
 from storage import prepare, require_guarded_init, reuse
 
 from frico_system.native_boundary import verify_static_aarch64_elf
@@ -417,6 +418,14 @@ def kernel_inputs(board: Path, raw: bool) -> tuple[bytes, bytes]:
     return kernel, dtb
 
 
+def _read_state_spec(state_spec: Path) -> bytes:
+    info = state_spec.lstat()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_SPEC:
+        raise ValueError("expected bounded regular state specification")
+    with state_spec.open("rb") as stream:
+        return stream.read(MAX_SPEC + 1)
+
+
 def pack(
     bundle: Path,
     layer: Path,
@@ -443,7 +452,36 @@ def pack(
     stock_ram_trial: bool = False,
     installed_trial: bool = False,
     permanent_return: bool = False,
+    measured_root_bytes: int | None = None,
+    measured_root_sha256: str | None = None,
+    measured_root_verity: str | None = None,
+    measured_init_sha256: str | None = None,
 ) -> None:
+    selection = None
+    if any(
+        value is not None
+        for value in (
+            measured_root_bytes,
+            measured_root_sha256,
+            measured_root_verity,
+            measured_init_sha256,
+        )
+    ):
+        from measured_root import from_cli
+
+        if (
+            not permanent_return
+            or not measured_init_sha256
+            or measured_root_bytes != FRAME_0511.size
+        ):
+            raise ValueError(
+                "measured Frame 0.5.11 requires permanent return, exact size and init pin"
+            )
+        selection = from_cli(
+            measured_root_bytes, measured_root_sha256, measured_root_verity
+        )
+        if selection is None:
+            raise ValueError("missing measured root selection")
     if permanent_return and (
         installed_trial
         or stock_ram_trial
@@ -484,6 +522,15 @@ def pack(
         raise ValueError("--cv-excluded requires a graphical Frame RAM root")
     if persistent and kind != "btrfs":
         raise ValueError("persistent mode needs a Frame Btrfs root")
+    if selection is not None:
+        info = root.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != measured_root_bytes:
+            raise ValueError(
+                "expected regular Frame 0.5.11 root of the approved length"
+            )
+        init_info = init.lstat()
+        if not stat.S_ISREG(init_info.st_mode) or not 0 < init_info.st_size <= 4 << 20:
+            raise ValueError("expected bounded regular permanent init")
     output.mkdir(mode=0o700)
     board = bundle / "board"
     with (
@@ -496,13 +543,9 @@ def pack(
         if digest(image) != sealed.image_sha256:
             raise ValueError("incomplete board image")
     kernel, dtb = kernel_inputs(board, raw)
-    with root.open("rb") as stream:
-        size = os.fstat(stream.fileno()).st_size
-        if not 0 < size <= 6 << 30 or size % 4096:
-            raise ValueError("expected aligned whole filesystem")
-        pin = hashlib.file_digest(stream, "sha256").hexdigest()
-    spec = f"{kind}\n{size}\n{pin}\n5\n".encode()
     binary = init.read_bytes()
+    if selection is not None and digest(binary) != measured_init_sha256:
+        raise ValueError("wrong permanent measured init digest")
     verify_static_aarch64_elf("exec_4m", binary)
     if guarded_state or state_spec_sha256 is not None:
         require_guarded_init(binary)
@@ -510,11 +553,35 @@ def pack(
     permanent_profile(archive, binary, permanent_return)
     installed_trial_profile(archive, binary, installed_trial)
     display_profile(archive, display_test, binary, kind == "btrfs" and not persistent)
+    bound = None
     cv_masks = []
-    if cv_kernel is not None:
-        cv_masks = verified_cv_masks(
-            archive, root, cv_kernel, pin, persistent=persistent
+    if selection is not None:
+        import measured_root
+
+        assert state_spec is not None and state_spec_sha256 is not None
+        measured_root.require_measured_root_init(binary)
+        bound = measured_root.bind(
+            _read_state_spec(state_spec), state_spec_sha256, selection
         )
+        if measured_root.measure_file(root) != selection:
+            raise ValueError("Frame root differs from the approved measured selection")
+        pin = selection.sha256
+        spec = bound.root_spec
+        assert cv_kernel is not None
+        cv_masks = verified_cv_masks(
+            archive, root, cv_kernel, pin, persistent=True, profile="0.5.11"
+        )
+    else:
+        with root.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if not 0 < size <= 6 << 30 or size % 4096:
+                raise ValueError("expected aligned whole filesystem")
+            pin = hashlib.file_digest(stream, "sha256").hexdigest()
+        spec = f"{kind}\n{size}\n{pin}\n5\n".encode()
+        if cv_kernel is not None:
+            cv_masks = verified_cv_masks(
+                archive, root, cv_kernel, pin, persistent=persistent
+            )
     if stock_ram_trial:
         import stock_trial
 
@@ -553,7 +620,15 @@ def pack(
         ):
             archive.append(mask_unit(paths, unit))
     if persistent:
-        if state_gib is not None:
+        if bound is not None:
+            state = bound.state_spec
+            (output / "measured-root.spec").write_bytes(bound.measured_spec)
+            archive.append(
+                CpioEntry(
+                    "measured-root.spec", stat.S_IFREG | 0o400, bound.measured_spec
+                )
+            )
+        elif state_gib is not None:
             state = prepare(
                 root,
                 output,
@@ -683,6 +758,21 @@ if __name__ == "__main__":
         action="store_true",
         help="confirmed early bootloader return for permanent guarded CV repacks only",
     )
+    measured_options = parser.add_argument_group(
+        "measured permanent Frame 0.5.11 (supply all with --permanent-return)"
+    )
+    measured_options.add_argument(
+        "--measured-root-bytes", type=int, help="approved exact file length"
+    )
+    measured_options.add_argument(
+        "--measured-root-sha256", help="approved whole file SHA-256"
+    )
+    measured_options.add_argument(
+        "--measured-root-verity", help="approved Linux fs-verity measurement"
+    )
+    measured_options.add_argument(
+        "--measured-init-sha256", help="approved permanent measured loader SHA-256"
+    )
     parser.add_argument(
         "--installed-trial",
         action="store_true",
@@ -754,4 +844,8 @@ if __name__ == "__main__":
         stock_ram_trial=args.stock_ram_trial,
         installed_trial=args.installed_trial,
         permanent_return=args.permanent_return,
+        measured_root_bytes=args.measured_root_bytes,
+        measured_root_sha256=args.measured_root_sha256,
+        measured_root_verity=args.measured_root_verity,
+        measured_init_sha256=args.measured_init_sha256,
     )
