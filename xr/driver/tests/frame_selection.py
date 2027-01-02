@@ -326,6 +326,8 @@ def main(*, trace: bool = False) -> None:
         )
         observer.start()
     env = launch_env(single)
+    if Path("/run/frame-cache").is_dir():
+        env["MESA_SHADER_CACHE_DIR"] = "/run/frame-cache"
     lead = TRACE.with_name("pico4-display-lead-us")
     if trace:
         keys = ("PICO4_FRAMES_AHEAD", "PICO4_VSYNC_LEAD_US", "PICO4_LAZY_DEPTH_CLEAR")

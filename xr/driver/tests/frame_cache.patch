@@ -1,0 +1,74 @@
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -709,2 +709,5 @@
++#include "frame_cache_origin.h"
++_Thread_local unsigned *frame_read_origin;
++
+ void *
+ disk_cache_load_item(struct disk_cache *cache, char *filename, size_t *size)
+@@ -735,5 +738,9 @@
+
++   if (frame_read_origin)
++      *frame_read_origin = frame_origin(fd, filename,
++                                       "/run/frame-cache/mesa_shader_cache/",
++                                       "/run/frame-seed/mesa_shader_cache/");
+    free(data);
+    free(filename);
+    close(fd);
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.h
+@@ -66,2 +66,4 @@
+    void *jit_obj_cache;
++   unsigned frame_origin;
++   unsigned frame_result;
+ };
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -293,2 +293,4 @@
++#include "util/frame_cache_origin.h"
++
+ class LPObjectCache : public llvm::ObjectCache {
+ private:
+@@ -309,2 +311,3 @@
+       has_object = true;
++      cache_out->frame_result = frame_outcome(cache_out->frame_result, 3);
+       cache_out->data_size = Obj.getBufferSize();
+@@ -316,3 +319,7 @@
+       if (cache_out->data_size) {
+-         return llvm::MemoryBuffer::getMemBuffer(llvm::StringRef((const char *)cache_out->data, cache_out->data_size), "", false);
++         auto object = llvm::MemoryBuffer::getMemBuffer(llvm::StringRef((const char *)cache_out->data, cache_out->data_size), "", false);
++         if (object)
++            cache_out->frame_result = frame_outcome(cache_out->frame_result,
++                                                    cache_out->frame_origin ? cache_out->frame_origin : 4);
++         return object;
+       }
+--- a/src/gallium/drivers/llvmpipe/lp_screen.c
++++ b/src/gallium/drivers/llvmpipe/lp_screen.c
+@@ -42,2 +42,3 @@
+ #include "util/disk_cache.h"
++#include "util/frame_cache_origin.h"
+ #include "util/hex.h"
+@@ -952,4 +953,6 @@
+    size_t binary_size;
++   frame_read_origin = &cache->frame_origin;
+    uint8_t *buffer = disk_cache_get(screen->disk_shader_cache,
+                                     blake3, &binary_size);
++   frame_read_origin = NULL;
+    if (!buffer) {
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -4056,4 +4056,5 @@
+    }
+    frame_draw_nested(FD_LLVM_DONE);
++   frame_cache_sample(1, cached.frame_result);
+
+    if (needs_caching) {
+--- a/src/gallium/auxiliary/draw/draw_llvm.c
++++ b/src/gallium/auxiliary/draw/draw_llvm.c
+@@ -566,4 +566,5 @@
+          gallivm_jit_function(variant->gallivm, variant->function, variant->function_name);
+    frame_draw_nested(FD_LLVM_DONE);
++   frame_cache_sample(2, cached.frame_result);
+
+    if (needs_caching)

@@ -51,9 +51,10 @@ NEXT = {
 }
 
 
-def describe(events: list["Event"], lines: list[bytes]) -> str:
-    """Caller has validated compositor identity, slots, live sync and scene order."""
-    unknown = "unknown"
+def window(
+    events: list["Event"], lines: list[bytes]
+) -> list[tuple[int, int, int, int]]:
+    """Validate physical timing words before trimming an overwritten prefix."""
     reaps = [
         line.split() for line in lines if line.startswith(b"BOOT-REAP vrcompositor ")
     ]
@@ -64,13 +65,15 @@ def describe(events: list["Event"], lines: list[bytes]) -> str:
         or not reaps[0][2].isdigit()
         or len(snapshots) != 1
     ):
-        return unknown
+        return []
     reap = int(reaps[0][2])
     if not max(e.ns for e in events) <= reap <= int(snapshots[0][2]):
-        return unknown
+        return []
     cursor = next(e for e in events if e.kind == 51)
-    count, stage = divmod(cursor.result, 16)
+    count = cursor.result // 16
     rows = [e for e in events if e.kind in (56, 57)]
+    if not rows:
+        return []
     header, *words = rows
     total = header.result
     if (
@@ -84,7 +87,7 @@ def describe(events: list["Event"], lines: list[bytes]) -> str:
             for e in rows
         )
     ):
-        return unknown
+        return []
 
     marks = []
     for i, e in enumerate(words):
@@ -104,20 +107,33 @@ def describe(events: list["Event"], lines: list[bytes]) -> str:
             or (seq <= 32 and ns > e.ns)
             or (seq > 32 and ns + 999 < e.ns)
         ):
-            return unknown
+            return []
         # A rank sample can publish late, but a later marker cannot be behind it.
         for r in events:
             if r.kind not in (52, 53):
                 continue
             n, p = divmod(r.result, 16)
             if r.ns <= ns and (n > ordinal or (9 <= p <= 14 and phase != 19)):
-                return unknown
+                return []
             if r.kind == 52 and r.ns > ns + 999 and n < ordinal:
-                return unknown
+                return []
         marks.append((seq, ordinal, phase, us))
     marks.sort()
     if any(a[3] > b[3] or a[1] > b[1] for a, b in pairwise(marks)):
+        return []
+    return marks
+
+
+def describe(events: list["Event"], lines: list[bytes]) -> str:
+    """Caller has validated compositor identity, slots, live sync and scene order."""
+    unknown = "unknown"
+    marks = window(events, lines)
+    if not marks:
         return unknown
+    cursor = next(e for e in events if e.kind == 51)
+    count, stage = divmod(cursor.result, 16)
+    header = next(e for e in events if e.kind == 56)
+    total = header.result
     # A wrapped prefix may start inside shader work. Never invent its entry.
     if total > 32:
         while marks and marks[0][2] not in (1, 2, 3):

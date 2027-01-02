@@ -508,6 +508,64 @@ conflicts, missing reap or unsupported sync/scene evidence give `unknown`.
 The recorder disables itself on clock failure or range exhaustion.
 `test_frame_draw` exercises the native recorder with a generated clock.
 
+#### Compare compiled objects in the offline fixture
+
+Build once with `--trace-cache` in place of `--trace-draw`. Use the
+two-worker, client-free first-image inputs with the same pinned Mesa,
+LLVM and application files for both boots. For a separately authorized
+pair, supply a fresh private output path on the fixture volume:
+
+```bash
+python3 -B "$tests/frame_cache_pair.py" "$I" "$OUT"
+```
+
+The runner creates a new disposable ext4 image. Both boots run against
+an in-memory overlay with a fresh home. Only the selector's
+`MESA_SHADER_CACHE_DIR` crosses boots, copied after cold session exit
+and restored before warm startup. The guest unmounts the transfer image
+before reporting completion. No host mount or imported shader data.
+The runner checks both library digests between boots, reports each strict
+verdict, and fails the pair if either arm fails. A cold presentation failure
+can still supply a cache after a complete transport, handoff and validated
+worker sample. Missing evidence leaves reuse unknown. Keep both serial
+logs private and dispose of them after reporting.
+
+Mesa 26.3.3 uses MCJIT here. `lp_screen.c` keys llvmpipe's disk cache
+by driver and LLVM identifiers, Gallivm flags, CPU capabilities and
+vector width. Fragment and vertex use serialized NIR and variant state;
+vertex also keys the input count. The draw context wires vertex lookup
+to the same llvmpipe cache. Missing identifiers, disabled or unwritable
+storage, empty objects and fallback fetch helpers embedding native
+pointers can prevent reuse. Writes can still be pending at process loss.
+Setup passes `NULL` to `gallivm_create` and only reuses live variants.
+All three paths have in-process variant caches.
+
+Kind 58 records up to 36 synchronous fragment and vertex samples on the
+selected worker. Each atomic word holds three 20-bit samples, oldest in
+the low bits: LLVM completion sequence (14 bits), stage (2), outcome (4).
+The decoder checks each retained completion against its stage and sample.
+When the timing window wraps, earlier samples keep their own stage and
+sequence; their timing remains unknown. An interruption between LLVM
+completion and publication leaves the final sample unobserved. A callback
+that exits before LLVM completion supplies no sample. Overflow invalidates
+the cache evidence.
+
+The warm guest keeps a fixed seed link for each restored multi-file entry.
+Mesa compares the open descriptor of the validated read with that seed's
+device and inode before closing it. Renaming or removing the live path
+does not change which object was read. A carried hit also requires MCJIT
+to receive a buffer. The report separates other deliveries, compilation,
+unknown origin, multiple object notifications and no observed object.
+Only a single carried delivery establishes cross-boot reuse.
+An in-process hit bypasses these callbacks. Neither file counts, Vulkan
+pipeline cache activity nor aggregate exit statistics prove object delivery.
+
+Compare first presentation, loss and shutdown before interpreting timing.
+Use paired draw markers only where retained; counts cover the worker,
+not a particular ordinal. Keep codegen fixed across the pair. A separate
+guest experiment could use `GALLIVM_PERF=nopt` for expensive uncached
+work. It changes the cache namespace and can slow subsequent execution.
+
 #### First-image slot reference
 
 Read the physical slot numbers in the original 128-record log. Kinds 1–9
