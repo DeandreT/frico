@@ -135,6 +135,7 @@ class SuiteCases(unittest.TestCase):
                 "PYTHONPATH": "/polluted/path",
                 "FRICO_KERNEL_TEST_BUNDLE": "/unused/owner-bundle",
                 "FRICO_VIRT_USB_TEST_BUNDLE": "/unused/virt-usb-bundle",
+                "FRICO_COMPAT_INPUT_TEST_BUNDLE": "/unused/compat-input-bundle",
             },
         ):
             rc = frico_dev.run_python_suites(
@@ -156,6 +157,7 @@ class SuiteCases(unittest.TestCase):
             )
             self.assertNotIn("FRICO_KERNEL_TEST_BUNDLE", call.kwargs["env"])
             self.assertNotIn("FRICO_VIRT_USB_TEST_BUNDLE", call.kwargs["env"])
+            self.assertNotIn("FRICO_COMPAT_INPUT_TEST_BUNDLE", call.kwargs["env"])
 
     def test_real_cli_dry_run_and_list_offline(self) -> None:
         res_list = subprocess.run(
