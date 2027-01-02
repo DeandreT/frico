@@ -561,12 +561,15 @@ def stop_info_summary(
     post: Sequence[str] | None = None,
 ) -> str:
     """Summarize every stop and drain predicate independently of short-circuiting."""
+    helper_unreached = (
+        has_helper
+        and helper_wait is None
+        and (helper_observed is None or (helper_observed == "alive" and step != "done"))
+    )
     checks: tuple[bool | None, ...] = (
         None if cmd_late is None else not cmd_late,
         None if cmd_rc is None else cmd_rc == 0,
-        None
-        if (has_helper and helper_wait is None and helper_observed is None)
-        else helper_wait == 0,
+        None if helper_unreached else helper_wait == 0,
         None if drain_late is None else not drain_late,
         None if remaining is None else remaining == 0,
         cgroup_known,

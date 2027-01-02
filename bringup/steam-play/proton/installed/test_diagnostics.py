@@ -769,6 +769,56 @@ class Diagnostics(unittest.TestCase):
                     report,
                 )
 
+        # Final poll after drain catches exit/reap during unit/pids/cgroup/journal.
+        for label, final_status, ok, expected_line in (
+            (
+                "exit-zero",
+                stat_row("Z", exit_code=0),
+                True,
+                "detail stop-info step done command zero helper zero post ok gates passed\n",
+            ),
+            (
+                "reaped",
+                FileNotFoundError(),
+                False,
+                "detail stop-info step done command zero helper missed post ok failed helper-zero\n",
+            ),
+            (
+                "sigterm",
+                stat_row("Z", exit_code=signal.SIGTERM),
+                False,
+                "detail stop-info step done command zero helper sigterm post ok failed helper-zero\n",
+            ),
+        ):
+            with self.subTest(final_poll=label):
+                _, report, _ = run_stop(
+                    statuses=[
+                        stat_row("S"),
+                        stat_row("S"),
+                        stat_row("S"),
+                        stat_row("S"),
+                        final_status,
+                    ],
+                    expect_ok=ok,
+                )
+                self.assertIn(expected_line, report)
+
+        _, report, _ = run_stop(
+            statuses=[
+                stat_row("S"),
+                stat_row("S"),
+                stat_row("S"),
+                stat_row("S"),
+                FileNotFoundError(),
+            ],
+            pids_list=[[99]],
+            times=drain_timeout,
+        )
+        self.assertIn(
+            "helper missed post ok failed helper-zero, drain-time, no-survivors\n",
+            report,
+        )
+
         # 3. systemd TimeoutStopUSec SIGKILL settles immediately without burning drain window.
         _, report, _ = run_stop(
             statuses=[stat_row("S"), stat_row("Z", exit_code=signal.SIGKILL)],
@@ -854,6 +904,66 @@ class Diagnostics(unittest.TestCase):
                 self.assertIn(f"detail stop-info step {step_name} ", report)
                 self.assertIn("unreached ", report)
 
+        # Early exceptions leave still-alive helper unreached, but keep explicit helper failures.
+        console, report, _ = run_stop(
+            popen_exc=OSError("PRIVATE_CANARY"), expect_exc=OSError
+        )
+        self.assertIn(
+            "SWAP_DETAIL stop-info command ? alive ? "
+            + "?" * len(evidence.STOP_GATES)
+            + "\n",
+            console,
+        )
+        self.assertIn(
+            "detail stop-info step command command ? helper alive post ? unreached cmd-time, cmd-zero, helper-zero,",
+            report,
+        )
+        self.assertNotIn("failed ", report)
+
+        for label, helper_arg, statuses_arg, expected_helper in (
+            ("absent", None, [], "absent"),
+            ("pre-gone", (5, "6"), [ProcessLookupError()], "pre-gone"),
+            (
+                "nonzero-initial",
+                (5, "6"),
+                [stat_row("Z", exit_code=signal.SIGKILL)],
+                "sigkill",
+            ),
+        ):
+            with self.subTest(early_helper_failure=label):
+                _, report, _ = run_stop(
+                    helper=helper_arg,
+                    statuses=statuses_arg,
+                    popen_exc=OSError("PRIVATE_CANARY"),
+                    expect_exc=OSError,
+                )
+                self.assertIn(
+                    f"detail stop-info step command command ? helper {expected_helper} post ? "
+                    "failed helper-zero unreached cmd-time, cmd-zero, drain-time,",
+                    report,
+                )
+
+        _, report, _ = run_stop(
+            statuses=[stat_row("S")],
+            units=[RuntimeError("PRIVATE_CANARY")],
+            expect_exc=RuntimeError,
+        )
+        self.assertIn(
+            "detail stop-info step unit command zero helper alive post ? unreached helper-zero, drain-time,",
+            report,
+        )
+        self.assertNotIn("failed ", report)
+
+        _, report, _ = run_stop(
+            statuses=[stat_row("S"), FileNotFoundError()],
+            units=[RuntimeError("PRIVATE_CANARY")],
+            expect_exc=RuntimeError,
+        )
+        self.assertIn(
+            "detail stop-info step unit command zero helper missed post ? failed helper-zero unreached drain-time,",
+            report,
+        )
+
         # Exception during helper wait reaps an active stop command cleanly.
         _, report, proc = run_stop(
             polls=[None, None],
@@ -863,7 +973,11 @@ class Diagnostics(unittest.TestCase):
         )
         proc.kill.assert_called_once()
         proc.wait.assert_called_once()
-        self.assertIn("detail stop-info step helper ", report)
+        self.assertIn(
+            "detail stop-info step helper command ? helper alive post ? unreached cmd-time, cmd-zero, helper-zero,",
+            report,
+        )
+        self.assertNotIn("failed ", report)
 
         # Worst-case stop-info wire row stays within 80 bytes.
         worst = (

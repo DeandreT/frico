@@ -407,6 +407,8 @@ def stop(group: str, helper: Identity | None) -> None:
                 break
             sleep(min(0.25, remaining_drain))
         drain_late = settled_at is None or settled_at > end
+        step = "helper"
+        poll_helper()
         step = "done"
         assert (
             u is not None
