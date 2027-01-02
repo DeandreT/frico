@@ -2,6 +2,82 @@
 use super::*;
 use crate::{Invocation, UNIT};
 
+fn resolve(events: &[Record], window: Range<u64>, site: &Range<u64>) -> Result<Summary, Refusal> {
+    super::resolve(events, window, site, &mut None)
+}
+
+fn refused(events: &[Record], expected: LifetimeIssue) {
+    let mut detail = None;
+    let result = super::resolve(events, 0..9, &(120..124), &mut detail);
+    assert_eq!(result.err(), Some(Refusal::Lifetime));
+    assert_eq!(detail, Some(expected));
+}
+
+#[test]
+fn launcher_exec_is_not_a_rename_or_a_distinct_parent() {
+    let meta = std::fs::metadata("Cargo.toml").unwrap();
+    let mut events = fixture();
+    // Make room between the original birth and the compositor exec.
+    events[0].at = 0;
+    let mut comm = [0u8; 48];
+    comm[0] = 3;
+    comm[6] = 48;
+    comm[8] = 1;
+    comm[12] = 1;
+    comm[16..24].copy_from_slice(b"launcher");
+    comm[40] = 1;
+    read(&comm, false, 1, &meta, None, &mut events).unwrap();
+    assert_eq!(events.len(), 8);
+    comm[5] = 1 << 5; // PERF_RECORD_MISC_COMM_EXEC
+    read(&comm, false, 1, &meta, None, &mut events).unwrap();
+    refused(&events, LifetimeIssue::MultipleExecs);
+    events.reverse();
+    refused(&events, LifetimeIssue::MultipleExecs);
+    events[0].pid = 3;
+    events[0].tid = 3;
+    let mut detail = None;
+    assert!(super::resolve(&events, 0..9, &(120..124), &mut detail).is_ok());
+    assert_eq!(detail, None);
+}
+
+#[test]
+fn lifetime_boundaries_remain_independent_refusals() {
+    use LifetimeIssue::*;
+    for (index, missing, repeated) in [
+        (1, MissingExec, MultipleExecs),
+        (0, MissingBirth, MultipleBirths),
+        (3, MissingBirth, MultipleBirths),
+        (5, MissingExit, MultipleExits),
+        (7, MissingExit, MultipleExits),
+    ] {
+        let mut events = fixture();
+        events.remove(index);
+        refused(&events, missing);
+        let mut events = fixture();
+        events.push(fixture().remove(index));
+        refused(&events, repeated);
+    }
+    for (index, at, issue) in [
+        (0, 2, BirthOrder), // leader birth tied with exec
+        (3, 1, ThreadBeforeExec),
+        (3, 2, BirthOrder), // tied timestamps cannot establish order
+        (3, 5, BirthOrder), // worker born at generation
+        (5, 6, ExitOrder),  // recipient gone at delivery
+        (7, 4, ExitOrder),  // sender gone before generation
+        (7, 9, OutsideWindow),
+    ] {
+        let mut events = fixture();
+        events[index].at = at;
+        refused(&events, issue);
+    }
+    let mut events = fixture();
+    events[1].kind = Kind::Exec(false);
+    refused(&events, WrongLeaderExec);
+    events.push(fixture().remove(1));
+    events.remove(0);
+    refused(&events, MultipleExecs); // first failure wins
+}
+
 fn fixture() -> Vec<Record> {
     use Kind::*;
     // Intentionally interleaved across CPUs.

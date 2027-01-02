@@ -11,6 +11,23 @@ mod perf;
 mod records;
 
 mod diagnostic {
+    /// First failed lifetime check. Multiple records do not prove PID reuse
+    /// or identify a launcher.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum LifetimeIssue {
+        MissingExec,
+        MultipleExecs,
+        WrongLeaderExec,
+        MissingBirth,
+        MultipleBirths,
+        MissingExit,
+        MultipleExits,
+        OutsideWindow,
+        ThreadBeforeExec,
+        BirthOrder,
+        ExitOrder,
+    }
+
     /// First failed check only. No event data, IDs or operating system errors.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Refusal {
@@ -29,9 +46,9 @@ mod diagnostic {
 }
 
 #[cfg(not(feature = "diagnostics"))]
-use diagnostic::Refusal;
+use diagnostic::{LifetimeIssue, Refusal};
 #[cfg(feature = "diagnostics")]
-pub use diagnostic::Refusal;
+pub use diagnostic::{LifetimeIssue, Refusal};
 
 use std::fs::File;
 use std::ops::Range;
@@ -211,7 +228,7 @@ impl Series {
             return None;
         }
         let leaf = leaf::Leaf::open()?;
-        self.observe_leaf(leaf, site, duration, manager, || false)
+        self.observe_leaf(leaf, site, duration, manager, || false, &mut None)
             .ok()
     }
 
@@ -224,7 +241,7 @@ impl Series {
         manager: impl FnMut() -> Option<Invocation>,
         exited: impl FnMut() -> bool,
     ) -> Option<Summary> {
-        self.managed(site, manager, exited).ok()
+        self.managed(site, manager, exited, &mut None).ok()
     }
 
     /// Private engineering alternative to `observe_until_exit`. Use once,
@@ -236,7 +253,21 @@ impl Series {
         manager: impl FnMut() -> Option<Invocation>,
         exited: impl FnMut() -> bool,
     ) -> Result<Summary, Refusal> {
-        self.managed(site, manager, exited)
+        self.managed(site, manager, exited, &mut None)
+    }
+
+    /// Use instead of `diagnose_until_exit` for one private observation.
+    /// The second field is present only for `Refusal::Lifetime`.
+    #[cfg(feature = "diagnostics")]
+    pub fn diagnose_with_lifetime(
+        &mut self,
+        site: &Site,
+        manager: impl FnMut() -> Option<Invocation>,
+        exited: impl FnMut() -> bool,
+    ) -> Result<Summary, (Refusal, Option<LifetimeIssue>)> {
+        let mut detail = None;
+        self.managed(site, manager, exited, &mut detail)
+            .map_err(|reason| (reason, detail))
     }
 
     fn managed(
@@ -244,6 +275,7 @@ impl Series {
         site: &Site,
         manager: impl FnMut() -> Option<Invocation>,
         exited: impl FnMut() -> bool,
+        detail: &mut Option<LifetimeIssue>,
     ) -> Result<Summary, Refusal> {
         if self.done || !cfg!(target_arch = "aarch64") {
             return Err(Refusal::Setup);
@@ -254,6 +286,7 @@ impl Series {
             Duration::from_secs(60),
             manager,
             exited,
+            detail,
         )
     }
 
@@ -264,10 +297,11 @@ impl Series {
         duration: Duration,
         manager: impl FnMut() -> Option<Invocation>,
         exited: impl FnMut() -> bool,
+        detail: &mut Option<LifetimeIssue>,
     ) -> Result<Summary, Refusal> {
         self.bracket(
             manager,
-            || capture(&leaf, site, duration, exited),
+            || capture(&leaf, site, duration, exited, detail),
             || leaf.current(),
         )
     }
@@ -344,7 +378,7 @@ impl Startup {
                 self.previous = Some(leaf.id);
                 return self
                     .series
-                    .observe_leaf(leaf, site, window, manager, || false)
+                    .observe_leaf(leaf, site, window, manager, || false, &mut None)
                     .ok();
             }
             std::thread::sleep(Duration::from_millis(3));
@@ -358,6 +392,7 @@ fn capture(
     site: &Site,
     duration: Duration,
     mut exited: impl FnMut() -> bool,
+    detail: &mut Option<LifetimeIssue>,
 ) -> Result<Summary, Refusal> {
     use Refusal::{Coverage, Setup};
     let meta = site.file.metadata().map_err(|_| Setup)?;
@@ -407,7 +442,7 @@ fn capture(
             &mut events,
         )?;
     }
-    records::resolve(&events, start..end, &site.range)
+    records::resolve(&events, start..end, &site.range, detail)
 }
 
 #[test]
