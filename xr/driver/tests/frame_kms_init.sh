@@ -73,21 +73,10 @@ else
 fi
 if [ ! -f /multi-client ]; then cp -a /board/* ./; fi
 if [ -f /cache-arm ]; then
-    arm=$(cat /cache-arm)
-    mkdir /carry
-    mount -t ext4 -o nosuid,nodev,noexec /dev/vda /carry
-    # Both arms use tmpfs while the compositor runs. Only the shader directory
-    # crosses boots; the second set of links identifies surviving cold files.
-    case "$arm" in
-        cold) mkdir run/frame-cache ;;
-        warm)
-            cp -a /carry/cache run/frame-cache
-            chroot . /usr/bin/cp -al /run/frame-cache /run/frame-seed
-            ;;
-        *) exit 1 ;;
-    esac
-    chroot . /usr/bin/chown 1000:1000 /run/frame-cache
-    echo "FRAME-CACHE begin $arm"
+    read -r arm expected </cache-arm
+    cp /frame_cache_guest.py run/
+    . /frame_cache_session.sh
+    cache_prepare
 fi
 chroot . /usr/bin/chown 1000:1000 /home/steamos /run/user/1000
 if [ -f /server-only ]; then touch run/server-only; else touch run/scanout; fi
@@ -161,12 +150,8 @@ chmod 755 run/start-session
 if [ -f /steamrt ]; then
     exec busybox switch_root /guest /run/start-session
 fi
-chroot . /run/start-session
 if [ -f /cache-arm ]; then
-    if [ "$arm" = cold ]; then
-        test -d run/frame-cache/mesa_shader_cache
-        cp -a run/frame-cache /carry/cache
-    fi
-    umount /carry
-    echo "FRAME-CACHE end $arm"
+    cache_session
+else
+    chroot . /run/start-session
 fi

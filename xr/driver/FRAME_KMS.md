@@ -512,23 +512,36 @@ The recorder disables itself on clock failure or range exhaustion.
 
 Build once with `--trace-cache` in place of `--trace-draw`. Use the
 two-worker, client-free first-image inputs with the same pinned Mesa,
-LLVM and application files for both boots. For a separately authorized
+LLVM and application files for all boots. For a separately authorized
 pair, supply a fresh private output path on the fixture volume:
 
 ```bash
 python3 -B "$tests/frame_cache_pair.py" "$I" "$OUT"
 ```
 
-The runner creates a new disposable ext4 image. Both boots run against
-an in-memory overlay with a fresh home. Only the selector's
-`MESA_SHADER_CACHE_DIR` crosses boots, copied after cold session exit
-and restored before warm startup. The guest unmounts the transfer image
-before reporting completion. No host mount or imported shader data.
-The runner checks both library digests between boots, reports each strict
-verdict, and fails the pair if either arm fails. A cold presentation failure
-can still supply a cache after a complete transport, handoff and validated
-worker sample. Missing evidence leaves reuse unknown. Keep both serial
-logs private and dispose of them after reporting.
+The default is a cold/warm pair. For a separate comparison, add
+`--cumulative` to run exactly three arms: `cold`, `once` (one prior fill)
+and `twice` (two prior fills). Each comparison starts with a new private
+ext4 image. Each boot has a fresh overlay and home. Only published
+multi-file entries from the selector's `MESA_SHADER_CACHE_DIR` cross
+boots. The mutable index and unfinished writes stay behind. No host
+mount or imported cache is used.
+
+The guest records the session result before cleanup. After the subreaper
+returns, the guest checks for remaining session users' processes before
+copying. It verifies the copy before publication and unmounts the image.
+The next boot checks the predecessor's digest before launch and creates
+fresh seed links. The second fill must preserve the first and add entries.
+Growth alone cannot identify which variants were saved. A carried sample
+identifies a delivery from that arm's seed, not the boot that created it.
+
+The runner checks both library digests between boots. A failed trial
+still fails the comparison, even if cleanup succeeds. An ordinary selector
+failure can supply a fill only with complete transport, original child
+exits, verified transfer and validated worker evidence. Missing evidence
+stops the comparison. Interrupted calls have unknown outcomes and durations.
+Compare completed DISPLAY presentations independently of cache hits.
+Keep serial logs private and dispose of them after reporting.
 
 Mesa 26.3.3 uses MCJIT here. `lp_screen.c` keys llvmpipe's disk cache
 by driver and LLVM identifiers, Gallivm flags, CPU capabilities and

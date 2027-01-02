@@ -136,6 +136,10 @@ def report_late(lines: list[bytes], *, first: bool = False) -> None:
     check_prestop(lines, late=True, first=first)
 
 
+class FailedTrial(ValueError):
+    """The trace reached final scoring; the trial did not qualify."""
+
+
 def check_prestop(
     lines: list[bytes], *, late: bool = False, first: bool = False
 ) -> None:
@@ -355,7 +359,7 @@ def check_prestop(
                 [e.call for e in entries if e.call not in returned],
             )
     if calls or paired < 2 or failures:
-        raise ValueError(f"Incomplete or failed pre-stop trial: {failures}")
+        raise FailedTrial(f"Incomplete or failed pre-stop trial: {failures}")
 
 
 def report(lines: list[bytes], *, first: bool = False) -> None:
