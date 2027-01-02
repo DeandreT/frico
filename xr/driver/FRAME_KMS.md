@@ -576,8 +576,29 @@ pipeline cache activity nor aggregate exit statistics prove object delivery.
 Compare first presentation, loss and shutdown before interpreting timing.
 Use paired draw markers only where retained; counts cover the worker,
 not a particular ordinal. Keep codegen fixed across the pair. A separate
-guest experiment could use `GALLIVM_PERF=nopt` for expensive uncached
-work. It changes the cache namespace and can slow subsequent execution.
+guest experiment can vary the LLVM optimization level.
+
+#### Compare cold MCJIT code generation
+
+Build one `--trace-codegen` ICD for both two-worker `pico-trace`
+first-image boots. Use identical inputs without `vrreq`, the one-worker
+marker or a transfer disk. In each private input copy put a guest-readable
+`board/run/frame-codegen` file containing `default` or `nopt` followed by
+one newline. Each boot creates an empty shader directory in its fresh
+home. Only `nopt` sets `GALLIVM_PERF=nopt` on the startup process tree.
+
+In Mesa 26.3.3, Gallivm reads this option at initialization. Fragment,
+setup and vertex callbacks share the MCJIT path. With LLVM 21 both arms
+run `default<O0>` on uncached modules. `nopt` reduces the second pass
+list to `mem2reg` and changes the engine level from Default (2) to None
+(0). It changes the cache namespace and can slow subsequent execution.
+
+Kind 59 reports the first successful uncached engine creation inside a
+selected draw. The result packs the shader phase (12–14) above the low
+four bits of the actual engine level. This proves the observed setting
+for that stage only. It does not establish LLVM return, elapsed compilation
+time, command completion or presentation. Missing or mismatched evidence
+leaves the comparison unverified. Score each boot independently.
 
 #### First-image slot reference
 

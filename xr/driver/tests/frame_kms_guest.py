@@ -268,6 +268,21 @@ def worker_verified(lines: list[bytes]) -> bool:
     return records == [b"FRAME-LVP vrcompositor LP_NUM_THREADS=1"]
 
 
+def codegen_mode(run: Path, eligible: bool) -> str | None:
+    marker = run / "frame-codegen"
+    if not os.path.lexists(marker):
+        return None
+    if (
+        not eligible
+        or marker.is_symlink()
+        or not marker.is_file()
+        or os.path.lexists(run / "frame-cache")
+        or marker.read_bytes() not in (b"default\n", b"nopt\n")
+    ):
+        raise ValueError("Expected an isolated two-worker cold codegen arm")
+    return marker.read_text().strip()
+
+
 class CacheTrialFailure(RuntimeError):
     """A completed transport with an independent failed trial verdict."""
 
@@ -295,6 +310,11 @@ def boot(
     single = one_worker(inputs / "board/run/frame-one-worker", first=first)
     probe = inputs / "board/run/vrreq"
     requirements = direct == "pico-trace" and probe.is_file()
+    codegen = codegen_mode(
+        inputs / "board/run",
+        first
+        and not (single or requirements or server or steamrt or pico or cache_arm),
+    )
     matched = False
     if requirements and (
         not first or probe.is_symlink() or not probe.stat().st_mode & 1
@@ -410,8 +430,8 @@ def boot(
                 if colors and raw.strip() == f"FRAME-SCANOUT {colors[0]}".encode():
                     scanout(temp, colors.pop(0))
             status = child.wait()
-            if cache_arm:
-                print(cache_arm, "transport exit:", status)
+            if cache_arm or codegen:
+                print(cache_arm or codegen, "transport exit:", status)
             incomplete = status or colors
             if incomplete and not late:
                 raise RuntimeError("Incomplete guest boot or scanout")
@@ -436,6 +456,8 @@ def boot(
                     print("One-worker compositor setting:", setting)
                 if incomplete:
                     print("Incomplete guest boot; diagnostic evidence only")
+                if codegen:
+                    verified = trace["codegen_verified"](lines, codegen)
                 try:
                     trace["report_late"](lines, first=first)
                 except trace["FailedTrial"] as exc:
@@ -443,6 +465,8 @@ def boot(
                         raise CacheTrialFailure(str(exc)) from exc
                     raise
                 if not verified:
+                    if codegen:
+                        raise RuntimeError("Unverified MCJIT optimization level")
                     raise RuntimeError("Unverified one-worker compositor setting")
                 if incomplete:
                     raise RuntimeError("Incomplete guest boot")

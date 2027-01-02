@@ -160,6 +160,17 @@ def launch_env(single: bool) -> dict[str, str]:
     )
 
 
+def cold_codegen(env: dict[str, str], marker: Path, home: Path) -> None:
+    mode = marker.read_bytes()
+    if mode not in (b"default\n", b"nopt\n") or "GALLIVM_PERF" in env:
+        raise ValueError("Unexpected Gallivm option")
+    cache = home / "frame-codegen-cache"
+    cache.mkdir(mode=0o700)
+    env["MESA_SHADER_CACHE_DIR"] = str(cache)
+    if mode == b"nopt\n":
+        env["GALLIVM_PERF"] = "nopt"
+
+
 def renderer_one_worker(exe: Path, original: Identities, maps: bytes) -> bool:
     if not any(
         b" r-x" in row and row.endswith(b" /usr/lib/libvulkan_lvp.so")
@@ -326,7 +337,10 @@ def main(*, trace: bool = False) -> None:
         )
         observer.start()
     env = launch_env(single)
-    if Path("/run/frame-cache").is_dir():
+    codegen = Path("/run/frame-codegen")
+    if codegen.is_file():
+        cold_codegen(env, codegen, HOME)
+    elif Path("/run/frame-cache").is_dir():
         env["MESA_SHADER_CACHE_DIR"] = "/run/frame-cache"
     lead = TRACE.with_name("pico4-display-lead-us")
     if trace:
