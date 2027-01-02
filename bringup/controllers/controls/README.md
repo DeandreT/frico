@@ -178,11 +178,15 @@ When the command supplies manager history, choose **Current → Manager**.
 **Offered** means an update
 was available; **No offer** means the check explicitly found none.
 
-Check and apply history have separate coverage. **Partial** alone cannot
-establish an apply attempt: history may be truncated, exceed the read
-limit or change during the read. **Unknown** means there is no reliable
-result for that field. Checks cannot confirm installation. Neither history
-is tied to a known boot or setup dialog. Switching pages reuses the same read.
+Check and apply history have separate coverage. **Apply Started** on the OS
+line appears only after Steam records an apply start, an internal OS offer
+and Steam client no-offer skip, and the OS apply start marker. Its final
+outcome stays unknown; it never confirms download, installation, success,
+failure or error (2). **Partial** alone cannot establish an apply attempt:
+history may be truncated, exceed the read limit or change during the read.
+**Unknown** means there is no reliable result for that field. Checks cannot
+confirm installation. Neither history is tied to a known boot or setup dialog.
+Switching pages reuses the same read.
 
 Choose **Current → Fan** for a snapshot when the report supports it.
 **Table** follows the temperature curve. **Hold** keeps the previous
