@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Linux perf_event.h, little-endian 64-bit ABI. One non-overwriting
 //! snapshot per event/CPU; never advance the consumer tail.
+use crate::Refusal;
 use crate::leaf::{Leaf, text};
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -152,23 +153,26 @@ impl Ring {
     }
 
     /// Call only after disabling every producer.
-    pub fn data(&self) -> Option<&[u8]> {
+    pub fn data(&self) -> Result<&[u8], Refusal> {
         use std::io::Read;
         use std::sync::atomic::{AtomicU64, Ordering};
         let mut counts = [0; 16];
-        if (&self.file).read(&mut counts).ok()? != 16 || counts[8..] != [0; 8] {
-            return None;
+        if (&self.file).read(&mut counts).ok() != Some(16) {
+            return Err(Refusal::RingRead);
+        }
+        if counts[8..] != [0; 8] {
+            return Err(Refusal::Loss);
         }
         // SAFETY: data_head is a naturally aligned u64 at offset 1024 in
         // perf_event_mmap_page. Acquire before reading committed records.
         let head =
             unsafe { &*self.base.byte_add(1024).cast::<AtomicU64>() }.load(Ordering::Acquire);
-        let len = usize::try_from(head).ok()?;
+        let len = usize::try_from(head).map_err(|_| Refusal::Capacity)?;
         if len > DATA - RESERVE {
-            return None;
+            return Err(Refusal::Capacity);
         }
         // SAFETY: bounded by the mmap, disabled producer, no tail updates.
-        Some(unsafe { std::slice::from_raw_parts(self.base.byte_add(PAGE).cast(), len) })
+        Ok(unsafe { std::slice::from_raw_parts(self.base.byte_add(PAGE).cast(), len) })
     }
 }
 
