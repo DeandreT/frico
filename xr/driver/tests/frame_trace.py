@@ -52,7 +52,7 @@ def decode(lines: list[bytes], *, first: bool = False) -> list[Event]:
             or not start <= e.ns <= end
             or not (
                 1 <= e.kind <= 9
-                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 55))
+                or (first and (10 <= e.kind <= 32 or 40 <= e.kind <= 57))
             )
         ):
             raise ValueError("Uncommitted, misordered or unattributed event")
@@ -162,11 +162,19 @@ def check_prestop(
     failures = []
     if first:
         diagnostic = runpy.run_path(str(Path(__file__).with_name("frame_first.py")))
+        valid_structure = True
         try:
             diagnostic["explain"](events)
         except ValueError as error:
+            valid_structure = isinstance(error, diagnostic["TrialFailure"])
             print("First-image evidence incomplete:", error)
             failures.append(str(error))
+        if any(e.kind in (56, 57) for e in events):
+            timing = runpy.run_path(str(Path(__file__).with_name("frame_draw.py")))
+            evidence = "unknown"
+            if valid_structure and diagnostic["scene_progress"](events) != "unknown":
+                evidence = timing["describe"](events, lines)
+            print("Draw timing:", evidence)
     if late:
         _, begin, code = one(b"FRAME-WINDOW")
         if code != one(b"FRAME-STARTUP")[1] or code not in (b"0", b"255"):
@@ -366,6 +374,8 @@ def report(lines: list[bytes], *, first: bool = False) -> None:
         "queue-return position={x} result={result}",
     )
     for e in events:
+        if e.kind in (56, 57):
+            continue  # Rolling words carry reservation times, not marker times.
         if e.kind > 9:
             print(
                 f"{e.ns} diagnostic={e.kind} anchor={e.call} x={e.x} y={e.y} detail={e.result}"

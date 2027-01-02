@@ -1,0 +1,159 @@
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1425,2 +1425,3 @@
+ #include "frame_scene_impl.h"
++#include "frame_draw_impl.h"
+
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -27,2 +27,3 @@
+ #include "frame_scene.h"
++#include "frame_draw.h"
+ #include "lp_texture_handle.h"
+@@ -1953,3 +1954,5 @@
+          scene_begin();
++      frame_draw_begin();
+       lvp_execute_cmds(device, queue, cmd_buffer);
++      frame_draw_mark(FD_BUFFER_DONE);
+       if (watch && submit->command_buffer_count == 1)
+--- a/src/gallium/frontends/lavapipe/lvp_execute.c
++++ b/src/gallium/frontends/lavapipe/lvp_execute.c
+@@ -27,2 +27,3 @@
+ #include "frame_scene.h"
++#include "frame_draw.h"
+ #include "lvp_acceleration_structure.h"
+@@ -2139,3 +2140,5 @@
+
++   frame_draw_mark(FD_SUBMIT);
+    state->pctx->draw_vbo(state->pctx, &state->info, 0, NULL, &draw, 1);
++   frame_draw_mark(FD_SUBMIT_DONE);
+ }
+@@ -2959,3 +2962,5 @@
+    state->info.index_bias_varies = !cmd->u.draw_indexed.vertex_offset;
++   frame_draw_mark(FD_SUBMIT);
+    state->pctx->draw_vbo(state->pctx, &state->info, 0, NULL, &draw, 1);
++   frame_draw_mark(FD_SUBMIT_DONE);
+ }
+@@ -5557,2 +5562,5 @@
+                          SCENE_COMMAND);
++         if (!(scene_commands % 16) && cmd->type != VK_CMD_DRAW &&
++             cmd->type != VK_CMD_DRAW_INDEXED)
++            frame_draw_mark(FD_PROGRESS);
+       }
+@@ -5629,4 +5637,7 @@
+       case VK_CMD_DRAW:
++         frame_draw_mark(FD_DRAW);
+          emit_state(state);
++         frame_draw_mark(FD_STATE_READY);
+          handle_draw(cmd, state);
++         frame_draw_mark(FD_RETURN);
+          break;
+@@ -5637,4 +5648,7 @@
+       case VK_CMD_DRAW_INDEXED:
++         frame_draw_mark(FD_INDEXED);
+          emit_state(state);
++         frame_draw_mark(FD_STATE_READY);
+          handle_draw_indexed(cmd, state);
++         frame_draw_mark(FD_RETURN);
+          break;
+--- a/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
++++ b/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
+@@ -39,2 +39,3 @@
+ #include "lp_context.h"
++#include "frame_draw.h"
+ #include "lp_state.h"
+@@ -75,4 +76,7 @@
+
+-   if (lp->dirty)
++   if (lp->dirty) {
++      frame_draw_nested(FD_DERIVED);
+       llvmpipe_update_derived(lp);
++      frame_draw_nested(FD_DERIVED_DONE);
++   }
+
+@@ -143,4 +147,6 @@
+    /* draw! */
++   frame_draw_nested(FD_GEOMETRY);
+    draw_vbo(draw, info, drawid_offset, indirect, draws, num_draws,
+             lp->patch_vertices);
++   frame_draw_nested(FD_GEOMETRY_DONE);
+
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -97,2 +97,3 @@
+ #include "lp_context.h"
++#include "frame_draw.h"
+ #include "lp_debug.h"
+@@ -4013,2 +4014,3 @@
+
++   frame_draw_nested(FD_LLVM);
+ #if GALLIVM_USE_ORCJIT
+@@ -4053,4 +4055,5 @@
+       lp_linear_check_variant(variant, &jit);
+    }
++   frame_draw_nested(FD_LLVM_DONE);
+
+    if (needs_caching) {
+@@ -4222,6 +4225,9 @@
+    struct fs_compile_args *args = cso;
++   frame_draw_nested(FD_FRAGMENT);
+    simple_mtx_lock(screen->llvm_context.mutex);
++   frame_draw_nested(FD_VARIANT);
+    struct lp_fragment_shader_variant *variant =
+       generate_variant(args->lp, args->shader, key);
+    simple_mtx_unlock(screen->llvm_context.mutex);
++   frame_draw_nested(FD_VARIANT_DONE);
+    return variant ? &variant->base : NULL;
+--- a/src/gallium/drivers/llvmpipe/lp_state_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_setup.c
+@@ -46,2 +46,3 @@
+ #include "lp_context.h"
++#include "frame_draw.h"
+ #include "lp_state.h"
+@@ -732,6 +733,8 @@
+
++   frame_draw_nested(FD_LLVM);
+    gallivm_compile_module(gallivm);
+
+    variant->jit_function = (lp_jit_setup_triangle)
+       gallivm_jit_function(gallivm, function, func_name);
++   frame_draw_nested(FD_LLVM_DONE);
+    if (!variant->jit_function)
+@@ -851,5 +854,8 @@
+
++   frame_draw_nested(FD_SETUP);
+    simple_mtx_lock(screen->llvm_context.mutex);
++   frame_draw_nested(FD_VARIANT);
+    struct lp_setup_variant *variant = generate_setup_variant(key, lp);
+    simple_mtx_unlock(screen->llvm_context.mutex);
++   frame_draw_nested(FD_VARIANT_DONE);
+
+--- a/src/gallium/auxiliary/draw/draw_llvm.c
++++ b/src/gallium/auxiliary/draw/draw_llvm.c
+@@ -28,2 +28,3 @@
+ #include "draw_llvm.h"
++#include "frame_draw.h"
+
+@@ -560,6 +561,8 @@
+
++   frame_draw_nested(FD_LLVM);
+    gallivm_compile_module(variant->gallivm);
+
+    variant->jit_func = (draw_jit_vert_func)
+          gallivm_jit_function(variant->gallivm, variant->function, variant->function_name);
++   frame_draw_nested(FD_LLVM_DONE);
+
+@@ -2291,10 +2294,13 @@
+                                     draw_total_vs_outputs(llvm->draw));
+
++   frame_draw_nested(FD_VERTEX);
+    if (llvm->context.mutex)
+       simple_mtx_lock(llvm->context.mutex);
++   frame_draw_nested(FD_VARIANT);
+    struct draw_llvm_variant *variant =
+       draw_llvm_create_variant(llvm, num_inputs, key);
+    if (llvm->context.mutex)
+       simple_mtx_unlock(llvm->context.mutex);
++   frame_draw_nested(FD_VARIANT_DONE);
+
+    return variant ? &variant->base : NULL;

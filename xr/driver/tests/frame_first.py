@@ -218,6 +218,10 @@ def scene_progress(events: list["Event"]) -> str:
     return f"{summary}; scene {last} reached rank, sampled at {then} ({SCENE_PHASES[stage]}); {progress}"
 
 
+class TrialFailure(ValueError):
+    """The trace passed structural validation but failed the trial criteria."""
+
+
 def explain(events: list["Event"]) -> None:
     """Use physical slot ordinals throughout, including when workers interleave."""
     path = [e for e in events if e.kind in PATH]
@@ -424,4 +428,4 @@ def explain(events: list["Event"]) -> None:
     if len(path) > 21 or len(work) > 17:
         errors.append("diagnostic cutoff")
     if errors:
-        raise ValueError("; ".join(errors))
+        raise TrialFailure("; ".join(errors))
