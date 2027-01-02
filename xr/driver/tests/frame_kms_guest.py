@@ -95,7 +95,10 @@ def initramfs(
         (tree / path).mkdir()
     modules(inputs / "kernel", tree / "modules", steamrt or bool(cache_arm), pico)
     if cache_arm:
-        (tree / "cache-arm").write_text(cache_arm)
+        expected = (temp / "expected").read_text()
+        (tree / "cache-arm").write_text(f"{cache_arm} {expected}\n")
+        for name in ("frame_cache_guest.py", "frame_cache_session.sh"):
+            shutil.copyfile(HERE / name, tree / name)
     (tree / "epoch").write_text(str(int(time.time())))
     (tree / "frico-virt-initrd").touch()
     selection = direct in ("pico-selection", "pico-trace")
@@ -265,6 +268,10 @@ def worker_verified(lines: list[bytes]) -> bool:
     return records == [b"FRAME-LVP vrcompositor LP_NUM_THREADS=1"]
 
 
+class CacheTrialFailure(RuntimeError):
+    """A completed transport with an independent failed trial verdict."""
+
+
 def boot(
     inputs: Path,
     temp: Path,
@@ -298,7 +305,7 @@ def boot(
     if late and not prestop:
         raise ValueError("Late observation requires pre-stop mode")
     if cache_arm and (
-        cache_arm not in ("cold", "warm")
+        cache_arm not in ("cold", "warm", "once", "twice")
         or not first
         or single
         or requirements
@@ -402,7 +409,10 @@ def boot(
                 out.write(raw)
                 if colors and raw.strip() == f"FRAME-SCANOUT {colors[0]}".encode():
                     scanout(temp, colors.pop(0))
-            incomplete = child.wait() or colors
+            status = child.wait()
+            if cache_arm:
+                print(cache_arm, "transport exit:", status)
+            incomplete = status or colors
             if incomplete and not late:
                 raise RuntimeError("Incomplete guest boot or scanout")
         finally:
@@ -426,7 +436,12 @@ def boot(
                     print("One-worker compositor setting:", setting)
                 if incomplete:
                     print("Incomplete guest boot; diagnostic evidence only")
-                trace["report_late"](lines, first=first)
+                try:
+                    trace["report_late"](lines, first=first)
+                except trace["FailedTrial"] as exc:
+                    if cache_arm and not incomplete:
+                        raise CacheTrialFailure(str(exc)) from exc
+                    raise
                 if not verified:
                     raise RuntimeError("Unverified one-worker compositor setting")
                 if incomplete:
@@ -435,7 +450,12 @@ def boot(
                 trace["report"](lines)
             if prestop and not late:
                 trace["check_prestop"](lines)
-        check_selection(lines)
+        try:
+            check_selection(lines)
+        except SystemExit as exc:
+            if cache_arm:
+                raise CacheTrialFailure(str(exc)) from exc
+            raise
         if requirements and not matched:
             raise RuntimeError("Post-startup requirements incomplete")
         print(
