@@ -37,7 +37,7 @@ visual absence protects against unbounded accelerometer drift; during hold,
 The baseline arm reproduces three defects separate from the quiet-gap outlier
 control in [`head_gap.md`](head_gap.md):
 
-1. **Stale-on-arrival poses (500–999 ms old):** Poses older than `stale_ns`
+1. **Stale-on-arrival poses (over 500 ms old):** Poses older than `stale_ns`
    still interpolate inside the 1,024-sample ring buffer and trigger repeated
    un-gated `PICO4_FUSION_RESET` updates even though `pico4_fusion_tracking()`
    stays false. Linear projection across 500–999 ms and immediate hold decay
@@ -60,14 +60,46 @@ control in [`head_gap.md`](head_gap.md):
 `head_delay.patch` leaves all thresholds (`stale_ns`, jump gates, persistence,
 runaway limits, and smoothing time constants) unchanged:
 
-- Ignores poses older than `stale_ns` at startup, before `relock()` out of
-  `f->lost`, and after the `implausible` runaway checks during normal tracking
-  so runaway detection still runs under high latency.
+- Blocks expired startup, relock and live corrections. After startup, plausible
+  delayed observations still enter the runaway history with their original
+  image time, world pose, velocity and corresponding IMU velocity change.
+  They leave the held state and `slam_ts_ns` alone. Without this history,
+  the last reference ages beyond the 500–1,500 ms innovation window and
+  a faulty first fresh pose can trigger an unchecked `RESET`.
 - Rebuilds `[m->ts_ns, f->ts_ns]` on `PICO4_FUSION_RESET` and `relock()` via
   `repropagate_since()` using recorded `s->imu_dv`, preserving the 50 ms IMU
   gap guard and C1 output continuity through `pending` and `pending_rate`.
 - Sets `f->p` directly to the newest extrapolated step at `f->ts_ns` on the
   first visual pose.
+
+## Reading the controls
+
+`moving_delay` delivers two seconds of moving images at 600 ms latency,
+then skips replaced images to resume at 120 ms. Fault offsets −3 through 0
+start a 0.8 m/s velocity error relative to the first fresh frame. The third
+discrepancy must signal `RUNAWAY` even if all three frames are stale.
+The clean control (`fault=1`) resumes tracking with one `RESET`. That result
+means following a fresh pose after hold; `RUNAWAY` requests a tracker reset.
+
+`hold` totals untracked IMU samples after warmup. Invalid positions fail
+scoring even during hold. `rec` measures whole milliseconds from the final
+return of tracking (or the new map anchor) to the start of the first
+continuous 50 ms of valid, tracked position error below 10 mm. Missing
+samples interrupt the window. A run without hold reports −1; every held
+case and each relock phase must recover. Relock error uses the re-anchored
+world. Later excursions remain possible.
+
+`72Hz` measures peak frame displacement error at the first IMU tick on or
+after each 72 Hz deadline with 17 ms linear prediction. `p28` measures
+position error with a separate 28 ms horizon. Both are estimates. The
+480 ms clean gap drops twelve images; its bounding images are 520 ms apart.
+
+For the generated 550 ms moving stall, baseline and candidate both hold for
+272 ms. Recovery falls from 913 to 201 ms and peak frame displacement error
+from 26.4 to 15.5 mm. The stationary 600 ms delay shows a trade-off: peak
+position error falls from 39.4 to 18.3 mm while recovery rises from 72 to
+170 ms. During sustained 650 ms delay, moving error still reaches 485 mm
+because a held pose cannot follow the wearer.
 
 This fixture does not replace quiet-gap outlier confirmation in `head_gap.patch`
 or on-device Basalt measurement through the

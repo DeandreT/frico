@@ -7,7 +7,6 @@
 #include <string.h>
 
 #define IMU_HZ 1024
-#define FRAME_72_NS 13888889LL
 #define PRED_17_S 0.017f
 #define PRED_28_S 0.028f
 
@@ -107,9 +106,80 @@ struct metrics {
     float rms_mm, max_mm, fin_mm;
     float max_kink, max_vel_err, max_72hz_mm, max_pred28_mm;
     int hold_ms, rec_ms;
-    int valid_during_hold;
+    int invalid;
     int results[7];
 };
+
+struct recovery {
+    int64_t origin, start, last;
+    int ms;
+};
+
+static struct recovery begin_recovery(int64_t origin)
+{
+    return (struct recovery){origin, -1, -1, -1};
+}
+
+static int tracked_position(unsigned flags)
+{
+    unsigned both = XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+    return (flags & both) == both;
+}
+
+static int score_validity(struct metrics *m, unsigned flags)
+{
+    if (flags & XRT_SPACE_RELATION_POSITION_VALID_BIT)
+        return 1;
+    m->invalid++;
+    return 0;
+}
+
+// Report the onset only after observing a full uninterrupted 50 ms.
+static void observe(struct recovery *r, int64_t ts, unsigned flags, float mm)
+{
+    if (r->origin < 0 || r->ms >= 0)
+        return;
+    if (!tracked_position(flags) || !(mm < 10.0f)) {
+        r->start = -1;
+        return;
+    }
+    if (r->start < 0 || ts - r->last > (1000000000LL + IMU_HZ - 1) / IMU_HZ)
+        r->start = ts;
+    r->last = ts;
+    if (ts - r->start >= 50 * MS)
+        r->ms = (int)((r->start - r->origin) / MS);
+}
+
+static int recovered_before(int ms, int limit)
+{
+    return ms >= 0 && ms < limit;
+}
+
+static void check_scoring(void)
+{
+    unsigned valid = XRT_SPACE_RELATION_POSITION_VALID_BIT;
+    unsigned both = valid | XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+    struct recovery r = begin_recovery(0);
+    struct metrics m = {0};
+    EXPECT(score_validity(&m, valid) && !score_validity(&m, 0) && m.invalid == 1);
+    EXPECT(!recovered_before(r.ms, 260));
+    for (int k = 0; k <= 51; k++)
+        observe(&r, k * 1000000000LL / IMU_HZ, both, 0);
+    EXPECT(r.ms == -1);
+    observe(&r, 52 * 1000000000LL / IMU_HZ, both, 0);
+    EXPECT(r.ms == 0);
+    unsigned interruptions[] = {0, valid, XRT_SPACE_RELATION_POSITION_TRACKED_BIT, 0};
+    for (int bad = 0; bad < 4; bad++) {
+        r = begin_recovery(0);
+        for (int k = 0; k <= 80; k++) {
+            if (k == 40 && bad == 0)
+                continue;
+            unsigned flags = k != 40 ? both : interruptions[bad];
+            observe(&r, k * 1000000000LL / IMU_HZ, flags, 0);
+        }
+        EXPECT(!recovered_before(r.ms, 260));
+    }
+}
 
 static int build_schedule(const struct delay_case *cs, struct vis_frame *out, int cap)
 {
@@ -173,8 +243,11 @@ static int build_schedule(const struct delay_case *cs, struct vis_frame *out, in
         }
         int64_t img_ns = (int64_t)img_ms * MS + offset_ns;
         int64_t del_ns = img_ns + (int64_t)lat * MS;
-        if (cs->ramp_hilat && last_del >= 0 && del_ns <= last_del)
-            del_ns = last_del + 10 * MS;
+        if (del_ns <= last_del) {
+            // Only the latest image is visible when nominal delivery catches up.
+            out[n - 1].img_ns = img_ns;
+            continue;
+        }
         out[n++] = (struct vis_frame){img_ns, del_ns};
         last_del = del_ns;
     }
@@ -191,25 +264,19 @@ static struct metrics run_delay_case(const struct delay_case *cs, int verbose)
     struct vis_frame frames[256];
     int nframes = build_schedule(cs, frames, 256);
 
-    struct metrics m = {.rec_ms = -1, .valid_during_hold = 1};
+    struct metrics m = {.rec_ms = -1};
     int next_f = 0;
     int64_t total_steps = (int64_t)(cs->seconds * IMU_HZ);
     int64_t last_512_ns = -1;
     int64_t hold_steps = 0;
-    int64_t fresh_return_ns = -1;
-    int64_t event_start_ns = 0;
-    if (cs->drop_to_ms > cs->drop_from_ms)
-        event_start_ns = (int64_t)cs->drop_from_ms * MS;
-    else if (cs->hi_to_ms > cs->hi_from_ms)
-        event_start_ns = (int64_t)cs->hi_from_ms * MS;
-    else if (cs->stall_to_ms > cs->stall_from_ms)
-        event_start_ns = (int64_t)cs->stall_from_ms * MS;
+    struct recovery recovery = begin_recovery(-1);
+    int held = 0;
 
     double sum_sq = 0.0;
-    int n_err = 0, settled = 0;
+    int n_err = 0;
     struct xrt_vec3 prev_p[2] = {{0}}, prev_72_p = {0}, prev_72_true = {0};
     int have_p = 0, have_72 = 0;
-    int64_t last_72_ns = 0;
+    int64_t frame = 0;
 
     for (int64_t k = 0; k < total_steps; k++) {
         int64_t ts = (k * 1000000000LL) / IMU_HZ;
@@ -261,25 +328,26 @@ static struct metrics run_delay_case(const struct delay_case *cs, int verbose)
                 EXPECT(vec_len(vec_sub(after.pose.position, before.pose.position)) < 1e-4f);
                 EXPECT(vec_len(vec_sub(after.linear_velocity, before.linear_velocity)) < 1e-3f);
             }
-            if (event_start_ns > 0 && ts > event_start_ns + 500 * MS && fresh_return_ns < 0 &&
-                pico4_fusion_tracking(f) &&
-                (r == PICO4_FUSION_RESET || r == PICO4_FUSION_CORRECTED || r == PICO4_FUSION_ANCHORED)) {
-                fresh_return_ns = ts;
-            }
         }
 
         struct xrt_space_relation rel;
         pico4_fusion_relation(f, &rel);
-        if (!(rel.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT))
-            continue;
         if (ts < 1000 * MS)
             continue;
 
         int tracked = (rel.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0;
+        EXPECT(tracked == pico4_fusion_tracking(f));
         if (!tracked) {
             hold_steps++;
-            if (!(rel.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT))
-                m.valid_during_hold = 0;
+            held = 1;
+            recovery = begin_recovery(-1);
+        } else if (held) {
+            recovery = begin_recovery(ts);
+            held = 0;
+        }
+        if (!score_validity(&m, rel.relation_flags)) {
+            observe(&recovery, ts, rel.relation_flags, 0);
+            continue;
         }
         struct xrt_vec3 lw = rotate(rel.pose.orientation, head.lever);
         struct xrt_vec3 imu_p = vec_sub(rel.pose.position, lw);
@@ -316,7 +384,8 @@ static struct metrics run_delay_case(const struct delay_case *cs, int verbose)
             have_p++;
 
         // 72 Hz display cadence with driver (+17 ms) and SteamVR (+28 ms) linear extrapolation.
-        if (!have_72 || ts - last_72_ns >= FRAME_72_NS) {
+        if (ts >= 1000 * MS + frame * 1000000000LL / 72) {
+            frame++;
             struct xrt_vec3 pred17 = vec_add(rel.pose.position, vec_scale(rel.linear_velocity, PRED_17_S));
             struct xrt_vec3 pred28 = vec_add(rel.pose.position, vec_scale(rel.linear_velocity, PRED_28_S));
             struct kin s17 = kin_at(t_s + PRED_17_S, cs->motion, cs->yaw_amp, cs->phase);
@@ -335,19 +404,15 @@ static struct metrics run_delay_case(const struct delay_case *cs, int verbose)
             }
             prev_72_p = pred17;
             prev_72_true = true17;
-            last_72_ns = ts;
             have_72 = 1;
         }
 
-        if (fresh_return_ns > 0 && m.rec_ms < 0) {
-            if (err_m < 0.010f) {
-                if (++settled >= 50)
-                    m.rec_ms = (int)((ts - fresh_return_ns) / MS) - 50;
-            } else {
-                settled = 0;
-            }
-        }
+        observe(&recovery, ts, rel.relation_flags, m.fin_mm);
     }
+    m.rec_ms = recovery.ms;
+    EXPECT(m.invalid == 0 && n_err == total_steps - IMU_HZ && n_err > 0);
+    EXPECT(frame == (total_steps - IMU_HZ) * 72 / IMU_HZ);
+    EXPECT(hold_steps ? m.rec_ms >= 0 : m.rec_ms == -1);
     m.rms_mm = n_err > 0 ? sqrtf((float)(sum_sq / (double)n_err)) * 1000.0f : -1.0f;
     m.hold_ms = (int)((hold_steps * 1000LL) / IMU_HZ);
     if (verbose) {
@@ -506,6 +571,70 @@ static void check_runaway_while_stale(void)
     }
 }
 
+// After two seconds of plausible delayed motion, inject a velocity discrepancy
+// either just before fresh delivery or exactly on the first fresh image.
+static void check_delayed_innovation(void)
+{
+    struct pico4_fusion_config head = head_cfg();
+    for (int fault = -3; fault <= 1; fault++) {
+        struct pico4_fusion f;
+        pico4_fusion_init(&f, &head);
+        int stale = 0, fresh = 0, resets = 0, runs = 0;
+        float first_inn = -1;
+        int64_t img = 17300000;
+        for (int64_t k = 0; k < 5 * IMU_HZ && fresh < 3; k++) {
+            int64_t ts = k * 1000000000LL / IMU_HZ;
+            struct kin s = kin_at(ts * 1e-9, MOTION_MOD, 0.2, 0);
+            struct xrt_quat inv = {-s.q.x, -s.q.y, -s.q.z, s.q.w};
+            struct xrt_vec3 force = {s.a.x, s.a.y + 9.80665f, s.a.z};
+            struct xrt_vec3 acc = rotate(inv, force);
+            pico4_fusion_imu(&f, ts, &s.q, &s.gyro, &acc);
+            int delayed = img >= 2000 * MS && img < 4000 * MS;
+            if (ts < img + (delayed ? 600 : 120) * MS)
+                continue;
+            struct kin th = kin_at(img * 1e-9, MOTION_MOD, 0.2, 0);
+            struct pico4_fusion_slam pose = {img, th.q, th.p, th.v};
+            // Skip twelve replaced frames when latency falls from 600 to 120 ms.
+            int index = img < 4000 * MS ? stale - 50 : fresh;
+            if (fault <= 0 && index >= fault)
+                pose.velocity.z += 0.8f;
+            struct xrt_vec3 p = f.p, v = f.v;
+            int64_t accepted = f.slam_ts_ns;
+            enum pico4_fusion_result r = pico4_fusion_slam(&f, &pose);
+            if (delayed || img >= 4000 * MS) {
+                resets += r == PICO4_FUSION_RESET;
+                runs += r == PICO4_FUSION_RUNAWAY;
+                if (delayed) {
+                    stale++;
+                    EXPECT(!pico4_fusion_tracking(&f));
+                    if (CANDIDATE) {
+                        EXPECT(f.slam_ts_ns == accepted && vec_len(vec_sub(f.p, p)) == 0 &&
+                               vec_len(vec_sub(f.v, v)) == 0);
+                    }
+                } else if (fresh++ == 0) {
+                    first_inn = f.last_innovation;
+                    EXPECT(r == (fault == 1 ? PICO4_FUSION_RESET :
+                                 fault == -2 ? PICO4_FUSION_RUNAWAY : PICO4_FUSION_OUTLIER));
+                    EXPECT(pico4_fusion_tracking(&f) == (fault == 1));
+                }
+                if (fault <= 0 && index >= fault && index <= fault + 2) {
+                    EXPECT(f.last_speed < head.max_speed && f.last_innovation > head.runaway_mps);
+                    EXPECT(r == (index == fault + 2 ? PICO4_FUSION_RUNAWAY : PICO4_FUSION_OUTLIER));
+                }
+            }
+            img += 40 * MS;
+            if (delayed && img >= 4000 * MS)
+                img += 480 * MS;
+        }
+        printf("moving_delay fault=%d stale=%d fresh=%d first_inn=%.3f resets=%d runs=%d tracked=%d\n",
+               fault, stale, fresh, first_inn, resets, runs, pico4_fusion_tracking(&f));
+        EXPECT(stale == 50 && fresh == 3 && runs == (fault <= 0));
+        EXPECT(f.lost == (fault <= 0) && pico4_fusion_tracking(&f) == (fault == 1));
+        if (CANDIDATE)
+            EXPECT(resets == (fault == 1));
+    }
+}
+
 static void check_moving_startup(void)
 {
     struct pico4_fusion_config head = head_cfg();
@@ -518,7 +647,7 @@ static void check_moving_startup(void)
             double phase = (double)ph / 7.0;
             int64_t next_img = 37300000LL;
             int64_t last_512 = -1;
-            float fin = 0.0f;
+            float fin = -1.0f;
             for (int64_t k = 0; k < 3 * IMU_HZ; k++) {
                 int64_t ts = (k * 1000000000LL) / IMU_HZ;
                 if ((k & 1) == 0)
@@ -545,11 +674,13 @@ static void check_moving_startup(void)
                 }
                 struct xrt_space_relation rel;
                 pico4_fusion_relation(f, &rel);
-                if (rel.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) {
+                if (k == 3 * IMU_HZ - 1) {
+                    EXPECT(tracked_position(rel.relation_flags));
                     struct xrt_vec3 lw = rotate(rel.pose.orientation, head.lever);
                     fin = vec_len(vec_sub(vec_sub(rel.pose.position, lw), s.p)) * 1000.0f;
                 }
             }
+            EXPECT(fin >= 0 && isfinite(fin));
             if (fin > worst_fin)
                 worst_fin = fin;
             free(f);
@@ -568,14 +699,15 @@ static void check_moving_relock(void)
 {
     struct pico4_fusion_config head = head_cfg();
     float worst_post_mm = 0.0f;
-    int worst_rec_ms = 0, tot_anc = 0;
+    int worst_rec_ms = -1, tot_anc = 0, recovered = 0;
     for (int ph = 0; ph < 10; ph++) {
         struct pico4_fusion *f = calloc(1, sizeof(*f));
         pico4_fusion_init(f, &head);
         double phase = (double)ph / 7.0;
         int64_t next_img = 37300000LL, last_512 = -1, relock_ns = -1;
         struct xrt_vec3 world_shift = {0};
-        int settled = 0, rec_ms = -1;
+        struct recovery recovery = begin_recovery(-1);
+        int post_samples = 0, runs = 0;
         for (int64_t k = 0; k < 7 * IMU_HZ; k++) {
             int64_t ts = (k * 1000000000LL) / IMU_HZ;
             if ((k & 1) == 0)
@@ -605,8 +737,11 @@ static void check_moving_relock(void)
                     pose.velocity.x += 2.0f * d;
                 }
                 enum pico4_fusion_result r = pico4_fusion_slam(f, &pose);
+                runs += r == PICO4_FUSION_RUNAWAY;
                 if (r == PICO4_FUSION_ANCHORED) {
+                    EXPECT(relock_ns < 0 && runs == 1 && ls >= 4.0);
                     relock_ns = ts;
+                    recovery = begin_recovery(ts);
                     tot_anc++;
                     struct xrt_vec3 mapped = vec_add(rotate(f->anchor_q, pose.position), f->anchor_p);
                     world_shift = vec_sub(mapped, th.p);
@@ -618,27 +753,26 @@ static void check_moving_relock(void)
                 struct xrt_vec3 lw = rotate(rel.pose.orientation, head.lever);
                 struct xrt_vec3 expected = vec_add(s.p, world_shift);
                 float e_mm = vec_len(vec_sub(vec_sub(rel.pose.position, lw), expected)) * 1000.0f;
-                if (ts >= relock_ns + 250 * MS && e_mm > worst_post_mm)
-                    worst_post_mm = e_mm;
-                if (rec_ms < 0) {
-                    if (e_mm < 10.0f) {
-                        if (++settled >= 50)
-                            rec_ms = (int)((ts - relock_ns) / MS) - 50;
-                    } else {
-                        settled = 0;
-                    }
+                EXPECT(tracked_position(rel.relation_flags) && isfinite(e_mm));
+                if (ts >= relock_ns + 250 * MS) {
+                    post_samples++;
+                    if (e_mm > worst_post_mm)
+                        worst_post_mm = e_mm;
                 }
+                observe(&recovery, ts, rel.relation_flags, e_mm);
             }
         }
-        if (rec_ms > worst_rec_ms)
-            worst_rec_ms = rec_ms;
+        EXPECT(runs == 1 && relock_ns >= 0 && post_samples > 0 && recovery.ms >= 0);
+        recovered += recovery.ms >= 0;
+        if (recovery.ms > worst_rec_ms)
+            worst_rec_ms = recovery.ms;
         free(f);
     }
     printf("moving_relock_10phases     post250=%5.1fmm worst_rec=%3dms ANC=%d/10\n",
            worst_post_mm, worst_rec_ms, tot_anc);
-    EXPECT(tot_anc == 10);
+    EXPECT(tot_anc == 10 && recovered == 10);
     if (CANDIDATE) {
-        EXPECT(worst_post_mm < 10.0f && worst_rec_ms < 260);
+        EXPECT(worst_post_mm < 10.0f && recovered_before(worst_rec_ms, 260));
     } else {
         EXPECT(worst_post_mm > 80.0f && worst_rec_ms > 500);
     }
@@ -648,8 +782,10 @@ int main(void)
 {
     if (upstream_main())
         return 1;
+    check_scoring();
     check_boundaries();
     check_runaway_while_stale();
+    check_delayed_innovation();
     check_moving_startup();
     check_moving_relock();
 
@@ -668,12 +804,12 @@ int main(void)
 
     struct delay_case quiet800 = {"quiet_gap_800ms_ctrl", MOTION_STILL, 6.0, 0.0, 0.0, 1, 120, 2000,2800, 0,0,0, 0,0, 0};
     r = run_delay_case(&quiet800, 1);
-    EXPECT(r.max_mm < 20.0f && r.hold_ms > 400 && r.valid_during_hold && r.results[PICO4_FUSION_RESET] == 1);
+    EXPECT(r.max_mm < 20.0f && r.hold_ms > 400 && r.results[PICO4_FUSION_RESET] == 1);
 
     // Defect 1: Stale-on-arrival poses (>500 ms old, still inside ring).
     struct delay_case q600 = {"quiet_hilat_600ms", MOTION_STILL, 6.0, 0.0, 0.0, 1, 120, 0,0, 2000,3000,600, 0,0, 0};
     r = run_delay_case(&q600, 1);
-    EXPECT(r.valid_during_hold && r.hold_ms > 1000);
+    EXPECT(r.hold_ms > 1000);
     if (CANDIDATE) {
         EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.results[PICO4_FUSION_IGNORED] >= 20);
         EXPECT(r.max_mm < 22.0f && r.max_vel_err < 0.15f && r.max_72hz_mm < 3.0f);
@@ -683,9 +819,9 @@ int main(void)
 
     struct delay_case lean600 = {"lean_stop_hilat_600ms", MOTION_LEAN, 6.0, 0.0, 0.0, 0, 120, 0,0, 1800,2800,600, 0,0, 0};
     r = run_delay_case(&lean600, 1);
-    EXPECT(r.valid_during_hold && r.fin_mm < 1.0f);
+    EXPECT(r.hold_ms > 1000 && r.fin_mm < 1.0f);
     if (CANDIDATE) {
-        EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.max_mm < 32.0f && r.max_72hz_mm < 4.5f && r.rec_ms < 120);
+        EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.max_mm < 32.0f && r.max_72hz_mm < 4.5f && recovered_before(r.rec_ms, 120));
     } else {
         EXPECT(r.results[PICO4_FUSION_RESET] >= 20 && r.max_mm > 50.0f && r.max_72hz_mm > 12.0f);
     }
@@ -693,7 +829,7 @@ int main(void)
     struct delay_case mod650 = {"mod_hilat_650ms", MOTION_MOD, 6.0, 0.0, 0.0, 1, 120, 0,0, 2000,3000,650, 0,0, 0};
     r = run_delay_case(&mod650, 1);
     if (CANDIDATE) {
-        EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.max_72hz_mm < 35.0f && r.rec_ms < 250);
+        EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.max_72hz_mm < 35.0f && recovered_before(r.rec_ms, 250));
     } else {
         EXPECT(r.results[PICO4_FUSION_RESET] >= 20 && r.max_mm > 600.0f && r.max_72hz_mm > 70.0f);
     }
@@ -702,17 +838,17 @@ int main(void)
     r = run_delay_case(&stall550, 1);
     if (CANDIDATE) {
         EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.results[PICO4_FUSION_IGNORED] == 2);
-        EXPECT(r.max_mm < 180.0f && r.rec_ms < 260);
+        EXPECT(r.max_mm < 180.0f && recovered_before(r.rec_ms, 260));
     } else {
         EXPECT(r.results[PICO4_FUSION_RESET] == 3 && r.max_mm > 260.0f && r.rec_ms > 800);
     }
 
     // Defect 2: Hold-decayed ring steps on stale-to-fresh recovery and 480 ms chatter.
-    struct delay_case gap440 = {"mod_gap_440ms_clean", MOTION_MOD, 6.0, 0.0, 0.0, 0, 120, 2000,2480, 0,0,0, 0,0, 0};
-    r = run_delay_case(&gap440, 1);
+    struct delay_case gap480 = {"mod_gap_480ms_clean", MOTION_MOD, 6.0, 0.0, 0.0, 0, 120, 2000,2480, 0,0,0, 0,0, 0};
+    r = run_delay_case(&gap480, 1);
     EXPECT(r.results[PICO4_FUSION_RESET] == 1 && r.hold_ms > 100);
     if (CANDIDATE) {
-        EXPECT(r.rms_mm < 12.0f && r.max_mm < 70.0f && r.rec_ms < 190);
+        EXPECT(r.rms_mm < 12.0f && r.max_mm < 70.0f && recovered_before(r.rec_ms, 190));
     } else {
         EXPECT(r.rms_mm > 20.0f && r.max_mm > 80.0f && r.rec_ms > 550);
     }

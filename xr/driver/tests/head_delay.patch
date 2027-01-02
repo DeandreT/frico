@@ -90,17 +90,19 @@ Optional head fusion experiment against overpressure/packages a7886717.
  		return relock(f, m, &then);
  	}
  
-@@ -403,6 +446,9 @@
+@@ -403,6 +446,11 @@
  		return PICO4_FUSION_OUTLIER;
  	}
  	f->implausible = 0;
 +	if (f->ts_ns - m->ts_ns > f->c.stale_ns) {
++		// Keep plausible evidence for innovation(), without advancing the live pose or slam_ts_ns.
++		remember(f, m->ts_ns, w.position, w.velocity, then.imu_dv);
 +		return PICO4_FUSION_IGNORED;
 +	}
  
  	struct xrt_quat measured = q_normalize(q_mul(w.orientation, q_conj(then.q3dof)));
  	struct xrt_vec3 dp = v_sub(w.position, then.p), dv = v_sub(w.velocity, then.v);
-@@ -419,14 +465,15 @@
+@@ -419,14 +467,15 @@
  	}
  	remember(f, m->ts_ns, w.position, w.velocity, then.imu_dv);
  
