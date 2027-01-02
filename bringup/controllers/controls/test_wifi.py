@@ -111,6 +111,45 @@ class Dashboard(unittest.TestCase):
         self.finish()
         self.assertEqual(self.ui.buttons, ("BACK", "REFRESH"))
 
+    def test_confirmed_request_survives_back_and_reopen(self) -> None:
+        saved = replace(HOME, profile="saved")
+        available = wifi.Result("DISCONNECTED", (saved,))
+        self.worker.return_value = available
+        self.enter()
+        release = Event()
+
+        def activate(cancel: Event, *_args: object) -> wifi.Result:
+            self.assertTrue(release.wait(2))
+            self.assertFalse(cancel.is_set())
+            return wifi.Result("CONNECTION DENIED")
+
+        self.worker.side_effect = activate
+        self.ui.click("CONNECT")
+        self.ui.click("BACK")
+        self.ui.click("WI-FI")
+        self.ui.hide()
+        self.ui.click("WI-FI")
+        self.ui.click("CONNECT")
+        release.set()
+        self.finish()
+        self.assertEqual(self.worker.call_count, 2)
+        self.assertEqual(self.ui.title, "CONNECTION DENIED")
+        self.worker.side_effect = None
+        self.ui.click("REFRESH")
+        self.finish()
+        self.ui.click("ROW 0")
+        self.assertIn("CONNECT", self.ui.buttons)
+        self.assertEqual(self.worker.call_count, 3)
+
+    def test_hide_cancels_browsing(self) -> None:
+        self.ui.click("WI-FI")
+        self.ui.hide()
+        assert self.ui.pending
+        self.ui.pending.result(timeout=2)
+        self.assertFalse(self.ui.tick())
+        self.assertTrue(self.worker.call_args.args[0].is_set())
+        self.assertFalse(self.ui.mode)
+
     def test_untrusted_names(self) -> None:
         for raw in (b"", b"\0", b"\n", b" Home", b"Home ", b"\xff", b"x" * 33):
             self.assertFalse(wifi.display_name(raw))
@@ -134,11 +173,76 @@ class Backend(unittest.TestCase):
             ap["RsnFlags"] = flags
             self.assertTrue(wifi.Manager.access_point(manager, "ap", {}).unsupported)
         ap["RsnFlags"] = 256
-        profile = ("profile", "id", "wpa-psk")
-        for matches in ([profile, profile], [("other", "id", "sae")]):
+        profile = wifi.Saved("profile", "id", "wpa-psk")
+        for matches in ([profile, profile], [wifi.Saved("other", "id", "sae")]):
             self.assertTrue(
                 wifi.Manager.access_point(manager, "ap", {b"Home": matches}).unsupported
             )
+
+    def test_saved_bssid_before_same_name_collapse(self) -> None:
+        manager = Mock(spec=wifi.Manager, device=HOME.device, owner=HOME.owner)
+        manager.status.return_value = None
+        manager.profiles.side_effect = lambda: wifi.Manager.profiles(manager)
+        manager.access_point.side_effect = lambda path, saved: (
+            wifi.Manager.access_point(manager, path, saved)
+        )
+        ap = {"Mode": 2, "Ssid": b"Home", "RsnFlags": 256}
+        manager.props.side_effect = lambda path, _: {
+            **ap,
+            "HwAddress": "02:00:00:00:00:" + path,
+        }
+        for restriction in (
+            b"\x02\0\0\0\0\xab",
+            b"\x02\0\0\0\0\xac",
+            b"",
+            b"short",
+            "invalid",
+        ):
+            settings = {
+                wifi.WLAN: {"ssid": b"Home", "bssid": restriction},
+                wifi.SECURITY: {"key-mgmt": "wpa-psk"},
+                "connection": {"uuid": "id"},
+            }
+            manager.call.side_effect = [(["saved"],), (settings,), (["01", "AB"],)]
+            (item,) = wifi.Manager.browse(manager, False, Event()).networks
+            if restriction == b"\x02\0\0\0\0\xab":
+                self.assertEqual((item.path, item.profile), ("AB", "saved"))
+                self.assertFalse(item.unsupported)
+            else:
+                self.assertEqual(item.unsupported, "CHECK SAVED PROFILES")
+
+    def test_refusal_only_at_activation(self) -> None:
+        class BusError(Exception):
+            def get_dbus_name(self) -> str:
+                return str(self.args[0])
+
+        saved = replace(HOME, profile="saved")
+        manager = Mock(spec=wifi.Manager, device=HOME.device)
+        manager.dbus = Mock(DBusException=BusError)
+        manager.access_point.return_value = saved
+        manager.status.return_value = None
+        denied = BusError(wifi.NM + ".PermissionDenied", punctuation)
+        manager.call.side_effect = denied
+        result = wifi.Manager.connect(manager, saved, bytearray(), Event())
+        self.assertEqual(result, wifi.Result("CONNECTION DENIED"))
+        manager.call.side_effect = BusError("org.freedesktop.DBus.Error.NoReply")
+        self.assertTrue(
+            wifi.Manager.connect(manager, saved, bytearray(), Event()).uncertain
+        )
+        manager.call.side_effect = None
+        manager.call.return_value = ("active",)
+        manager.confirm.side_effect = denied
+        self.assertTrue(
+            wifi.Manager.connect(manager, saved, bytearray(), Event()).uncertain
+        )
+        self.assertEqual(manager.call.call_count, 3)
+        manager.access_point.return_value = HOME
+        manager.call.side_effect = BusError(
+            "org.freedesktop.DBus.Error.AccessDenied", punctuation
+        )
+        secret = bytearray(punctuation.encode())
+        self.assertEqual(wifi.Manager.connect(manager, HOME, secret, Event()), result)
+        self.assertFalse(secret)
 
     def test_changed_or_busy(self) -> None:
         manager = Mock(spec=wifi.Manager)
@@ -159,7 +263,7 @@ class Backend(unittest.TestCase):
         manager = Mock(spec=wifi.Manager)
         manager.access_point.return_value = HOME
         manager.status.return_value = None
-        manager.dbus = Mock()
+        manager.dbus = Mock(DBusException=OSError)
         manager.device = HOME.device
         secret = bytearray(punctuation.encode())
         manager.call.side_effect = RuntimeError(punctuation)

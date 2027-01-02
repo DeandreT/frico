@@ -50,7 +50,7 @@ class WifiPanel(MaintenancePanel):
     def __init__(self, pool: Executor) -> None:
         self.password = bytearray()
         self.pending: Future[wifi.Result] | None = None
-        self.cancel = Event()
+        self.cancel_browse = Event()
         self.uncertain = False
         self.result = wifi.Result("")
         self.offset = 0
@@ -67,7 +67,7 @@ class WifiPanel(MaintenancePanel):
 
     def hide(self) -> None:
         if self.mode:
-            self.cancel.set()
+            self.cancel_browse.set()
             self.home()
         else:
             super().hide()
@@ -83,8 +83,8 @@ class WifiPanel(MaintenancePanel):
         self.offset = 0
         self._show("read", "WI-FI", ["CHECKING WI-FI STATUS..."], "BACK")
         if self.pending is None:
-            self.cancel = Event()
-            self.pending = self.pool.submit(wifi.request, self.cancel, refresh)
+            self.cancel_browse = Event()
+            self.pending = self.pool.submit(wifi.request, self.cancel_browse, refresh)
 
     def _list(self) -> None:
         items = self.result.networks
@@ -160,15 +160,15 @@ class WifiPanel(MaintenancePanel):
     def _submit(self) -> None:
         assert self.selected
         secret, self.password = self.password, bytearray()
-        self.cancel = Event()
         self._show(
             "connecting",
             "CONNECTING...",
             [self.selected.name, "BACK LEAVES THE REQUEST WITH NETWORKMANAGER."],
             "BACK",
         )
+        # A confirmed request outlives the tab, including its preflight checks.
         self.pending = self.pool.submit(
-            wifi.request, self.cancel, False, self.selected, secret
+            wifi.request, Event(), False, self.selected, secret
         )
 
     def click(self, label: str) -> None:

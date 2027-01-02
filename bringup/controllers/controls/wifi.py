@@ -21,6 +21,20 @@ ACTIVATED = 100
 
 
 @dataclass(frozen=True)
+class Saved:
+    path: str
+    uuid: str
+    key: str
+    bssid: bytes | None = None
+
+    def supports(self, address: str) -> bool:
+        return self.key == "wpa-psk" and (
+            self.bssid is None
+            or (len(self.bssid) == 6 and self.bssid.hex(":") == address.lower())
+        )
+
+
+@dataclass(frozen=True)
 class Network:
     owner: str
     device: str
@@ -98,22 +112,26 @@ class Manager:
             return None
         return Result("WI-FI BUSY" if state >= 40 else "WI-FI UNAVAILABLE")
 
-    def profiles(self) -> dict[bytes, list[tuple[str, str, str]]]:
-        saved: dict[bytes, list[tuple[str, str, str]]] = {}
+    def profiles(self) -> dict[bytes, list[Saved]]:
+        saved: dict[bytes, list[Saved]] = {}
         for path in self.call(ROOT + "/Settings", ".Settings", "ListConnections")[0]:
             # GetSettings explicitly excludes secrets. Never call GetSecrets.
             settings = self.call(path, ".Settings.Connection", "GetSettings")[0]
             if WLAN in settings:
-                raw = bytes(settings[WLAN]["ssid"])
+                wireless = settings[WLAN]
+                raw = bytes(wireless["ssid"])
                 key = settings.get(SECURITY, {}).get("key-mgmt", "")
+                # GetSettings returns ay as bytes. Keep invalid restrictions
+                # incompatible rather than treating the SSID as a new network.
+                bssid = wireless.get("bssid")
+                if "bssid" in wireless and not isinstance(bssid, bytes):
+                    bssid = b""
                 saved.setdefault(raw, []).append(
-                    (path, settings["connection"]["uuid"], key)
+                    Saved(path, settings["connection"]["uuid"], key, bssid)
                 )
         return saved
 
-    def access_point(
-        self, path: str, saved: dict[bytes, list[tuple[str, str, str]]]
-    ) -> Network:
+    def access_point(self, path: str, saved: dict[bytes, list[Saved]]) -> Network:
         ap = self.props(path, ".AccessPoint")
         raw = bytes(ap["Ssid"])
         name = display_name(raw)
@@ -125,10 +143,10 @@ class Manager:
         elif ap["Mode"] != 2 or not rsn & WPA2_PSK:
             reason = "NEEDS WPA2 PERSONAL"
         elif matches:
-            if len(matches) != 1 or matches[0][2] != "wpa-psk":
+            if len(matches) != 1 or not matches[0].supports(ap["HwAddress"]):
                 reason = "CHECK SAVED PROFILES"
             else:
-                profile, uuid, _ = matches[0]
+                profile, uuid = matches[0].path, matches[0].uuid
         return Network(
             self.owner,
             self.device,
@@ -210,9 +228,17 @@ class Manager:
                     )
                 finally:
                     clear(password)
+        except Exception as error:  # noqa: BLE001 - never expose binding errors or arguments
+            if isinstance(error, self.dbus.DBusException) and error.get_dbus_name() in (
+                NM + ".PermissionDenied",
+                NM + ".Settings.PermissionDenied",
+                "org.freedesktop.DBus.Error.AccessDenied",
+            ):
+                return Result("CONNECTION DENIED")
+            return Result("OUTCOME UNKNOWN", uncertain=True)
+        try:
             return self.confirm(selected, profile, active)
-        except Exception:  # noqa: BLE001 - contain all binding errors at the secret boundary
-            # A lost method reply is not proof that activation failed.
+        except Exception:  # noqa: BLE001 - dispatch succeeded; readback cannot rule it out
             return Result("OUTCOME UNKNOWN", uncertain=True)
 
     def confirm(self, selected: Network, profile: str, active: str) -> Result:
