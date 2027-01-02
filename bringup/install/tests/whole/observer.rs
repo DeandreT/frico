@@ -80,13 +80,25 @@ fn scan() -> io::Result<session_source::Inventory> {
 fn main() -> io::Result<()> {
     assert!(Path::new("generated-only").is_file());
     let initial = scan()?;
+    let port = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    if let Some(name) = std::env::args().nth(1) {
+        assert!(matches!(name.as_str(), "linux-A" | "linux-B"));
+        let root = Path::new(&name);
+        return capture::Request::new(
+            fs::read("images/geometry.txt")?,
+            &fs::read(root.join("backup.plan"))?,
+            &fs::read(root.join("overlay/usr/lib/frico/ufs-recipient.der"))?,
+            &initial,
+        )?
+        .run(&port, initial, scan, |_| panic!("capture timeout"))
+        .map_err(|(_, e)| e);
+    }
     let request = measurement::Request::new(
         fs::read("images/geometry.txt")?,
         &fs::read("measure.plan")?,
         &fs::read("recipient/overlay/usr/lib/frico/ufs-recipient.der")?,
         &initial,
     )?;
-    let port = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     request
         .run(&port, initial, scan, |_| panic!("observer timeout"))
         .map_err(|(_, e)| e)

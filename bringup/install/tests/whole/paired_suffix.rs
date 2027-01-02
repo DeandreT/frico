@@ -3,6 +3,8 @@
 use super::*;
 use crate::final_boot::{self, Claim, State};
 
+mod switches;
+
 fn client(dir: &Path, action: &str) -> Command {
     let mut c = Command::new("python3");
     c.current_dir(dir).args([
@@ -48,6 +50,13 @@ impl final_boot::Target for Files<'_> {
 fn recovery() -> io::Result<()> {
     let tmp = used_media("used")?;
     let dir = tmp.path();
+    let paired = fs::read(dir.join("boot"))?;
+    update(dir, client(dir, "update"), &paired)?;
+    assert!(client(dir, "compare").status()?.success());
+    restore(dir, dir, |action| client(dir, action))
+}
+
+fn update(dir: &Path, command: Command, expected: &[u8]) -> io::Result<()> {
     let read = |name: &str| fs::read(dir.join(name));
     let files = Files {
         dir,
@@ -57,13 +66,12 @@ fn recovery() -> io::Result<()> {
     };
     let (rows, _) = files.scan()?;
     let boot = dir.join("boot");
-    let paired = read("boot")?;
     let key = hash(&noise(32));
     fs::write(dir.join("full.key"), key)?;
-    let (mut socket, mut child) = prepared_peer(dir, client(dir, "update"), 45, 30)?;
+    let (mut socket, mut child) = prepared_peer(dir, command, 45, 30)?;
     let raw = read("full.plan")?;
     let plan = Plan::parse(&raw)?;
-    assert!(plan.guarded() && plan.boot && plan.bytes == paired.len() as u64);
+    assert!(plan.guarded() && plan.boot && plan.bytes == expected.len() as u64);
     protocol::session(&mut socket, &key, &raw, |input| {
         let mut file = File::options().read(true).write(true).open(&boot)?;
         let state = File::open(dir.join("userdata"))?;
@@ -77,8 +85,24 @@ fn recovery() -> io::Result<()> {
         plan.verify(&mut File::open(&boot)?)
     })?;
     assert!(child.wait()?.success());
-    assert!(read("boot")? == paired && read("userdata")? == read("baseline")?);
-    assert!(client(dir, "compare").status()?.success());
+    assert!(read("boot")? == expected && read("userdata")? == read("baseline")?);
+    assert_eq!(
+        read("full.receipt")?,
+        hash(&raw).map(|b| format!("{b:02x}")).concat().as_bytes()
+    );
+    Ok(())
+}
+
+fn restore(dir: &Path, target: &Path, client: impl Fn(&str) -> Command) -> io::Result<()> {
+    let read = |name: &str| fs::read(dir.join(name));
+    let disk = |name: &str| fs::read(target.join(name));
+    let paired = disk("boot")?;
+    let files = Files {
+        dir: target,
+        fault: "",
+        flushes: Cell::new(0),
+        opens: Cell::new(0),
+    };
     let wire = read("wire")?;
     let context = read("context")?;
     let measurement: [u8; 562] = read("full.measurement")?.try_into().unwrap();
@@ -101,17 +125,21 @@ fn recovery() -> io::Result<()> {
     let connect = |action| {
         let key = hash(&noise(32));
         fs::write(dir.join("return.key"), key)?;
-        let (socket, child) = prepared_peer(dir, client(dir, action), 60, 60)?;
+        let (socket, child) = prepared_peer(dir, client(action), 60, 60)?;
         Ok::<_, io::Error>((socket, child, key))
     };
+    assert_eq!(
+        final_op.classify(&files).unwrap_err().to_string(),
+        "userdata differs"
+    );
     let (mut socket, mut child, key) = connect("data")?;
     data.session(&files, &mut socket, &key)?;
     assert!(child.wait()?.success());
-    assert!(read("userdata")? == read("preserved/userdata.img")? && read("boot")? == paired);
+    assert!(disk("userdata")? == read("preserved/userdata.img")? && disk("boot")? == paired);
     for role in ["boot", "recovery", "dtbo", "vbmeta"] {
-        let file = File::options().write(true).open(dir.join(role))?;
+        let file = File::options().write(true).open(target.join(role))?;
         let at = file.metadata()?.len() - 1;
-        let old = read(role)?[at as usize];
+        let old = disk(role)?[at as usize];
         file.write_all_at(&[old ^ 1], at)?;
         if role == "boot" {
             assert_eq!(final_op.classify(&files)?, State::Unknown);
@@ -128,9 +156,9 @@ fn recovery() -> io::Result<()> {
     final_op.transfer(&files, &socket, &key)?;
     assert!(child.wait()?.success());
     assert_eq!(final_op.classify(&files)?, State::Original);
-    assert!(read("userdata")? == read("preserved/userdata.img")?);
+    assert!(disk("userdata")? == read("preserved/userdata.img")?);
     for role in ROLES {
-        assert!(read(role)? == read(&format!("images/{role}.img"))?);
+        assert!(disk(role)? == read(&format!("images/{role}.img"))?);
     }
     Ok(())
 }
