@@ -29,6 +29,30 @@ class ChangedInvocation(ValueError):
     """Discard a torn sample without joining a subsequent activation."""
 
 
+class RoleConflict(ValueError):
+    """Terminal evidence only. Never expose candidate identities."""
+
+    def __init__(self, conflicts: list[dict[str, str]]) -> None:
+        super().__init__()
+        self.conflicts = conflicts
+
+
+def original_state(fd: int) -> str:
+    """Sample the prior pin at diagnosis, not at candidate discovery."""
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        events = poll.poll(0)
+    except (OSError, ValueError):
+        return "unknown"
+    if not events:
+        return "alive"
+    flags = events[0][1]
+    if flags & select.POLLIN and not flags & (select.POLLERR | select.POLLNVAL):
+        return "dead"
+    return "unknown"
+
+
 class FirstLookupDenied(PermissionError):
     """A member could not be classified by its initial executable link."""
 
@@ -78,6 +102,8 @@ class Processes:
     def scan(self, group: str, generation: str) -> tuple[dict[str, Identity], set[str]]:
         live: dict[str, Identity] = {}
         pinned = set(self.handles)
+        duplicates: set[str] = set()
+        changed: set[str] = set()
         denied = False
         vanished = False
         if group:
@@ -129,10 +155,12 @@ class Processes:
                         )[1:] != [b"--background", b"--waitforquit", b""]:
                             raise ValueError
                         identity = (int(pid), stamp)
-                        if name in live or (
-                            name in self.handles and self.handles[name][0] != identity
-                        ):
-                            raise ValueError
+                        # Classify the whole enumeration. Seeing a different
+                        # candidate first must not mask a later duplicate.
+                        if name in live:
+                            duplicates.add(name)
+                        if name in pinned and self.handles[name][0] != identity:
+                            changed.add(name)
                         live[name] = identity
                         if name not in self.handles:
                             self.handles[name] = (identity, fd)
@@ -145,6 +173,21 @@ class Processes:
                     continue
             if denied and vanished and not self.handles:
                 raise ValueError
+        if duplicates or changed:
+            raise RoleConflict(
+                [
+                    {
+                        "role": name,
+                        "condition": "duplicate"
+                        if name in duplicates
+                        else "different-pin",
+                        "original": original_state(self.handles[name][1])
+                        if name in pinned
+                        else "unknown",
+                    }
+                    for name in sorted(duplicates | changed)
+                ]
+            )
         dead = set()
         for name, (_, fd) in self.handles.items():
             poll = select.poll()
@@ -378,9 +421,16 @@ def run() -> None:
         processes.close()
 
 
-if __name__ == "__main__":
+def main() -> None:
     try:
         run()
+    except RoleConflict as error:
+        emit(unknown="RoleConflict", conflicts=error.conflicts)
+        sys.exit(1)
     except (OSError, ValueError, AssertionError) as error:
         emit(unknown=type(error).__name__)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -156,6 +156,19 @@ the output private. There is no service controller in the observer.
    break the join. Requested observations never retry a denied scan. A
    cutoff with only incomplete records leaves startup unknown.
 
+   `unknown=RoleConflict` ends the observation without scoring the scan.
+   For each affected role, `duplicate` means multiple validated candidates
+   appeared in one enumeration, even if one differed from a prior pin.
+   `different-pin` means a single validated candidate differed from the
+   retained PID or birth ticks. Neither condition identifies a successor.
+   A child before exec can still share its parent's executable.
+
+   `original` describes only a pidfd held before the scan, sampled when
+   reporting the conflict: `alive`, `dead`, or `unknown` if no prior pin
+   or no conclusive poll result exists. It does not establish when the
+   candidates overlapped or when an exit occurred. Never use this record
+   to authorize a request or continue a trial.
+
 5. **Optional requested arm, fresh equivalent boot.** Integrate the reader
    into the seat controller itself. Follow `observe_waiter.run`'s guest
    guards and `observe_waiter.observe`'s baseline, arming and deadlines.
