@@ -123,7 +123,16 @@ def inspect(media: Path, root: Path, target: Layout, reserve: int) -> dict[str, 
         raise ValueError("state or boot image exceeds measured partition")
     if reserve < 0:
         raise ValueError("negative reserve")
+    measured_sidecar = media / "measured-root.spec"
+    if measured_sidecar.exists() or measured_sidecar.is_symlink():
+        raise ValueError("use measured_root.inspect for measured-root media")
     spec = embedded(media, "state.spec")
+    ramdisk_path = media / "initramfs.gz"
+    if ramdisk_path.is_file():
+        from measured_root import has_cpio_entry
+
+        if has_cpio_entry(ramdisk_path.read_bytes(), "measured-root.spec"):
+            raise ValueError("use measured_root.inspect for measured-root media")
     if spec != (media / "state.spec").read_bytes():
         raise ValueError("boot and state specification differ")
     state = parse(spec)
