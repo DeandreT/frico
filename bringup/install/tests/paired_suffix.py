@@ -67,6 +67,10 @@ def update(old: whole_return.Operation) -> None:
     payload, plan = boot_update.delivery(a)
     assert len(payload) > Path("boot.img").stat().st_size
     assert payload == Path("boot").read_bytes()
+    send_update(payload, plan, old.spec)
+
+
+def send_update(payload: bytes, plan: bytes, spec: str) -> None:
     Path("full.payload").write_bytes(payload)
     Path("full.plan").write_bytes(plan)
     with w.ready() as peer:
@@ -77,13 +81,12 @@ def update(old: whole_return.Operation) -> None:
             plan,
             Path("full.key").read_bytes(),
             True,
-            state_spec_sha256=old.spec,
+            state_spec_sha256=spec,
         )
     Path("full.receipt").write_text(installer.sha(plan).hex())
 
 
-def observe(op: whole_return.Operation) -> None:
-    a = args(op)
+def observe(a: Namespace) -> None:
     a.stock_suffix = True
     geometry, expected, _ = measure.reference(a)
     request = os.urandom(16) + expected
@@ -139,7 +142,7 @@ def compare(old: whole_return.Operation, new: whole_return.Operation) -> None:
                 ValueError, "wrong final boot installation receipt"
             ):
                 call()
-    observe(new)
+    observe(args(new))
     expected = FULL.read_bytes()[16:224]
     assert expected[:-32] == ordinary[:-32] and expected[-32:] != ordinary[-32:]
     assert FULL.read_bytes()[306:] == w.REPORT.read_bytes()[306:]
@@ -183,8 +186,14 @@ def run(action: str) -> None:
         compare(old, op)
         return
     op = replace(op, measurement=file_hash(FULL))
-    key = Path("return.key").read_bytes()
     prepared = whole(op, FULL) if action == "data" else final(op)
+    transfer(action, prepared)
+
+
+def transfer(
+    action: str, prepared: whole_return.Prepared | final_boot.Prepared
+) -> None:
+    key = Path("return.key").read_bytes()
     with w.ready() as peer:
         peer.setblocking(False)
         result = prepared.transfer_fd(peer.fileno(), key)

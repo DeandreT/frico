@@ -40,3 +40,27 @@ protected observations and private sockets. It checks wrong modes, stale
 evidence, padding and companion changes, then verifies exact original
 userdata and boot after separate return sessions. It cannot establish
 hardware behavior, device identity or physical recovery access.
+
+### Switching between repacks
+
+Use the same observer and command above with either exact test filter:
+
+- `test(=whole::paired_suffix::switches::repack)` keeps the legacy root
+  and changes the kernel length. Both full writes use fresh-image inspection.
+- `test(=whole::paired_suffix::switches::measured)` binds a generated root
+  to the original guarded layout, then reselects the canonical original.
+  It requires the measured binding, boot inspector and boot-only host selection.
+  Neither selected media directory contains a state image.
+
+The file sender and native Frame reader exchange one generated file and
+verify a closed-file readback and ACK. The fixture models publication with
+that separate regular file. It does not enable fs-verity, migrate writable
+state, run the init or establish that the selected root exists on userdata.
+
+Each switch checks the complete boot partition against the canonical image
+and captured stock suffix, including the bytes displaced by the longer
+repack. Userdata must match the used baseline throughout. The host checks
+paired Linux backup references and a new protected observation, rejecting
+the file receipt, stale installation records, crossed reports and wrong
+delivery modes. Android return runs on a separate copy after each switch.
+Final boot must refuse the used volume and accept the restored userdata.
