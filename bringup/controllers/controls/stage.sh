@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: MIT
 set -eu
 if [ "$#" != 3 ]; then
-    [ "$#" = 4 ] && { [ "$4" = --permanent-maintenance ] || [ "$4" = --observe-init ]; } || exit 2
+    [ "$#" = 4 ] || exit 2
+    case "$4" in
+        --permanent-maintenance|--observe-init|--observe-startup-cpu) ;;
+        *) exit 2 ;;
+    esac
 fi
 root=$1
 here=$(dirname "$0")
@@ -19,6 +23,15 @@ elif [ "$#" = 4 ]; then
     install -m644 "$here/maintenance.py" "$here/maintenance_panel.py" "$here/steam_update.py" "$here/setup_report.py" "$bin/"
     sed -i 's/^from panel import Panel$/from maintenance_panel import MaintenancePanel as Panel/' "$bin/dashboard.py"
     grep -qx 'from maintenance_panel import MaintenancePanel as Panel' "$bin/dashboard.py"
+    if [ "$4" = --observe-startup-cpu ]; then
+        observer=$here/../../xcpu-observer
+        install -m644 "$observer/startup_cpu.py" "$here/startup_panel.py" "$bin/"
+        sed -i 's/^from maintenance_panel import MaintenancePanel as Panel$/from startup_panel import StartupPanel as Panel/' "$bin/dashboard.py"
+        grep -qx 'from startup_panel import StartupPanel as Panel' "$bin/dashboard.py"
+        name=frico-startup-cpu.service
+        install -Dm644 "$observer/$name" "$root/usr/lib/systemd/user/$name"
+        ln -s "/usr/lib/systemd/user/$name" "$wants/$name"
+    fi
 fi
 install -m644 "$2" "$bin/libpico_panel.so"
 install -m755 "$3" "$bin/pico-station"

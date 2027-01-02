@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Sample early SteamVR thread CPU for PICO Controls
+ConditionUser=steamos
+After=gamescope-session.service frico-stock-ready.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=60
+RuntimeDirectory=frico-startup-cpu
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/bin/python3 -IB /usr/libexec/frico/controls/startup_cpu.py --session

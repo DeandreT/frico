@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import islice
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import tempfile
 import time
 
 GROUP = "/user.slice/user-1000.slice/user@1000.service/session.slice/steamvr.service"
@@ -167,6 +169,30 @@ class Interval:
     engine: str
 
 
+@dataclass
+class Summary:
+    """Only accepted windows contribute. Keep one paired peak per lifetime."""
+
+    peaks: dict[int, tuple[int, str, Interval]] = field(default_factory=dict)
+    lives: int = 0
+    gaps: int = 0
+    discarded: int = 0
+
+    def encode(self) -> bytes:
+        lines = [f"CPU1 {self.lives} {self.gaps} {self.discarded}"]
+        for life in (1, 2):
+            if life not in self.peaks:
+                lines.append("-")
+                continue
+            invocation, phase, peak = self.peaks[life]
+            elapsed = round((peak.end - peak.start) * 1000)
+            cpu = round(peak.ticks * 1000 / HZ)
+            lines.append(
+                f"{invocation} {phase} {elapsed} {cpu} {peak.switches} {peak.engine}"
+            )
+        return ("\n".join(lines) + "\n").encode("ascii")
+
+
 def window(proc: Path, leaf: Path, deadline: float) -> tuple[list[Interval], int]:
     intervals: list[Interval] = []
     gaps = 0
@@ -237,6 +263,8 @@ def sample_lifetime(
     deadline: float,
     label: str,
     rows: list[str],
+    summary: Summary | None = None,
+    ordinal: int = 1,
 ) -> int:
     gaps = 0
     for _ in range(10):
@@ -249,6 +277,8 @@ def sample_lifetime(
             if before.invocation != after.invocation or not leaf.samefile(LEAF):
                 raise ValueError
         except ERRORS:
+            if summary is not None:
+                summary.discarded += 1
             rows.append("Unverified invocation boundary; window discarded")
             return gaps + 1
         phase = before.phase if before.phase == after.phase else "transition"
@@ -256,6 +286,10 @@ def sample_lifetime(
             rows.append(f"{label}, {phase}: unavailable")
             return gaps + 1
         peak = max(values, key=lambda v: v.ticks)
+        if summary is not None:
+            best = summary.peaks.get(summary.lives)
+            if best is None or peak.ticks > best[2].ticks:
+                summary.peaks[summary.lives] = (ordinal, phase, peak)
         rows.append(
             f"{label}, {phase}: +{peak.start - origin:.3f}–{peak.end - origin:.3f}s "
             f"CPU {peak.ticks * 1000 / HZ:.1f} ms, voluntary {peak.switches}, "
@@ -265,7 +299,7 @@ def sample_lifetime(
     return gaps
 
 
-def observe() -> list[str]:
+def observe(summary: Summary | None = None) -> list[str]:
     origin = time.monotonic()
     deadline = origin + 45
     rows: list[str] = []
@@ -297,8 +331,10 @@ def observe() -> list[str]:
                     invocations.append(before.invocation)
                 ordinal = invocations.index(before.invocation) + 1
                 label = f"invocation {ordinal}, lifetime {lives}"
+                if summary is not None:
+                    summary.lives = lives
                 gaps += sample_lifetime(
-                    proc, leaf, before, origin, deadline, label, rows
+                    proc, leaf, before, origin, deadline, label, rows, summary, ordinal
                 )
                 # Do not relabel a surviving compositor as its replacement.
                 while lives < 2 and time.monotonic() < deadline:
@@ -313,11 +349,30 @@ def observe() -> list[str]:
     rows.append(
         f"Observed lifetimes {lives}/2; gaps/errors {gaps}; display and callbacks unavailable"
     )
+    if summary is not None:
+        summary.gaps = gaps
     return rows
+
+
+def publish(directory: Path) -> None:
+    result = directory / "summary"
+    result.unlink(missing_ok=True)
+    summary = Summary()
+    observe(summary)
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+        output.write(summary.encode())
+    os.replace(output.name, result)
 
 
 if __name__ == "__main__":
     if os.getuid() != 1000 or os.geteuid() != 1000:
         raise SystemExit("Unavailable: requires the ordinary session user")
-    print("Peak sampled thread CPU per window; relative times, partial coverage only")
-    print(*observe(), sep="\n")
+    if sys.argv[1:] == ["--session"]:
+        publish(Path("/run/user/1000/frico-startup-cpu"))
+    elif len(sys.argv) == 1:
+        print(
+            "Peak sampled thread CPU per window; relative times, partial coverage only"
+        )
+        print(*observe(), sep="\n")
+    else:
+        raise SystemExit(2)

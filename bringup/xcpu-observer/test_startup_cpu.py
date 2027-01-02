@@ -173,7 +173,13 @@ sys.stdin.readline()
             patch.object(time, "monotonic", return_value=10),
             patch.object(Path, "samefile", side_effect=[True, True, False, True, True]),
         ):
-            output = "\n".join(cpu.observe())
+            summary = cpu.Summary()
+            output = "\n".join(cpu.observe(summary))
+        with patch.object(cpu, "HZ", 100):
+            self.assertEqual(
+                summary.encode(),
+                b"CPU1 2 4 0\n1 start-pre 50 40 2 advanced\n2 active 50 40 2 advanced\n",
+            )
         self.assertIn("invocation 1, lifetime 1, start-pre", output)
         self.assertIn("invocation 2, lifetime 2, active", output)
         self.assertEqual(output.count("voluntary 2, MSM advanced"), 2)
@@ -181,6 +187,7 @@ sys.stdin.readline()
             self.assertNotIn(secret, output)
         for closing in (NEXT, OSError()):
             rows: list[str] = []
+            summary = cpu.Summary(lives=1)
             with (
                 patch.object(cpu, "manager", side_effect=[closing]),
                 patch.object(cpu, "window", return_value=([sample], 0)),
@@ -194,11 +201,28 @@ sys.stdin.readline()
                         time.monotonic() + 1,
                         "attempt",
                         rows,
+                        summary,
                     ),
                     1,
                 )
             self.assertIn("discarded", rows[0])
             self.assertNotIn("CPU", rows[0])
+            self.assertEqual(summary.discarded, 1)
+            self.assertFalse(summary.peaks)
+
+    def test_session_publication(self) -> None:
+        result = self.root / "summary"
+        result.write_bytes(b"old")
+
+        def sample(summary: cpu.Summary) -> list[str]:
+            self.assertFalse(result.exists())
+            summary.gaps = 3
+            return ["not published"]
+
+        with patch.object(cpu, "observe", side_effect=sample):
+            cpu.publish(self.root)
+        self.assertEqual(result.read_bytes(), b"CPU1 0 3 0\n-\n-\n")
+        self.assertEqual(result.stat().st_mode & 0o777, 0o600)
 
     def test_no_service_is_unavailable(self) -> None:
         with (
