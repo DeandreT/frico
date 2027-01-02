@@ -86,7 +86,7 @@ class GeneratedPack:
             options.pop("kind", "btrfs"),
             output,
             False,
-            [],
+            options.pop("overlays", []),
             **options,
         )
 
@@ -123,6 +123,71 @@ class MeasuredPack(unittest.TestCase):
         output = self.base / f"result-{len(list(self.base.iterdir()))}"
         self.fixture.write(output, **changes)
         return output
+
+    def test_release_epoch_is_explicit_and_reproducible(self) -> None:
+        with self.assertRaisesRegex(ValueError, "compatible measured init"):
+            self.run_pack(release_epoch_utc="1798848000")
+        self.init.write_bytes(self.init.read_bytes() + pack.EPOCH_MARKER)
+        self.fixture.options["measured_init_sha256"] = pack.digest(
+            self.init.read_bytes()
+        )
+        default = self.run_pack()
+        self.assertNotIn(
+            pack.EPOCH_PATH,
+            measured_root.read_cpio_entries((default / "initramfs.gz").read_bytes()),
+        )
+        a, b = (self.run_pack(release_epoch_utc="1798848000") for _ in range(2))
+        raw = (a / "initramfs.gz").read_bytes()
+        self.assertEqual(raw, (b / "initramfs.gz").read_bytes())
+        self.assertEqual(
+            measured_root.read_cpio_entries(raw)[pack.EPOCH_PATH],
+            (stat.S_IFREG | 0o644, b"1798848000\n"),
+        )
+        self.assertEqual(measured_root.inspect_boot(a)[0], self.bound)
+        for name in ("state.spec", "measured-root.spec", "root.sha256"):
+            self.assertEqual((a / name).read_bytes(), (default / name).read_bytes())
+
+    def test_release_epoch_refuses_wrong_profile_and_conflicts(self) -> None:
+        with self.assertRaisesRegex(ValueError, "requires measured permanent"):
+            self.run_pack(
+                measured_root_bytes=None,
+                measured_root_sha256=None,
+                measured_root_verity=None,
+                measured_init_sha256=None,
+                release_epoch_utc="1798848000",
+            )
+        self.init.write_bytes(self.init.read_bytes() + pack.EPOCH_MARKER)
+        self.fixture.options["measured_init_sha256"] = pack.digest(
+            self.init.read_bytes()
+        )
+        for value in (
+            "",
+            "0",
+            "0123456789",
+            "1798848000\n",
+            "+798848000",
+            "１798848000",
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "UTC"):
+                self.run_pack(release_epoch_utc=value)
+        layer = self.base / "layer"
+        for name in ("usr/lib/clock-epoch", "var/lib/systemd/timesync/clock"):
+            path = layer / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"1798848000\n")
+            for value in (None, "1798848000"):
+                with self.assertRaisesRegex(ValueError, "conflicting clock"):
+                    self.run_pack(overlays=[layer], release_epoch_utc=value)
+            path.unlink()
+        for name in ("usr/lib", "var/lib/systemd/timesync"):
+            ancestor = layer / name
+            ancestor.rmdir()
+            ancestor.symlink_to("/other")
+            with self.assertRaisesRegex(ValueError, "conflicting clock ancestor"):
+                self.run_pack(overlays=[layer], release_epoch_utc="1798848000")
+            ancestor.unlink()
+        self.guest.assert_not_called()
+        self.wrap.assert_not_called()
 
     def test_selected_binding(self) -> None:
         with (

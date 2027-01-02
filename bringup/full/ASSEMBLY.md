@@ -137,6 +137,27 @@ installed and USB startup. The Btrfs packer lets PipeWire start before SteamVR. 
 [audio layer](../audio/README.md) supplies SteamVR LADSPA links and preserves
 explicit microphone mute across wear transitions.
 
+### Optional measured permanent release clock floor
+
+For a new measured permanent Frame 0.5.11 boot, pin the compatible permanent
+init and optionally pass `--release-epoch-utc SECOND` to `pack.py`. Supply
+Unix seconds as ten decimal digits without a leading zero. Choose a conservative
+lower bound from a verified operator clock, review it with the boot digest
+and reuse that exact input for rebuilds. Boot authentication protects the
+value; the operator establishes its accuracy.
+
+The packer reserves `usr/lib/clock-epoch` and `var/lib/systemd/timesync/clock`
+in measured overlays. It stores the approved second plus a newline in
+`private/usr/lib/clock-epoch`. Before mounting OverlayFS, init sets only that
+RAM file's mtime. Verify the timestamp at the merged path during qualification:
+an existing writable upper can hide the lower file. With the option omitted,
+no release epoch is added.
+
+Stock systemd compares the epoch with its built-in floor and the generation's
+own saved clock. A later valid RTC stays ahead. This does not establish
+synchronization or carry time between switches. Exact rollback keeps the
+original boot and its own writable state.
+
 ### Recommended Basalt shutdown repair
 
 For new streamed and installed builds, append this layer to `common` before

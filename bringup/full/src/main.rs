@@ -5,6 +5,8 @@ pub(crate) mod battery;
 mod installed_trial;
 #[cfg(feature = "permanent-return")]
 mod permanent;
+#[cfg(feature = "permanent-return")]
+mod release_epoch;
 #[cfg(all(
     feature = "permanent-return",
     any(
@@ -314,6 +316,18 @@ fn overlay_options(paths: &storage::StatePaths) -> String {
     )
 }
 
+fn mount_overlay(paths: &storage::StatePaths, measured: bool) -> io::Result<()> {
+    if !measured {
+        for dir in [&paths.upper, &paths.work] {
+            storage::directory(dir)?;
+        }
+    } else {
+        #[cfg(feature = "permanent-return")]
+        release_epoch::stage(Path::new("/private"))?;
+    }
+    mount("overlay", "/sysroot", "overlay", 0, &overlay_options(paths))
+}
+
 fn boot() -> io::Result<()> {
     let _ = measured_root::CAPABILITY_MARKER;
     for (kind, path) in [
@@ -434,13 +448,7 @@ fn boot() -> io::Result<()> {
         io::copy(&mut layer, disk).map(|_| ())
     })?;
     mount(&board, "/board", "ext4", flags, "noload")?;
-    if measured.is_none() {
-        for dir in [&state_paths.upper, &state_paths.work] {
-            storage::directory(dir)?;
-        }
-    }
-    let overlay_opts = overlay_options(&state_paths);
-    mount("overlay", "/sysroot", "overlay", 0, &overlay_opts)?;
+    mount_overlay(&state_paths, measured.is_some())?;
     // The upper layer includes /etc and /var.
     fs::create_dir_all("/sysroot/var")?;
     if kind == "btrfs" {
