@@ -31,8 +31,8 @@ impl Measurement {
     }
 }
 
-const WIFI: &str = "etc/NetworkManager/system-connections";
-const WITNESS: &str = "var/lib/frico-recovery";
+pub(crate) const WIFI: &str = "etc/NetworkManager/system-connections";
+pub(crate) const WITNESS: &str = "var/lib/frico-recovery";
 const TRIAL: &str = ".frico-trial-persistence-v1";
 
 fn require(ok: bool) -> io::Result<()> {
@@ -148,7 +148,11 @@ fn home_link(target: PathBuf, parents: usize) -> io::Result<PathBuf> {
 
 // Classify only actual symlinks at exact paths relative to the copied home.
 // Compare raw target bytes: Path equality would normalize e.g. repeated '/'.
-fn copied_link(relative: &Path, target: PathBuf, parents: usize) -> io::Result<Option<PathBuf>> {
+pub(crate) fn copied_link(
+    relative: &Path,
+    target: PathBuf,
+    parents: usize,
+) -> io::Result<Option<PathBuf>> {
     const CACHE: &str = "steamos/.local/share/Steam/config/htmlcache";
     if relative.parent() == Some(Path::new(CACHE)) {
         match relative.file_name().and_then(|s| s.to_str()) {
