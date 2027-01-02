@@ -67,13 +67,22 @@ Steam apply history (boot unknown): os-check=unknown client-check=unknown os-app
   partial rather than falling back to an earlier observation.
 * `error` requires an explicit component check error. `available` and `none`
   mean a successful check reported an offer or no offer, respectively.
-  A helper exit alone cannot establish either. A check cannot establish
-  download, installation, activation or a change to the running build.
-* The apply line stays separate even if a periodic check follows an apply
-  start. An apply marker gives `coverage=partial` with unknown fields.
-  No observed boundary yet ties component checks or numeric application
-  results to an individual apply attempt. The reader never fills those
-  fields from an adjacent check, a restart prompt or another attempt.
+  On an ordinary check, an explicit OS offer line sets `os-check=available`
+  without exposing the version string. A helper exit alone cannot establish
+  an offer, no offer or error. A check cannot establish download,
+  installation, activation or a change to the running build.
+* The apply line stays separate even if a periodic check precedes or follows
+  an apply attempt. When an apply attempt records the ordered sequence of
+  apply start, nested OS recheck with explicit OS offer, nested Steam client
+  recheck with no offer and type-1 skip, and the exact OS apply start marker,
+  the apply line reports `os-check=available client-check=none
+  os-apply=started client-apply=unknown coverage=partial`. Final apply
+  outcome remains unknown, and forwarded helper or RAUC lines stay opaque.
+  They never establish installation, success, failure, code (2) or RAUC
+  cause. Any incomplete, ambiguous, overlapping or unverified later apply
+  activity clears prior apply state to unknown fields with
+  `coverage=partial`. The reader never splices attempts or fills apply fields
+  from an adjacent check, a skip alone, a restart prompt or another attempt.
 * `coverage=observed` describes the listed observations only. `partial`
   warns of incomplete or ambiguous evidence. `unknown` includes absence,
   unsafe paths, access errors and unrecognized history. Never interpret

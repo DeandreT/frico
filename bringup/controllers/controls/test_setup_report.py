@@ -37,7 +37,9 @@ RAUC: installed (partial)
 vrcompositor SIGXCPU: candidates=8 verified=0; limits withheld (partial: capped)
 """
 PERIODIC = "Steam manager history (boot unknown): scope=periodic os-check=error client-check=none coverage=observed\n"
+PERIODIC_OFFER = "Steam manager history (boot unknown): scope=periodic os-check=available client-check=none coverage=observed\n"
 APPLY = "Steam apply history (boot unknown): os-check=unknown client-check=unknown os-apply=unknown client-apply=unknown coverage=unknown\n"
+APPLY_STARTED = "Steam apply history (boot unknown): os-check=available client-check=none os-apply=started client-apply=unknown coverage=partial\n"
 STATUS = CURRENT.replace(
     "metadata-request, fetch-failed, installing (partial)", "no usable data (partial)"
 ).replace(
@@ -305,6 +307,14 @@ class SetupReport(unittest.TestCase):
         for bad in (
             APPLY * 2,
             APPLY.replace("os-apply=unknown", "os-apply=success"),
+            APPLY.replace("os-apply=unknown", "os-apply=failed"),
+            APPLY.replace("client-apply=unknown", "client-apply=started"),
+            APPLY.replace("os-apply=unknown", "os-apply=started"),
+            APPLY.replace("os-apply=unknown", "os-apply=started").replace(
+                "coverage=unknown", "coverage=partial"
+            ),
+            APPLY_STARTED.replace("coverage=partial", "coverage=unknown"),
+            APPLY_STARTED.replace("os-check=available", "os-check=none"),
             APPLY.replace("coverage=unknown", "coverage=private"),
             "",
         ):
@@ -326,6 +336,66 @@ class SetupReport(unittest.TestCase):
                 "STEAM CLIENT: CHECK UNKNOWN, APPLY UNKNOWN",
                 "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT.",
             ],
+        )
+
+    def test_manager_os_apply_started_distinguished_from_offer_and_partial(
+        self,
+    ) -> None:
+        fan = "Current fan: table duty=45 target=45 rpm=7784 sensors=14 peak=74.2\n"
+        current = MIXED + PERIODIC_OFFER + APPLY_STARTED + fan
+        self.assertLessEqual(len(current.encode()), report.LIMIT)
+        self.script(f"print({current!r}, end='')")
+        self.click("MAINTENANCE", "SETUP REPORT", "CURRENT")
+        self.complete()
+        self.click("MANAGER")
+        dashboard.frame(self.ui)
+        self.assertEqual(self.ui.title, "STEAM MANAGER HISTORY")
+        self.assertEqual(
+            self.ui.lines,
+            [
+                "UNDATED - BOOT AND DIALOG UNKNOWN",
+                "PERIODIC CHECK - COVERAGE: OBSERVED",
+                "OS: OFFERED   STEAM CLIENT: NO OFFER",
+                "APPLY HISTORY - COVERAGE: PARTIAL",
+                "OS: CHECK OFFERED, APPLY STARTED",
+                "STEAM CLIENT: CHECK NO OFFER, APPLY UNKNOWN",
+                "OS APPLY STARTED - FINAL OUTCOME UNKNOWN.",
+            ],
+        )
+        self.ui.hide()
+        # Ordinary periodic offer alone leaves apply unknown.
+        offer_only = report.manager_history((PERIODIC_OFFER + APPLY).splitlines())
+        self.assertEqual(
+            offer_only,
+            [
+                "UNDATED - BOOT AND DIALOG UNKNOWN",
+                "PERIODIC CHECK - COVERAGE: OBSERVED",
+                "OS: OFFERED   STEAM CLIENT: NO OFFER",
+                "APPLY HISTORY - COVERAGE: UNKNOWN",
+                "OS: CHECK UNKNOWN, APPLY UNKNOWN",
+                "STEAM CLIENT: CHECK UNKNOWN, APPLY UNKNOWN",
+                "CHECKS DO NOT CONFIRM INSTALLATION.",
+            ],
+        )
+        # Apply started without any standalone check still renders cleanly.
+        apply_only = report.manager_history([APPLY_STARTED.strip()])
+        self.assertEqual(
+            apply_only[:4],
+            [
+                "UNDATED - BOOT AND DIALOG UNKNOWN",
+                "CHECK TYPE UNKNOWN - COVERAGE: UNKNOWN",
+                "OS: UNKNOWN   STEAM CLIENT: UNKNOWN",
+                "APPLY HISTORY - COVERAGE: PARTIAL",
+            ],
+        )
+        self.assertEqual(apply_only[4], "OS: CHECK OFFERED, APPLY STARTED")
+        self.assertEqual(apply_only[6], "OS APPLY STARTED - FINAL OUTCOME UNKNOWN.")
+        # Previous stays journal-only even if apply-started lines are appended.
+        self.assertEqual(
+            report.summarize(
+                (PREVIOUS + PERIODIC_OFFER + APPLY_STARTED).encode(), True
+            ),
+            report.summarize(PREVIOUS.encode(), True),
         )
 
     def test_status_and_mixed_pages(self) -> None:

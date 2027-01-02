@@ -158,6 +158,7 @@ CHECK = {
     "none": "NO OFFER",
     "unknown": "UNKNOWN",
 }
+APPLY = {"started": "STARTED", "unknown": "UNKNOWN"}
 SCOPE = {
     "periodic": "PERIODIC CHECK",
     "check": "CHECK - TRIGGER UNKNOWN",
@@ -187,19 +188,26 @@ def manager_history(lines: Sequence[str]) -> list[str]:
     scope, os_check, client_check, seen = fields(
         manager, r" scope=(periodic|check|unknown)" + checks + coverage
     )
-    os_job, client_job, apply_coverage = fields(
-        apply, checks + r" os-apply=unknown client-apply=unknown" + coverage
+    os_job, client_job, os_apply, apply_coverage = fields(
+        apply,
+        checks + r" os-apply=(started|unknown) client-apply=unknown" + coverage,
     )
+    if os_apply == "started" and (os_job != "available" or apply_coverage == "unknown"):
+        os_job = client_job = os_apply = "unknown"
+        apply_coverage = "partial"
+    note = "CHECKS DO NOT CONFIRM INSTALLATION."
+    if os_apply == "started":
+        note = "OS APPLY STARTED - FINAL OUTCOME UNKNOWN."
+    elif apply_coverage == "partial":
+        note = "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT."
     return [
         "UNDATED - BOOT AND DIALOG UNKNOWN",
         SCOPE[scope] + " - COVERAGE: " + COVERAGE[seen],
         "OS: " + CHECK[os_check] + "   STEAM CLIENT: " + CHECK[client_check],
         "APPLY HISTORY - COVERAGE: " + COVERAGE[apply_coverage],
-        "OS: CHECK " + CHECK[os_job] + ", APPLY UNKNOWN",
+        "OS: CHECK " + CHECK[os_job] + ", APPLY " + APPLY[os_apply],
         "STEAM CLIENT: CHECK " + CHECK[client_job] + ", APPLY UNKNOWN",
-        "PARTIAL ALONE DOES NOT CONFIRM AN APPLY ATTEMPT."
-        if apply_coverage == "partial"
-        else "CHECKS DO NOT CONFIRM INSTALLATION.",
+        note,
     ]
 
 
