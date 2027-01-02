@@ -36,6 +36,8 @@ class MaintenancePanel(Panel):
     def __init__(self, pool: Executor) -> None:
         self.request: Future[maintenance.Result] | None = None
         self.update: Future[steam_update.Result] | None = None
+        self.checking: Future[steam_update.Status] | None = None
+        self.starting: Future[steam_update.StartResult] | None = None
         self.reading: Future[list[setup_report.Page]] | None = None
         self.pages: list[setup_report.Page] = []
         self.confirmed = False
@@ -51,6 +53,13 @@ class MaintenancePanel(Panel):
                 self.buttons += ("STEAM UPDATE",)
 
     def hide(self) -> None:
+        if self.checking is not None:
+            self.checking.cancel()
+            self.checking = None
+            self.home()
+            return
+        if self.starting is not None:
+            return
         if self.reading is not None:
             self.cancel_read.set()
             self.show("CLOSING REPORT", [])
@@ -131,19 +140,16 @@ class MaintenancePanel(Panel):
         elif label == "BOOT LOG":
             self._report_page(0)
         elif label == "STEAM UPDATE":
-            lines = [
-                "RESTART STEAM TO CHECK FOR A CLIENT UPDATE.",
-                "SETUP MAY BE INTERRUPTED.",
-                "SAVE YOUR WORK AND CONNECT POWER.",
-            ]
-            if not steam_update.time_confirmed():
-                lines.append("NETWORK TIME UNCONFIRMED. UPDATE MAY FAIL.")
-            self.show(
-                "RESTART STEAM?",
-                lines,
-                "CANCEL",
-                "RESTART STEAM",
-            )
+            if steam_update.recovery_profile():
+                self.show("CHECKING STEAM", ["NO REQUEST SENT."], "CANCEL")
+                self.checking = self.pool.submit(steam_update.status)
+            else:
+                self._steam_page("running")
+        elif label == "START STEAM":
+            self.show("REQUESTING START", ["WAIT FOR THE RESULT."])
+            self.starting = self.pool.submit(steam_update.start_failed, self.stopping)
+        elif label == "CANCEL" and self.checking is not None:
+            self.hide()
         elif label == "CANCEL":
             self.home()
         elif label == "RESTART STEAM":
@@ -176,7 +182,69 @@ class MaintenancePanel(Panel):
             self.unread = False
             super().click(label)
 
+    def _steam_page(self, state: steam_update.Status) -> None:
+        if state == "running":
+            lines = [
+                "RESTART STEAM TO CHECK FOR A CLIENT UPDATE.",
+                "SETUP MAY BE INTERRUPTED.",
+                "SAVE YOUR WORK AND CONNECT POWER.",
+            ]
+            if not steam_update.time_confirmed():
+                lines.append("NETWORK TIME UNCONFIRMED. UPDATE MAY FAIL.")
+            self.show("RESTART STEAM?", lines, "CANCEL", "RESTART STEAM")
+        elif state == "failed":
+            self.show(
+                "START STEAM?",
+                [
+                    "STEAM FAILED TO START OR EXITED WITH AN ERROR.",
+                    "CHECK YOUR CONNECTION BEFORE STARTING.",
+                    "NORMAL REPAIR AND UPDATE CHECKS STILL APPLY.",
+                ],
+                "CANCEL",
+                "START STEAM",
+            )
+        elif state == "stopped":
+            self.show(
+                "STEAM STOPPED", ["NO FAILURE DETECTED. NO START REQUESTED."], "BACK"
+            )
+        elif state == "busy":
+            self.show(
+                "STEAM BUSY", ["WAIT FOR THE CURRENT OPERATION TO FINISH."], "BACK"
+            )
+        else:
+            self.show(
+                "STEAM UNAVAILABLE", ["CANNOT VERIFY THE CLIENT OR SERVICE."], "BACK"
+            )
+
     def tick(self) -> bool:
+        if self.checking is not None:
+            if not self.checking.done():
+                return False
+            check, self.checking = self.checking, None
+            self._steam_page("unavailable" if check.exception() else check.result())
+            return True
+        if self.starting is not None:
+            if not self.starting.done():
+                return False
+            start, self.starting = self.starting, None
+            self.unread = True
+            outcome = "unknown" if start.exception() else start.result()
+            title, message = {
+                "accepted": ("START REQUEST ACCEPTED", "CHECK STEAM FOR PROGRESS."),
+                "busy": ("STEAM BUSY", "STEAM IS RUNNING OR AN OPERATION IS PENDING."),
+                "unavailable": ("START UNAVAILABLE", "NO START REQUEST SENT."),
+                "limited": (
+                    "START RATE LIMITED",
+                    "WAIT BEFORE REQUESTING ANOTHER START.",
+                ),
+                "refused": (
+                    "STEAM START FAILED",
+                    "A START LIMIT MAY APPLY. WAIT BEFORE RETRYING.",
+                ),
+                "unknown": ("START REQUEST UNCERTAIN", "CHECK STEAM. DO NOT RETRY."),
+            }[outcome]
+            self.show(title, [message], "BACK")
+            return True
         if self.reading is not None:
             if not self.reading.done():
                 return False
