@@ -4,6 +4,7 @@
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -23,6 +24,9 @@ class SteamUpdate(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.release = root / "os-release"
+        self.release.write_text("VERSION_ID=0.3.0\n")
+        stack.enter_context(patch.object(steam_update, "RELEASE", self.release))
         self.marker = root / "synchronized"
         stack.enter_context(patch.object(steam_update, "TIME_MARKER", self.marker))
         for name in ("HELPER", "SYSTEMCTL", "UNIT"):
@@ -38,6 +42,175 @@ class SteamUpdate(unittest.TestCase):
         self.manager.return_value.returncode = 0
         self.pool = stack.enter_context(ThreadPoolExecutor(1))
         self.ui = MaintenancePanel(self.pool)
+
+    def provision(self) -> None:
+        self.release.write_text('VERSION_ID="0.5.11"\n')
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        home = self.release.parent / "home/steamos"
+        self.complete = home / ".local/share/Steam/.install-complete"
+        self.complete.parent.mkdir(parents=True)
+        self.complete.touch()
+        stack.enter_context(patch.object(steam_update, "HOME", home))
+        stack.enter_context(patch.object(steam_update, "MOUNT", home.parent))
+        stack.enter_context(
+            patch.dict(
+                os.environ, {"HOME": str(home), "XDG_RUNTIME_DIR": "/run/user/1000"}
+            )
+        )
+        self.mount = stack.enter_context(
+            patch.object(Path, "is_mount", return_value=True)
+        )
+
+    @staticmethod
+    def show(
+        state: str = "failed",
+        sub: str = "failed",
+        job: str = "",
+        updater: str = "inactive",
+        result: str = "exit-code",
+    ) -> subprocess.CompletedProcess[bytes]:
+        text = (
+            f"Id=steam.service\nLoadState=loaded\nActiveState={state}\n"
+            f"SubState={sub}\nJob={job}\nResult={result}\n\n"
+            f"Id=frico-steam-update.service\nLoadState=loaded\nActiveState={updater}\n"
+            "SubState=dead\nJob=\nResult=success\n"
+        )
+        return subprocess.CompletedProcess([], 0, text.encode(), b"")
+
+    def check_page(self) -> None:
+        self.ui.click("STEAM UPDATE")
+        assert self.ui.checking
+        self.ui.checking.result(timeout=3)
+        self.assertTrue(self.ui.tick())
+        dashboard.frame(self.ui)
+
+    def confirm_start(self) -> None:
+        self.ui.click("START STEAM")
+        self.ui.click("START STEAM")
+        self.ui.hide()
+        assert self.ui.starting
+        self.ui.starting.result(timeout=3)
+        self.assertTrue(self.ui.tick())
+        self.ui.hide()
+        self.assertEqual(self.ui.buttons, ("BACK",))
+        dashboard.frame(self.ui)
+
+    def test_selected_profile_running_preserves_restart(self) -> None:
+        self.provision()
+        self.manager.side_effect = [
+            self.show("active", "running"),
+            subprocess.CompletedProcess([], 0),
+        ]
+        self.check_page()
+        self.assertEqual(self.ui.buttons, ("CANCEL", "RESTART STEAM"))
+        self.ui.click("RESTART STEAM")
+        self.finish()
+        self.assertEqual(self.ui.title, "STEAM RESTART REQUESTED")
+        self.assertEqual(self.manager.call_args.args[0][-1], steam_update.UNIT.name)
+
+    def test_start_rechecks_and_never_replaces(self) -> None:
+        self.provision()
+        self.manager.side_effect = [
+            self.show(),
+            self.show(),
+            subprocess.CompletedProcess([], 0),
+        ]
+        self.check_page()
+        self.assertEqual(self.ui.buttons, ("CANCEL", "START STEAM"))
+        self.confirm_start()
+        self.assertEqual(self.ui.title, "START REQUEST ACCEPTED")
+        self.assertEqual(self.manager.call_count, 3)
+        self.assertEqual(
+            self.manager.call_args.args[0],
+            [
+                str(steam_update.SYSTEMCTL),
+                "--user",
+                "--job-mode=fail",
+                "start",
+                "steam.service",
+            ],
+        )
+
+    def test_no_start_on_stale_confirmation(self) -> None:
+        self.provision()
+        for reply, title in (
+            (self.show("inactive", "dead"), "START UNAVAILABLE"),
+            (self.show("active", "running"), "STEAM BUSY"),
+            (self.show("activating", "auto-restart"), "STEAM BUSY"),
+            (self.show(job="123"), "STEAM BUSY"),
+            (self.show(updater="activating"), "STEAM BUSY"),
+            (subprocess.CompletedProcess([], 0, b"incomplete"), "START UNAVAILABLE"),
+            (subprocess.TimeoutExpired("show", 5), "START UNAVAILABLE"),
+        ):
+            self.manager.reset_mock()
+            self.manager.side_effect = [self.show(), reply]
+            self.check_page()
+            self.confirm_start()
+            self.assertEqual(self.ui.title, title)
+            self.assertEqual(self.manager.call_count, 2)
+            self.ui.click("BACK")
+
+    def test_provisioning_and_marker_rechecked(self) -> None:
+        self.provision()
+        self.manager.return_value = self.show()
+        self.mount.return_value = False
+        self.assertEqual(steam_update.status(), "unavailable")
+        self.mount.return_value = True
+        devkit = steam_update.HOME / "devkit-game/devkit-steam"
+        devkit.parent.mkdir()
+        devkit.touch()
+        self.assertEqual(steam_update.status(), "unavailable")
+        devkit.unlink()
+        self.check_page()
+        self.complete.unlink()
+        self.confirm_start()
+        self.assertEqual(self.ui.title, "START UNAVAILABLE")
+        self.complete.symlink_to(self.release)
+        self.assertEqual(steam_update.status(), "unavailable")
+        self.assertTrue(
+            all(c.args[0][2] == "show" for c in self.manager.call_args_list)
+        )
+
+    def test_hide_or_cancel_before_start(self) -> None:
+        self.provision()
+        self.manager.return_value = self.show()
+        for cancel in (self.ui.hide, lambda: self.ui.click("CANCEL")):
+            self.ui.click("STEAM UPDATE")
+            cancel()
+            self.assertIsNone(self.ui.checking)
+            self.check_page()
+            cancel()
+            self.ui.click("START STEAM")
+            self.assertEqual(self.ui.title, "PICO CONTROLS")
+        self.ui.stopping.set()
+        self.assertEqual(steam_update.start_failed(self.ui.stopping), "unavailable")
+        self.assertTrue(
+            all(c.args[0][2] == "show" for c in self.manager.call_args_list)
+        )
+
+    def test_request_failures_and_lost_response(self) -> None:
+        self.provision()
+        fail = subprocess.CompletedProcess([], 1, b"", b"Job for steam.service failed.")
+        for response, title in (
+            ([fail, self.show(result="start-limit-hit")], "START RATE LIMITED"),
+            ([fail, self.show()], "STEAM START FAILED"),
+            (
+                [subprocess.CompletedProcess([], 1, b"", b"no reply")],
+                "START REQUEST UNCERTAIN",
+            ),
+            ([subprocess.TimeoutExpired("start", 120)], "START REQUEST UNCERTAIN"),
+            ([PermissionError()], "START UNAVAILABLE"),
+        ):
+            self.manager.reset_mock()
+            self.manager.side_effect = [self.show(), self.show(), *response]
+            self.check_page()
+            self.confirm_start()
+            self.assertEqual(self.ui.title, title)
+            self.assertEqual(
+                sum("start" in c.args[0] for c in self.manager.call_args_list), 1
+            )
+            self.ui.click("BACK")
 
     def test_only_with_permanent_unit_and_helper(self) -> None:
         self.assertEqual(

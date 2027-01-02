@@ -188,6 +188,22 @@ time is unconfirmed, the update may fail. Choose **Cancel** to wait.
 Closing the tab before confirmation cancels the request.
 **Restart Steam** requests a restart of the Steam client alone.
 
+On permanent Frame 0.5.11, **Steam Update** checks the user service first.
+If Steam failed, check your connection, then choose **Start Steam** once.
+Cancel or hide the tab before confirming to leave Steam alone. A stopped
+client stays stopped. If Steam is running, the usual **Restart Steam**
+confirmation remains available.
+
+**Start Steam** checks the failed state and provisioned home again. It asks
+the user manager to start the regular service without replacing another job.
+Normal health, repair and update checks still run. **Start request accepted**
+does not confirm that Steam is ready. Check Steam for progress. If busy,
+wait for the current operation. If the start fails, wait before trying again.
+The manager can retain the previous failure when it limits starts. Controls
+only reports **Start rate limited** when the manager confirms that reason.
+If the outcome is uncertain, do not repeat the request. Connecting to a
+network does not trigger this action.
+
 For headset recovery, **Maintenance → Restart to Fastboot** checks availability.
 Only **Yes, Restart** authorizes the headset restart request.
 
@@ -196,9 +212,9 @@ requested** only means Steam was asked to restart. Check Steam for progress
 and installation. Cleanup can fail after Steam accepts the request.
 If the outcome is uncertain, **do not repeat it**.
 
-The button requires `--permanent-maintenance` and both
+The Steam Update page requires `--permanent-maintenance` and both
 [client update overlays](../../full/STORAGE.md#manual-request-on-a-permanent-phoenix-boot).
-Steam must be running with a provisioned persistent home. No Steam account
+Restart requires a running client with a provisioned persistent home. No Steam account
 sign-in is required.
 
 ## Assemble a new overlay
