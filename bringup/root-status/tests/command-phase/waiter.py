@@ -14,6 +14,11 @@ class Row(NamedTuple):
     code: int
     status: int
 
+    def follows(self, old: "Row") -> bool:
+        return not old.start or (
+            self[:2] == old[:2] and self.pid == old.pid and (not old.end or self == old)
+        )
+
     def valid(self, now: int) -> bool:
         if not any(self):
             return True
@@ -61,6 +66,7 @@ class Trial:
     witnessed_pair: bool = False
     loss: dict[str, int] = field(default_factory=dict)
     admission: int = 0
+    live_since: int = 0
     window: bool = False
     request: int = 0
     request_state: str = "none"
@@ -111,9 +117,7 @@ class Trial:
             return
         self.last = s.end
         for old, new in zip((self.pre, self.main, self.stop), (s.pre, s.main, s.stop)):
-            if old.start and (
-                new[:2] != old[:2] or old.pid != new.pid or (old.end and old != new)
-            ):
+            if not new.follows(old):
                 self.reason = "evicted"
                 return
             if not new.valid(s.end):
@@ -171,7 +175,8 @@ class Trial:
             return
         if not request:
             self.admission = self.admission or s.end
-            self.window |= s.begin >= self.admission + 15_000_000
+            self.live_since = self.live_since or s.end
+            self.window |= s.begin >= self.live_since + 15_000_000
         elif (
             self.admission
             and self.admission < request < s.begin
