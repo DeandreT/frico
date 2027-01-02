@@ -155,6 +155,58 @@ This exercises the packaged stop command with a connected background
 client. It bypasses the compositor-dependent `vrcmd` waiter and does not
 test presentation or physical audio.
 
+### Explicit unit stop with the PICO background client
+
+Use a fresh offline guest with the installed manager and local PAM checks
+above. This variant isolates a `steamvr.service` stop from logout. Keep
+the user manager, SteamOS Manager, PipeWire, WirePlumber and Pulse running
+through outcome collection. Never install these test files on a board.
+
+* Use the [PICO synthetic hardware inputs](PICO_SERVER.md#prepare-two-independent-boots)
+  and the `request-shutdown` and `hold-client` flags. Stage the observer,
+  bindings, sensor library and flags under the guest's `/run`. These flags
+  select the short connected pose window. Do not start the manual session
+  or its shutdown helper. Seed the private home, set `PICO4_SLAM=0` and
+  use authenticated Xvfb on `:0` with `%t/managed.auth`. Keep the board
+  audio ordering described above. Do not preactivate Pulse with `pactl`.
+* In the temporary guest overlay, put
+  [the drop-in](tests/managed-stop/zz-managed-display.conf) under
+  `/etc/systemd/user/steamvr.service.d/` and
+  [the probe](tests/managed-stop/managed-probe.service) under
+  `/etc/systemd/system/`. Check the resolved unit before activation.
+  The first `ExecStop` must still be the non-ignored vendor selector with
+  `bin/linuxarm64/vrstartup -shutdown`, followed only by the success marker.
+  Require the original 20 s timeout, an empty service and fresh marker paths.
+* Start the independent probe from the system manager. When it creates
+  `%t/ready` in the guest user's runtime directory, start SteamVR once
+  through the user manager. Pin both main processes with pidfds and check
+  their birth ticks, executables and service membership. Once the server
+  starts Pulse initialization, create `%t/start`. Wait for `%t/observed`
+  and the server's context-ready log entry. The probe has a bounded quit
+  wait; abort the measurement if either original exits.
+* Use [the evidence checks](tests/managed_stop.py) in the guest controller.
+  Verify each dependency's active running state, zero restarts and
+  `dependency_matches` against its MainPID executable and unified cgroup.
+  The Pulse executable can resolve to PipeWire; its unit must still be
+  distinct. Pass `stop_ready` the current service properties (join repeated
+  `ExecStop` rows), pinned server PID and invocation, `pactl list clients`,
+  server and probe logs, pending user jobs and fresh dependency and pidfd
+  checks. Require the same invocation in the server environment. Only on
+  success, timestamp and issue a single user-manager stop of `steamvr.service`.
+  A refusal ends measurement. Never use a saved result for dispatch.
+
+Record the selector's monotonic command row, main exit, job return,
+`%h/selector-succeeded`, `%h/server-result`, probe acknowledgment and
+independent exit status. Match `VRMsg_StartVRCompositor` to the requesting
+process. Check compositor signals, prior loss, spontaneous quit and forced
+termination separately from the server's shutdown-client attribution.
+A successful unit can coexist with a failed compositor. A coredump notice
+timestamps reporting, and a pidfd timestamps observed exit; neither gives
+the signal generation time. Check audio-default cleanup, disappearance of
+the server's Pulse client and continued service identities before separate
+audio teardown, logout and manager stop. This control cannot qualify the
+packaged waiter or a natural live window.
+
 ### Display launch
 
 The display run uses `bin/linuxarm64/vrstartup`. Inspect the compositor

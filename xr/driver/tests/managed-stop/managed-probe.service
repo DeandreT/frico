@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Independent offline PICO stop observer
+ConditionPathExists=/run/frico-display-guest
+ConditionPathExists=/run/pico-test
+
+[Service]
+User=steamos
+WorkingDirectory=/home/steamos
+Environment=XDG_RUNTIME_DIR=/run/user/1000 DISPLAY=:0 XAUTHORITY=/run/user/1000/managed.auth
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/run/observer
+StandardOutput=file:/run/managed-probe.log
+StandardError=journal
