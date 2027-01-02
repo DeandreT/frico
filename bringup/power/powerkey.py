@@ -36,11 +36,34 @@ LONG_PRESS_S = 2.0  # PICO OS's config_globalActionsKeyTimeout
 SETTLE_S = 1.0  # events this soon after waking belong to the wake-up press
 POLL_S = 1.0  # how soon a resume without a key event (the RTC) is noticed
 INPUTS = Path("/sys/class/input")
+SUSPEND_STATS = Path("/sys/power/suspend_stats")
 
 
 def slept() -> float:
     """Return the seconds spent suspended since boot: CLOCK_BOOTTIME counts them, CLOCK_MONOTONIC does not."""
     return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+
+class SuspendStats:
+    """Read kernel suspend success and fail counters; stop reading if unavailable."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        """Record ROOT/success and ROOT/fail; probe once on the first read."""
+        base = SUSPEND_STATS if root is None else root
+        self._paths: tuple[Path, Path] | None = (base / "success", base / "fail")
+
+    def read(self) -> tuple[int, int] | None:
+        """Return (success, fail), or None once counters are missing or unreadable."""
+        if self._paths is None:
+            return None
+        try:
+            return (
+                int(self._paths[0].read_text(encoding="ascii").strip()),
+                int(self._paths[1].read_text(encoding="ascii").strip()),
+            )
+        except (OSError, ValueError):
+            self._paths = None
+            return None
 
 
 #: The PMIC's power-on key.
@@ -97,22 +120,41 @@ class Waking:
     at the next key event, any later press would count as the wake-up press and be lost.
     """
 
-    def __init__(self, asleep: float) -> None:
-        """Start from ASLEEP, the seconds slept since boot."""
+    def __init__(self, asleep: float, counts: tuple[int, int] | None = None) -> None:
+        """Start from ASLEEP (seconds slept since boot) and kernel suspend COUNTS."""
         self.asleep = asleep
+        self.counts = counts
         self.quiet_until = 0.0
+        self.stale_until = float("-inf")
 
-    def update(self, now: float, asleep: float) -> bool:
-        """Return True when the headset slept since the last call (asleep: seconds slept since boot)."""
-        if asleep > self.asleep + 0.5:
+    def update(
+        self,
+        now: float,
+        asleep: float,
+        counts: tuple[int, int] | None = None,
+    ) -> bool:
+        """Return True when a suspend attempt ended since the last call."""
+        counted = (
+            counts is not None
+            and self.counts is not None
+            and (counts[0] > self.counts[0] or counts[1] > self.counts[1])
+        )
+        slept_enough = asleep > self.asleep + 0.5
+        if counts is not None:
+            self.counts = counts
+        if counted or slept_enough:
             self.asleep = asleep
-            self.quiet_until = now + SETTLE_S
+            self.quiet_until = max(self.quiet_until, now + SETTLE_S)
             return True
         return False
 
+    def discard_through(self, cutoff: float) -> None:
+        """Ignore stale events at or before CUTOFF without assuming suspend resumed."""
+        self.stale_until = max(self.stale_until, cutoff)
+
     def quiet(self, now: float) -> bool:
-        """Tell whether key events at NOW still belong to the wake-up press."""
-        return now < self.quiet_until
+        """Tell whether key events at NOW are stale or belong to the wake-up press."""
+        return now < self.quiet_until or now <= self.stale_until
 
 
 def main(argv: Sequence[str]) -> int | None:
@@ -130,7 +172,8 @@ def main(argv: Sequence[str]) -> int | None:
     except OSError:
         timed = False
     key = Key()
-    waking = Waking(slept())
+    stats = SuspendStats()
+    waking = Waking(slept(), stats.read())
     while True:
         # Even an expired timer must give a queued short release priority.
         wait = POLL_S
@@ -139,7 +182,7 @@ def main(argv: Sequence[str]) -> int | None:
         ready, _, _ = select.select([fd], [], [], wait)
         data = os.read(fd, EVENT.size * 16) if ready else b""
         now = time.monotonic()
-        if waking.update(now, slept()):
+        if waking.update(now, slept(), stats.read()):
             key = Key()
         if not ready:
             # A timed wait may have completed before we were scheduled.
@@ -159,6 +202,14 @@ def main(argv: Sequence[str]) -> int | None:
             action = key.event(value, stamp)
             if action is not None:
                 act(action, dry_run=dry_run)
+                if action == "suspend":
+                    # systemctl suspend queues asynchronously in systemd 257;
+                    # discard pre-return events without assuming resume happened.
+                    after = time.monotonic()
+                    waking.update(after, slept(), stats.read())
+                    waking.discard_through(after)
+                key = Key()
+                break
 
 
 if __name__ == "__main__":
