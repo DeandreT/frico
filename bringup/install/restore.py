@@ -10,6 +10,7 @@ import sys
 import uuid
 
 from installer import BLOCK, HEADER, package, sha, transfer
+from measured_root import MeasuredRoot, has_cpio_entry, inspect_boot
 from provision import Layout, embedded, file_hash, layout
 from state_spec import MARKER, parse
 from storage import require_guarded_init, reuse
@@ -93,8 +94,8 @@ def installation(
 
 def measured_media(media: Path) -> bool:
     # A lost sidecar must never turn a measured boot into a legacy pair.
-    return os.path.lexists(media / "measured-root.spec") or bool(
-        embedded(media, "measured-root.spec")
+    return os.path.lexists(media / "measured-root.spec") or has_cpio_entry(
+        (media / "initramfs.gz").read_bytes(), "measured-root.spec"
     )
 
 
@@ -107,8 +108,6 @@ def inspect_selected(
     *,
     expected: tuple[int, str, str] | None = None,
 ) -> None:
-    from measured_root import MeasuredRoot, inspect_boot
-
     bound, size, digest = inspect_boot(
         media,
         expected_state_spec_sha256=pin,

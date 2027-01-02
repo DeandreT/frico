@@ -158,6 +158,10 @@ def _plan(
 def _inputs(
     path: Path, images: Path, media: Path, frame: Path
 ) -> dict[Path, tuple[int, int, int, int]]:
+    # The file receiver verifies the predecessor at /state/frame.btrfs.
+    # Paired recovery also accepts measured roots, which cannot serve here.
+    if os.path.lexists(media / "measured-root.spec"):
+        raise ValueError("Frame delivery requires the original legacy root")
     inputs = {
         p: stamp(p)
         for p in (

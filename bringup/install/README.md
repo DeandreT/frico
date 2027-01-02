@@ -296,6 +296,9 @@ Without `--selection`, the fresh-image inspection above still applies.
   after separately confirming file and writable generation publication.
   Rebuilding the file plan checks the record's binding. Its digest alone
   cannot prove completion or ACK consumption.
+  The file receiver checks the predecessor at `/state/frame.btrfs`.
+  A measured selection supports paired recovery but cannot serve as the
+  predecessor for another file delivery.
 * `--selection original`: use the retained original canonical media and root
   as the selected inputs. Omit all delivered-only options. This switches
   back to the original writable directories without copying newer changes.

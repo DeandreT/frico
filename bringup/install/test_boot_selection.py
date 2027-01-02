@@ -19,8 +19,9 @@ from frico_vm.initramfs import CpioEntry, encode_cpio_newc
 import installer
 from installer import sha
 import measure
-from measured_root import MeasuredRoot
+from measured_root import MeasuredRoot, bind, read_cpio_entries
 from pack import wrap_boot
+import paired_recovery
 import preserve
 from restore import LIMITS, installation, restore_plan
 from state_spec import GUARD, StateSpec
@@ -28,15 +29,18 @@ from storage import verity_digest
 from test_frame_plan import GEOMETRY, LINKS, SOURCE
 import whole_return
 
-ROWS = GEOMETRY.replace(b"16 boot", b"128 boot")
 UUID = bytes(range(16))
-PREFIX = 64 << 20
+PREFIX = 2 * installer.BLOCK
+TOTAL = PREFIX + (1 << 20)
+ROWS = GEOMETRY.replace(b"16 boot", b"128 boot").replace(
+    str(preserve.CAPACITY // 512).encode(), str(TOTAL // 512).encode()
+)
 
 
-def pair(media: Path, measured: bool) -> tuple[Path, bytes, bytes]:
+def pair(media: Path, original: bytes | None = None) -> tuple[Path, bytes, bytes]:
     media.mkdir()
     root = media / "root"
-    data = b"B" * 8192 if measured else b"A" * 4096
+    data = b"B" * 8192 if original else b"A" * 4096
     root.write_bytes(data)
     state = StateSpec(UUID.hex(), verity_digest(root), PREFIX).encode()
     (media / "state.spec").write_bytes(state)
@@ -45,22 +49,27 @@ def pair(media: Path, measured: bool) -> tuple[Path, bytes, bytes]:
         "root.spec": f"btrfs\n{len(data)}\n{sha(data).hex()}\n5\n".encode(),
         "state.spec": state,
     }
-    if measured:
+    if original is not None:
         selection = MeasuredRoot(len(data), sha(data).hex(), verity_digest(root))
+        bound = bind(original, sha(original).hex(), selection)
+        if bound.state_spec != state or bound.root_spec != entries["root.spec"]:
+            raise ValueError("selection changed guarded layout or root")
         entries["init"] += b"\nFRICO_MEASURED_ROOT_V1 selected"
-        entries["measured-root.spec"] = selection.encode()
-        (media / "measured-root.spec").write_bytes(selection.encode())
+        entries["measured-root.spec"] = bound.measured_spec
+        (media / "measured-root.spec").write_bytes(bound.measured_spec)
     archive = encode_cpio_newc(
         [CpioEntry(k, stat.S_IFREG | 0o755, v) for k, v in entries.items()]
     )
     ramdisk = gzip.compress(archive, mtime=0)
     (media / "initramfs.gz").write_bytes(ramdisk)
-    wrap_boot(media, b"K" * (8192 if measured else 4096), b"dt", ramdisk)
+    wrap_boot(media, b"K" * (8192 if original else 4096), b"dt", ramdisk)
     return root, state, (media / "boot.img").read_bytes()
 
 
 class Selection(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(patch.object(preserve, "CAPACITY", TOTAL))
+        self.enterContext(patch.object(frame_plan, "CAPACITY", TOTAL))
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         images = self.work / "images"
         images.mkdir(mode=0o700)
@@ -76,8 +85,8 @@ class Selection(unittest.TestCase):
         manifest = json.dumps(records, indent=2).encode()
         (images / "installed.json").write_bytes(manifest)
         self.stock = (images / "boot.img").read_bytes()
-        old, original, first = pair(self.work / "A", False)
-        root, spec, second = pair(self.work / "B", True)
+        old, original, first = pair(self.work / "A")
+        root, spec, second = pair(self.work / "B", original)
         pins = frame_plan.Predecessor(
             sha(ROWS).hex(),
             sha(manifest).hex(),
@@ -193,68 +202,110 @@ class Selection(unittest.TestCase):
             with self.assertRaises(ValueError):
                 measure.paired_references(ref)
 
-    def test_return_context_and_sidecar(self) -> None:
-        a = self.b
+    def recovery(self, a: Namespace, manifest: str) -> Namespace:
         _, raw = boot_update.delivery(a)
-        saved = self.work / "saved"
-        saved.mkdir()
-        manifest = json.dumps({"sha256": sha(b"generated").hex()}).encode()
-        (saved / "manifest.json").write_bytes(manifest)
-        (saved / "geometry.txt").write_bytes(ROWS)
-        source = saved / "userdata.img"
-        with source.open("wb") as f:
-            f.truncate(PREFIX)
-        evidence = final_boot.Evidence(
-            a.geometry_sha256,
-            a.capture_sha256,
-            sha(manifest).hex(),
-            a.state_spec_sha256,
-            sha(raw).hex(),
-            bytes(range(6)),
-            True,
-        )
-        ref = self.references(a, evidence.final)
-        ref.manifest_sha256 = evidence.manifest
+        ref = self.references(a, sha(raw).hex())
+        ref.manifest_sha256 = manifest
+        ref.preserved = self.work / "preserved"
+        ref.links = bytes(lun for _, lun in LINKS).hex()
+        ref.operation = "userdata"
         _, plan, layout = measure.reference(ref)
         request = b"T" * 16 + plan
         report = (
             measure.HEADER.pack(
-                b"MSR1", sha(request), sha(ROWS), evidence.links, preserve.CAPACITY
+                b"MSR1", sha(request), sha(ROWS), bytes.fromhex(ref.links), TOTAL
             )
             + sha(b"used")
             + layout
             + b"H" * 128
             + sha(GUARD)
-            + sha(b"")
+            + sha(bytes(TOTAL - PREFIX))
         )
-        observation = self.work / "observation"
-        observation.write_bytes(request + report)
-        op = whole_return.Operation(
-            evidence.geometry,
-            evidence.installed,
-            evidence.manifest,
-            evidence.spec,
-            evidence.final,
-            sha(request + report).hex(),
-            evidence.links,
-            ref.cut,
+        ref.report = a.media / "observation"
+        ref.report.write_bytes(request + report)
+        ref.report_sha256 = sha(request + report).hex()
+        return ref
+
+    def test_return_context_and_sidecar(self) -> None:
+        records = iter(
+            [
+                ROWS,
+                b"userdata",
+                *([bytes(1 << 20)] * (TOTAL >> 20)),
+                sha(bytes(TOTAL)),
+                b"complete",
+            ]
+        )
+        manifest = preserve.preserve(self.work, ROWS, records.__next__)
+        prior = None
+        for a in (self.b, self.a):
+            ref = self.recovery(a, manifest)
+            if prior is not None:
+                with (
+                    patch.object(ref, "report", prior.report),
+                    patch.object(ref, "report_sha256", prior.report_sha256),
+                    self.assertRaisesRegex(ValueError, "measurement context mismatch"),
+                ):
+                    paired_recovery.operation(ref)
+            whole, geometry, wire = paired_recovery.operation(ref)
+            assert isinstance(whole, whole_return.Prepared)
+            self.assertEqual(geometry, ROWS)
+            self.assertTrue(wire.endswith(whole.context + whole.wire))
+            ref.operation = "boot"
+            result, _, boot = paired_recovery.operation(ref)
+            assert isinstance(result, final_boot.Prepared)
+            self.assertTrue(boot.endswith(result.operation))
+            self.assertTrue(result.operation.endswith(whole.context))
+            self.assertEqual(result.boot, self.stock)
+            if a is self.b:
+                (a.media / "measured-root.spec").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    result.unchanged()
+            prior = ref
+
+    def test_empty_selector_cannot_become_legacy(self) -> None:
+        a = self.a
+        archive = a.media / "initramfs.gz"
+        entries = read_cpio_entries(archive.read_bytes())
+        entries["measured-root.spec"] = (stat.S_IFREG | 0o400, b"")
+        ramdisk = gzip.compress(
+            encode_cpio_newc(
+                [CpioEntry(name, mode, data) for name, (mode, data) in entries.items()]
+            ),
+            mtime=0,
+        )
+        archive.write_bytes(ramdisk)
+        wrap_boot(a.media, b"K" * 4096, b"dt", ramdisk)
+        boot = (a.media / "boot.img").read_bytes()
+        a.boot_sha256 = sha(boot).hex()
+        a.original_receipt = sha(
+            installation(boot, ROWS, UUID, (a.media / "state.spec").read_bytes())
+        ).hex()
+        with self.assertRaisesRegex(ValueError, "original canonical"):
+            boot_update.delivery(a)
+
+    def test_measured_pair_is_not_a_file_delivery_predecessor(self) -> None:
+        a = self.b
+        _, raw = boot_update.delivery(a)
+        pins = frame_plan.Predecessor(
+            a.geometry_sha256,
+            a.capture_sha256,
+            a.state_spec_sha256,
+            sha(raw).hex(),
+            a.root_sha256,
+            LINKS,
             True,
         )
-        # Exercise full recovery context validation without a device-sized backup.
-        with (
-            patch.object(final_boot.verify_backup, "verify"),
-            patch.object(whole_return, "_regular", return_value=source.open("rb")),
-            patch.object(installer, "plan", return_value=b"FRICOI01" + bytes(57)),
-        ):
-            whole = whole_return.prepare(
-                a.images, saved, a.media, a.root, observation, op
+        path = self.work / "next"
+        path.write_bytes(b"C" * 4096)
+        candidate = frame_plan.Candidate(
+            SOURCE,
+            Expected(4096, sha(path.read_bytes()), bytes.fromhex(verity_digest(path))),
+        )
+        with self.assertRaisesRegex(ValueError, "original legacy root"):
+            frame_plan.prepare(
+                path, candidate, images=a.images, media=a.media, frame=a.root, pins=pins
             )
-            result = final_boot.prepare(a.images, saved, a.media, a.root, evidence)
-        self.assertTrue(result.operation.endswith(whole.context))
-        self.assertEqual(result.boot, self.stock)
-        (a.media / "measured-root.spec").write_bytes(b"changed")
-        with self.assertRaises(ValueError):
-            result.unchanged()
 
     def test_mixed_records_and_missing_sidecar(self) -> None:
         a = self.b

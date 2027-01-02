@@ -11,7 +11,7 @@ import boot_selection
 import installer
 from installer import sha
 from provision import embedded
-from restore import LIMITS, capture, installation, measured_media, regular
+from restore import LIMITS, capture, installation, regular
 from state_spec import parse
 
 
@@ -30,8 +30,6 @@ def delivery(a: argparse.Namespace) -> tuple[bytes, bytes]:
             a.media / "boot.img", True, geometry, identity, spec=spec
         )
     else:
-        if measured_media(a.media):
-            raise ValueError("use explicit delivered selection")
         canonical = installer.inspected_plan(
             a.media,
             a.root,
